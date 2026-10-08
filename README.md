@@ -21,6 +21,11 @@
   <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
   [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
 
+## Solana escrow
+
+Challenge stakes are held by the Stake-Sync Solana program (`ANKCFRDYu45J199F1teNEeCiRUC7xYRArMtiHRYkvAcV`).
+See [docs/solana-integration.md](docs/solana-integration.md) for how it works and what the backend has to do.
+
 ## Description
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.

@@ -9,3 +9,7 @@ coverage/
 .idea/
 .vscode/
 *.tsbuildinfo
+
+# Solana keys
+*keypair*.json
+keys/
