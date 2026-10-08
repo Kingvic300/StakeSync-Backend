@@ -13,3 +13,6 @@ coverage/
 # Solana keys
 *keypair*.json
 keys/
+
+# Local uploads
+uploads/

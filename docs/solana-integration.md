@@ -34,8 +34,9 @@ Env vars (already in `.env.example`, read through `src/config/configuration.ts` 
 | `STAKE_SYNC_PROGRAM_ID` | the program ID above |
 | `USDC_MINT` | the mint for the cluster |
 | `TREASURY_WALLET` | wallet that receives fees; must match `Config.treasury` on-chain |
-| `VERIFIER_KEYPAIR_PATH` | verifier key file, **dev only**. Production signs through KMS/HSM |
-| `CRANK_KEYPAIR_PATH` | low-value key that pays fees for settlement cranks |
+| `VERIFIER_SECRET_KEY` | verifier key (base58 or JSON bytes). Production should sign through a KMS/HSM |
+| `PLATFORM_SECRET_KEY` | creates challenge escrows, pays network fees for users, cranks settlement. Keep a little SOL in it |
+| `LIQUIDITY_SECRET_KEY` | USDC float for local-currency top-ups and bank cash-outs |
 
 ---
 
@@ -371,7 +372,7 @@ function walletFor(kp: Keypair) {
 }
 
 const connection = new Connection(process.env.SOLANA_RPC_URL!, { commitment: 'confirmed', wsEndpoint: process.env.SOLANA_WS_URL });
-const verifier = Keypair.fromSecretKey(/* load from KMS or VERIFIER_KEYPAIR_PATH */ new Uint8Array());
+const verifier = Keypair.fromSecretKey(/* load from KMS or VERIFIER_SECRET_KEY */ new Uint8Array());
 const provider = new AnchorProvider(connection, walletFor(verifier), { commitment: 'confirmed' });
 export const program = new Program(idl as any, provider); // generate types with anchor's TS type output if you want full typing
 ```
@@ -558,27 +559,27 @@ Pausing doesn't stop running challenges, claims or refunds.
 
 ---
 
-## 10. Decisions for you
+## 10. What the backend already does
 
-These are product and ops choices the contract leaves open:
+The code in `src/modules/payments` implements all of the above. These are the choices it makes:
 
-1. **Users who pay in local currency.** Every user-side instruction (`join`, `claim`, `open_dispute`,
-   `use_freeze`, `refund_cancelled`) needs the user's wallet signature. Fiat users therefore need a
-   wallet the platform controls for them: an embedded wallet (Privy, Turnkey, Dynamic) or a KMS-held
-   key per user. The backend converts fiat to USDC (on-ramp), sends it to that wallet, and signs on
-   their behalf. That makes those funds custodial until they're staked, which has licensing
-   implications in many countries. Check before launch.
-2. **Who pays rent.** `join` charges about 0.0016 SOL rent to the participant's wallet, so every
-   joining wallet needs a little SOL even if the platform pays network fees. Options: drip SOL to new
-   wallets, or change the contract to add a separate `payer` signer (small change; the platform then
-   pays all rent and users never need SOL). The same applies to `create_challenge` and `sponsor`.
-3. **Who creates challenges.** If the backend's platform key is the `creator` for every challenge,
-   users don't need SOL to create, and only the platform and admin can cancel. Users can then never
-   cancel their own challenges on-chain, so the app would request cancellation instead.
-4. **Rent is never returned.** Accounts aren't closed after claiming. Rent stays locked (small,
-   permanent). A later version could add `close` instructions.
-5. **Claims are pull, not push.** The program pays only on a user-signed `claim`. For custodial users
-   the backend can claim automatically right after `finalize`.
+1. **The platform key creates every escrow** (`ChainWorkerService.createPending`). People don't
+   need SOL to create a challenge. The person or organization that set it up is the creator in our
+   database; they cancel through the API and the platform key signs. Challenge ids are unique u64s
+   stored as `challenges.chain_id`.
+2. **Two ways to pay.** People with their own wallet get a transaction to sign, with the platform as
+   fee payer (`buildForWallet`). The app sends it, then calls the matching `/confirm` endpoint, and
+   the indexer confirms it as well. People who pay in local currency get a **managed wallet**: its
+   key is encrypted with `ENCRYPTION_KEY`, the backend signs for them, and tops it up with a little
+   SOL for account rent (`RENT_DRIP_LAMPORTS`). That makes those funds custodial: check the
+   licensing you need, and move signing to a KMS or embedded-wallet provider before launch.
+3. **Claims.** Managed balances are claimed automatically right after `finalize`. Wallet users are
+   notified and claim with one signature.
+4. **Local currency** goes through Paystack: checkout, a signed webhook, verification, then USDC is
+   sent from the liquidity wallet. Cash-outs reverse that, with a 24-hour hold after a payout
+   account changes and a daily limit.
+5. **Rent is never returned**, because accounts aren't closed after claiming. That can be added in
+   a later program version.
 
 ## 11. Verification methods → outcomes
 

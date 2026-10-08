@@ -1,129 +1,89 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Stake-Sync API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Backend for Stake-Sync: verified commitment challenges with USDC stakes held in a Solana escrow
+program. NestJS 12, TypeORM, PostgreSQL.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+- **Escrow program:** `ANKCFRDYu45J199F1teNEeCiRUC7xYRArMtiHRYkvAcV` ([StakeSync-SmartContract](https://github.com/Kingvic300/StakeSync-SmartContract)).
+- **Solana integration:** [docs/solana-integration.md](docs/solana-integration.md).
+- **Verification providers** (all usable on free tiers): [docs/verification-providers.md](docs/verification-providers.md).
 
-## Solana escrow
-
-Challenge stakes are held by the Stake-Sync Solana program (`ANKCFRDYu45J199F1teNEeCiRUC7xYRArMtiHRYkvAcV`).
-See [docs/solana-integration.md](docs/solana-integration.md) for how it works and what the backend has to do.
-
-## Description
-
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
-
-## Project setup
+## Run it
 
 ```bash
-$ npm install
+npm install
+cp .env.example .env            # fill in DATABASE_URL, JWT_SECRET, ENCRYPTION_KEY at minimum
+npm run build && npm run start:prod   # runs migrations on boot
 ```
 
-## Compile and run the project
+A local database for development:
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+docker run -d --name stakesync-pg -p 5432:5432 -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=stakesync postgres:16
+# DATABASE_URL=postgresql://postgres:dev@localhost:5432/stakesync
 ```
 
-## Run tests
+What works without which keys:
 
-```bash
-# unit tests
-$ npm run test
+| Feature | Needs |
+| --- | --- |
+| Accounts, challenges without money, verification, chat, orgs, admin | Nothing extra |
+| Emails | `RESEND_API_KEY`; otherwise links are logged |
+| Google, GitHub, WakaTime connections | Their OAuth client id and secret |
+| Staking, sponsoring, claims, escrow | `PLATFORM_SECRET_KEY`, `VERIFIER_SECRET_KEY`, `TREASURY_WALLET`, and the program deployed and initialised |
+| Paying in local currency, bank cash-outs | `PAYSTACK_SECRET_KEY`, `LIQUIDITY_SECRET_KEY` |
+| Browser push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` |
 
-# e2e tests
-$ npm run test:e2e
+## Scripts
 
-# test coverage
-$ npm run test:cov
-```
+| Command | What |
+| --- | --- |
+| `npm run start:dev` | Watch mode |
+| `npm test` | Unit tests (settlement math checked against the program, rep counting, schedule, crypto) |
+| `DATABASE_URL=… npm run test:e2e` | API tests against a throwaway database |
+| `npm run migration:generate -- src/database/migrations/Name` | Migration from entity changes |
+| `npm run migration:run` / `migration:revert` | Apply or undo migrations by hand |
+| `npm run lint` | oxlint (type-aware) |
 
-## Deployment
+## How it's organised
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+Every route is under `/api`. All need a bearer token unless marked public. Admin routes need a
+token from `/auth/admin/login`.
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+| Module | Covers (PRD) |
+| --- | --- |
+| `auth` | Email/password, Google and GitHub sign-in, rotating refresh sessions with replay detection, wallet sign-in and linking, admin two-factor (§27, §30) |
+| `users` | Profiles, privacy, notification preferences, connected accounts (one external account per identity), wallets, closing an account (§24, §11) |
+| `challenges` | Creation with approved penalty structures, locked rules documents and hashes, discovery and filters, private and members-only access, invite codes, joining, freezes, progress, leaderboards, lifecycle (§6–8, §12–13, §19–20) |
+| `verification` | Adapters, the verification engine, proof uploads and review, provider health and outages (§9, §10, §32) |
+| `payments` | Solana client, escrow worker, event indexer, wallet summary, claims, refunds, sponsorships, Paystack top-ups and cash-outs (§16–18) |
+| `disputes` | Opening with evidence and images, the on-chain hold, moderator decisions (§21) |
+| `community` | Chat with replies, reactions, mentions, pins and announcements; reports; progress feed; live socket updates on `/live` (§12) |
+| `organizations` | Applications and verification, members and roles, invites, dashboard, announcements, CSV export (§14) |
+| `reputation` | Commitment score, achievements, people and organization leaderboards (§22–23) |
+| `risk` | Sybil and abuse signals, trust levels, risk cases (§11) |
+| `notifications` | In-app inbox, email, web push; every event becomes a notification (§25) |
+| `admin` | Overview, disputes, proof reviews, risk, reports, users, challenges, orgs, provider health and outages, escrow (read only), audit log, team, settings, four-eyes approvals (§29) |
 
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
+### Background jobs
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+| Job | Every | Does |
+| --- | --- | --- |
+| Lifecycle | 1 min | open → live → settling → ended; settles no-money challenges; drops unsigned joins |
+| Verification | 5 min | Checks ended days through the adapters, with retries and outage protection |
+| Chain worker | 1–5 min | Creates escrows, writes results with the verifier key, resolves disputes, cancels and refunds, settles and finalizes, auto-claims managed balances |
+| Indexer | 30 s | Reads program events and confirms actions people signed in their own wallets |
+| Ranks, reminders | 10 / 30 min | Leaderboard positions and movement, "day closes soon" reminders |
 
-## Observability
+## Guarantees the code keeps
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-To add it to this project:
-
-```bash
-$ npm install @nestjs/observe
-```
-
-Then follow the [setup guide](https://docs.nestjs.com/observability/overview) - it takes a single import and an app key.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+- **Nobody can move escrowed money.** Not the admin, not the backend. The program only pays out
+  under the challenge rules. The admin escrow view is read only.
+- **A provider outage never becomes a miss.** Days are retried, then excused. Misses wait 6 hours
+  before going on-chain, so an outage declared in time still protects them.
+- **No settlement until every day has a final result.** A period nobody checked would otherwise
+  count as completed.
+- **Stake size never affects rank or reputation.**
+- **People never see raw errors.** Every response carries a plain message and a stable `code`;
+  details go to the logs with a reference.
+- **High-impact admin actions need a second admin:** confirming a failure over $50, restricting
+  or suspending an account, changing penalty structures. Every admin action is audited.

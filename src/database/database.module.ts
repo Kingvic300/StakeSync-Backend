@@ -1,7 +1,11 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ENTITIES } from './entities.js';
+import { SnakeNamingStrategy } from './naming.strategy.js';
 
+/** Connection plus every repository, available to all modules. */
+@Global()
 @Module({
   imports: [
     TypeOrmModule.forRootAsync({
@@ -9,10 +13,16 @@ import { TypeOrmModule } from '@nestjs/typeorm';
       useFactory: (config: ConfigService) => ({
         type: 'postgres',
         url: config.getOrThrow<string>('database.url'),
-        autoLoadEntities: true,
-        synchronize: false,
+        entities: ENTITIES,
+        namingStrategy: new SnakeNamingStrategy(),
+        // Schema changes go through migrations. DB_SYNC=true is for throwaway local databases only.
+        synchronize: config.get<boolean>('database.sync') ?? false,
+        migrations: [new URL('./migrations/*.js', import.meta.url).pathname],
+        migrationsRun: !config.get<boolean>('database.sync'),
       }),
     }),
+    TypeOrmModule.forFeature(ENTITIES),
   ],
+  exports: [TypeOrmModule],
 })
 export class DatabaseModule {}

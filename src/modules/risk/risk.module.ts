@@ -1,9 +1,9 @@
-import { Module } from '@nestjs/common';
-import { RiskController } from './risk.controller.js';
+import { Global, Module } from '@nestjs/common';
 import { RiskService } from './risk.service.js';
 
+/** Risk endpoints live in the admin module; the service is used across the app. */
+@Global()
 @Module({
-  controllers: [RiskController],
   providers: [RiskService],
   exports: [RiskService],
 })
