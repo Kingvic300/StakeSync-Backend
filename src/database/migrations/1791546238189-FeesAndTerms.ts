@@ -8,9 +8,6 @@ export class FeesAndTerms1791546238189 implements MigrationInterface {
       `ALTER TABLE "challenges" ADD "join_fee_bps" integer NOT NULL DEFAULT '0'`,
     );
     await queryRunner.query(
-      `ALTER TABLE "challenges" ADD "reward_fee_bps" integer NOT NULL DEFAULT '0'`,
-    );
-    await queryRunner.query(
       `ALTER TABLE "challenges" ADD "creator_agreed_at" TIMESTAMP WITH TIME ZONE`,
     );
     await queryRunner.query(
@@ -34,9 +31,6 @@ export class FeesAndTerms1791546238189 implements MigrationInterface {
     );
     await queryRunner.query(
       `ALTER TABLE "challenges" DROP COLUMN "creator_agreed_at"`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "challenges" DROP COLUMN "reward_fee_bps"`,
     );
     await queryRunner.query(
       `ALTER TABLE "challenges" DROP COLUMN "join_fee_bps"`,

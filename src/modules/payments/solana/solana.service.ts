@@ -56,7 +56,6 @@ export interface ChainChallenge {
   treasuryAmount: BN;
   feeBps: number;
   joinFeeBps: number;
-  rewardFeeBps: number;
   joinFees: BN;
 }
 

@@ -31,12 +31,15 @@ describe('locked strike rules', () => {
   });
 
   it('everyone who completes shares the pool equally, including people with penalties', () => {
-    // Three people: clean (0 misses), penalised (5 misses), failed (6 misses). 900 USDC sponsored,
-    // 10% fee on forfeits (losers), 10% on each reward (winners).
+    // Three people: clean (0 misses), penalised (5 misses), failed (6 misses). 900 USDC sponsored;
+    // Stake-Sync keeps 60% of forfeits, finishers split 40% plus all sponsor money.
     const people = [0, 5, 6].map(outcome);
     const finishers = people.filter((p) => p.done).length;
     const forfeited = people.reduce((s, p) => s + p.lost, 0n);
-    const d = distribute(900n * USDC, forfeited, finishers, 1000, 1000, true);
+    const d = distribute(900n * USDC, forfeited, finishers, 6000, true);
+    // Forfeited 23 (3 penalty + 20 stake): platform 13.8, finishers share 9.2 + 900.
+    expect(d.treasury).toBe(13_800_000n);
+    expect(d.rewardPerFinisher).toBe(454_600_000n);
     expect(finishers).toBe(2);
     const clean = STAKE + d.rewardPerFinisher;
     const penalised = STAKE - 3n * USDC + d.rewardPerFinisher;

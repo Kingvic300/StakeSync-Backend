@@ -192,7 +192,7 @@ export class ChallengesService {
 
   private async feesFor() {
     const f = await this.settings.fees();
-    return { feeBps: f.forfeitBps, joinFeeBps: f.joinBps, rewardFeeBps: f.rewardBps };
+    return { feeBps: f.forfeitBps, joinFeeBps: f.joinBps };
   }
 
   private async uniqueSlug(title: string) {

@@ -533,7 +533,7 @@ export class PlatformController {
     return {
       banner: await this.settings.get<string | null>('banner'),
       structures: await this.settings.structures(),
-      fees: { joinPercent: f.joinBps / 100, forfeitPercent: f.forfeitBps / 100, rewardPercent: f.rewardBps / 100 },
+      fees: { joinPercent: f.joinBps / 100, platformSharePercent: f.forfeitBps / 100 },
     };
   }
 

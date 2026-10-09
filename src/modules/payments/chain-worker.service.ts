@@ -114,7 +114,6 @@ export class ChainWorkerService {
               // The program's copy of the fees is what applies; keep ours identical.
               feeBps: onChain?.feeBps ?? c.feeBps,
               joinFeeBps: onChain?.joinFeeBps ?? c.joinFeeBps,
-              rewardFeeBps: onChain?.rewardFeeBps ?? c.rewardFeeBps,
             },
           );
           this.events.emit(Events.ChallengeCreated, { challengeId: c.id } satisfies ChallengeEvent);

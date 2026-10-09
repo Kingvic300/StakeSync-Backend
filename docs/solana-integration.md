@@ -296,8 +296,10 @@ Fixed per challenge when it's created, enforced by the program, and listed in th
 | Fee | Default | Cap | Charged on |
 | --- | --- | --- | --- |
 | Joining | 2% | 5% | On top of the stake: 20 USDC costs 20.40. Held in escrow; paid to the treasury at finalize; refunded in full if the challenge is cancelled |
-| Losers | 10% | 10% | Forfeited stakes and penalties, before they're shared out |
-| Winners | 10% | 10% | Each finisher's reward share. Their own stake, less penalties, is never charged |
+| Platform share | 60% | 60% | Forfeited stakes and penalties. Finishers split the other 40% equally |
+
+Sponsor prizes go entirely to finishers, and a finisher's own stake (less penalties) is never charged.
+If nobody finishes, forfeits go to the treasury and sponsors take their money back.
 
 ## 5. Payout math
 
@@ -322,15 +324,14 @@ export const completed = (missed: number, periodCount: number, required: number)
 
 export const joinFee = (stake: bigint, joinFeeBps: number) => (stake * BigInt(joinFeeBps)) / BPS;
 
-export function distribute(sponsorPool: bigint, forfeited: bigint, finishers: number, feeBps: number, rewardFeeBps: number, toFinishers: boolean) {
-  const fee = (forfeited * BigInt(feeBps)) / BPS;
+export function distribute(sponsorPool: bigint, forfeited: bigint, finishers: number, feeBps: number, toFinishers: boolean) {
+  const fee = (forfeited * BigInt(feeBps)) / BPS; // platform share, 60% by default
   const net = forfeited - fee;
   if (finishers === 0) return { rewardPerFinisher: 0n, treasury: forfeited, sponsorsReclaim: true };
   const pool = sponsorPool + (toFinishers ? net : 0n);
-  const gross = pool / BigInt(finishers);
-  const dust = pool - gross * BigInt(finishers);
-  const rewardFee = (gross * BigInt(rewardFeeBps)) / BPS;
-  return { rewardPerFinisher: gross - rewardFee, treasury: fee + (toFinishers ? 0n : net) + dust + rewardFee * BigInt(finishers), sponsorsReclaim: false };
+  const reward = pool / BigInt(finishers);
+  const dust = pool - reward * BigInt(finishers);
+  return { rewardPerFinisher: reward, treasury: fee + (toFinishers ? 0n : net) + dust, sponsorsReclaim: false };
 }
 ```
 
@@ -534,8 +535,8 @@ solana program deploy target/deploy/stake_sync.so \
 
 ```ts
 await program.methods
-  // 10% of forfeits (losers), 2% joining fee on top of each stake, 10% of each reward (winners)
-  .initializeConfig(verifierPubkey, treasuryPubkey, { forfeitBps: 1000, joinBps: 200, rewardBps: 1000 })
+  // Platform keeps 60% of forfeits (finishers split 40%); 2% joining fee on top of each stake
+  .initializeConfig(verifierPubkey, treasuryPubkey, { forfeitBps: 6000, joinBps: 200 })
   .accountsPartial({
     admin: upgradeAuthority.publicKey,
     config: configPda(),

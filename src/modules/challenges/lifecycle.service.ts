@@ -103,7 +103,7 @@ export class LifecycleService {
         await this.participants.update({ id: p.id }, { settled: true, completed: done, penalty: pen, status: done ? 'completed' : 'failed' });
         this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
       }
-      const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.rewardFeeBps, c.forfeitsToFinishers);
+      const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.forfeitsToFinishers);
       await this.challenges.update({ id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: finishers, rewardPerFinisher: d.rewardPerFinisher });
       this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
     }

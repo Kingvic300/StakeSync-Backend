@@ -990,7 +990,7 @@
           {
             "name": "forfeit_bps",
             "docs": [
-              "On forfeited stakes (people who didn't finish, and penalties)."
+              "Platform's share of forfeited stakes and penalties (the rest goes to finishers)."
             ],
             "type": "u16"
           },
@@ -998,13 +998,6 @@
             "name": "join_bps",
             "docs": [
               "On top of each stake when joining."
-            ],
-            "type": "u16"
-          },
-          {
-            "name": "reward_bps",
-            "docs": [
-              "On each finisher's reward share."
             ],
             "type": "u16"
           }
@@ -1107,10 +1100,6 @@
           },
           {
             "name": "join_fee_bps",
-            "type": "u16"
-          },
-          {
-            "name": "reward_fee_bps",
             "type": "u16"
           },
           {
@@ -1319,21 +1308,14 @@
           {
             "name": "fee_bps",
             "docs": [
-              "Fee on forfeited stakes (losers), taken before forfeits are shared out."
+              "Platform's share of forfeited stakes and penalties; finishers split the rest."
             ],
             "type": "u16"
           },
           {
             "name": "join_fee_bps",
             "docs": [
-              "Fee charged on top of each stake when joining, paid straight to the treasury."
-            ],
-            "type": "u16"
-          },
-          {
-            "name": "reward_fee_bps",
-            "docs": [
-              "Fee on each finisher's reward share (never on the stake they get back)."
+              "Fee charged on top of each stake when joining."
             ],
             "type": "u16"
           },

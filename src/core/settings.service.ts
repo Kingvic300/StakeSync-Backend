@@ -20,18 +20,16 @@ export const DEFAULT_STRUCTURES: PenaltyStructure[] = [
 ];
 
 export interface PlatformFees {
-  /** On forfeited stakes (people who didn't finish, and penalties). */
+  /** Platform's share of forfeited stakes and penalties; finishers split the rest. */
   forfeitBps: number;
   /** On top of each stake when joining. */
   joinBps: number;
-  /** On each finisher's reward share. */
-  rewardBps: number;
 }
 
 const DEFAULTS: Record<string, unknown> = {
   penalty_structures: DEFAULT_STRUCTURES,
   /** Platform fees in bps (100 = 1%). Must match the on-chain Config; fixed per challenge at creation. */
-  fees: { forfeitBps: 1000, joinBps: 200, rewardBps: 1000 },
+  fees: { forfeitBps: 6000, joinBps: 200 },
   banner: null,
   limits: { maxStakeUsd: 500, maxSponsorUsd: 100_000, maxParticipants: 10_000, maxDurationDays: 128 },
 };

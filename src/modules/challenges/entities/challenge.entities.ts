@@ -174,10 +174,6 @@ export class Challenge extends BaseEntity {
   @Column({ type: 'int', default: 0 })
   joinFeeBps: number;
 
-  /** Fee on each finisher's reward share, in bps. */
-  @Column({ type: 'int', default: 0 })
-  rewardFeeBps: number;
-
   /** When the host ticked "I agree to the rules" at creation. */
   @Column({ type: 'timestamptz', nullable: true })
   creatorAgreedAt: Date | null;

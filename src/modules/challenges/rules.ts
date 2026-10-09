@@ -17,22 +17,21 @@ function canonical(v: unknown): string {
 
 const pct = (bps: number) => `${bps / 100}%`;
 
-export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'rewardFeeBps' | 'stakeMode'>) {
-  const rewardFee = c.rewardFeeBps ? ` Each person's reward has a ${pct(c.rewardFeeBps)} fee taken off; their own stake never does.` : '';
-  if (c.stakeMode === 'none') return `Sponsor rewards split equally between everyone who completes.${rewardFee}`;
+export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode'>) {
+  if (c.stakeMode === 'none') return 'Sponsor rewards split equally between everyone who completes';
   return c.forfeitsToFinishers
-    ? `Sponsor rewards and forfeited stakes (after a ${pct(c.feeBps)} fee) split equally between everyone who completes.${rewardFee}`
-    : `Sponsor rewards split equally between everyone who completes.${rewardFee} Forfeited stakes go to the Stake-Sync treasury`;
+    ? `Sponsor rewards go entirely to finishers. Of the stakes and penalties people forfeit, Stake-Sync keeps ${pct(c.feeBps)} and everyone who completes splits the other ${pct(10_000 - c.feeBps)} equally`
+    : 'Sponsor rewards split equally between everyone who completes. Forfeited stakes go to the Stake-Sync treasury';
 }
 
 /** Every fee, in one sentence, for the rules people accept. */
-export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'rewardFeeBps' | 'stakeMode'>) {
+export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'stakeMode'>) {
+  if (c.stakeMode === 'none') return 'No Stake-Sync fees.';
   const parts = [
-    c.stakeMode !== 'none' && c.joinFeeBps ? `${pct(c.joinFeeBps)} joining fee on top of your stake (refunded if the challenge is cancelled)` : null,
-    c.stakeMode !== 'none' && c.feeBps ? `${pct(c.feeBps)} of forfeited stakes` : null,
-    c.rewardFeeBps ? `${pct(c.rewardFeeBps)} of each reward` : null,
+    c.joinFeeBps ? `${pct(c.joinFeeBps)} joining fee on top of your stake (refunded if the challenge is cancelled)` : null,
+    c.feeBps ? `Stake-Sync keeps ${pct(c.feeBps)} of forfeited stakes and penalties` : null,
   ].filter(Boolean);
-  return parts.length ? `Stake-Sync fees: ${parts.join('; ')}.` : 'No Stake-Sync fees.';
+  return parts.length ? `${parts.join('. ')}. Your own stake back and sponsor prizes are never charged.` : 'No Stake-Sync fees.';
 }
 
 export function disputeText(c: Pick<Challenge, 'disputeWindowSecs'>) {
@@ -74,7 +73,7 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
     strikes: { structure: c.penaltyPreset, free: c.freeStrikes, penaltyStepsPercent: c.penaltiesBps.map((b) => b / 100) },
     freeze: { allowed: c.freezePeriods > 0, periods: c.freezePeriods },
     rewards: { sponsorPledgeUsdc: toUsd(c.sponsorPledge), distribution: distributionText(c), forfeitsToFinishers: c.forfeitsToFinishers },
-    fees: { joinPercent: c.joinFeeBps / 100, forfeitPercent: c.feeBps / 100, rewardPercent: c.rewardFeeBps / 100, summary: feesText(c) },
+    fees: { joinPercent: c.joinFeeBps / 100, platformSharePercent: c.feeBps / 100, summary: feesText(c) },
     disputes: { windowSeconds: c.disputeWindowSecs, rule: disputeText(c) },
     eligibility: { verificationLevel: c.verificationLevel },
     protections: [

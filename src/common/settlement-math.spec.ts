@@ -29,7 +29,7 @@ describe('settlement math (parity with the escrow program)', () => {
   });
 
   it('matches the program test suite full lifecycle', () => {
-    const d = distribute(900n * USDC, 21n * USDC, 2, 500, 0, true);
+    const d = distribute(900n * USDC, 21n * USDC, 2, 500, true);
     expect(d.treasury + d.rewardPerFinisher * 2n).toBe(921n * USDC);
     expect(d.rewardPerFinisher).toBe((900n * USDC + 21n * USDC - 1_050_000n) / 2n);
   });
@@ -40,21 +40,21 @@ describe('settlement math (parity with the escrow program)', () => {
       [999_999n, 123_457n, 7, 1000, false],
       [0n, 50n, 1, 0, true],
     ] as const) {
-      const d = distribute(pool, forfeited, finishers, fee, 1000, share);
+      const d = distribute(pool, forfeited, finishers, fee, share);
       expect(d.rewardPerFinisher * BigInt(finishers) + d.treasury).toBe(pool + forfeited);
     }
   });
 
   it('lets sponsors reclaim when nobody finishes', () => {
-    expect(distribute(500n, 40n, 0, 500, 1000, true)).toEqual({ rewardPerFinisher: 0n, treasury: 40n, sponsorsReclaim: true });
+    expect(distribute(500n, 40n, 0, 6000, true)).toEqual({ rewardPerFinisher: 0n, treasury: 40n, sponsorsReclaim: true });
   });
 
-  it('charges 2% to join and 10% of forfeits and of each reward', () => {
+  it('charges 2% to join; platform keeps 60% of forfeits, finishers split 40% plus all sponsor money', () => {
     expect(joinFee(20n * USDC, 200)).toBe(400_000n);
-    // 100 sponsored, one loser forfeits 20, two finishers: forfeit fee 2, pool 118, 59 each, 5.9 reward fee each.
-    const d = distribute(100n * USDC, 20n * USDC, 2, 1000, 1000, true);
-    expect(d.rewardPerFinisher).toBe(53_100_000n);
-    expect(d.treasury).toBe(2n * USDC + 2n * 5_900_000n);
+    // 100 sponsored, one loser forfeits 20, two finishers: platform 12, finishers 8 + 100 = 54 each.
+    const d = distribute(100n * USDC, 20n * USDC, 2, 6000, true);
+    expect(d.treasury).toBe(12n * USDC);
+    expect(d.rewardPerFinisher).toBe(54n * USDC);
   });
 
   it('pads approved ladders to three basis-point steps', () => {
