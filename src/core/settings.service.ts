@@ -19,10 +19,19 @@ export const DEFAULT_STRUCTURES: PenaltyStructure[] = [
   { key: 'strict', name: 'Strict', freeStrikes: 1, penalties: [15, 25, 35], note: 'For short, high-commitment sprints' },
 ];
 
+export interface PlatformFees {
+  /** On forfeited stakes (people who didn't finish, and penalties). */
+  forfeitBps: number;
+  /** On top of each stake when joining. */
+  joinBps: number;
+  /** On each finisher's reward share. */
+  rewardBps: number;
+}
+
 const DEFAULTS: Record<string, unknown> = {
   penalty_structures: DEFAULT_STRUCTURES,
-  /** Fee on forfeited stakes only, in bps. Must match the on-chain Config. */
-  fee_bps: 500,
+  /** Platform fees in bps (100 = 1%). Must match the on-chain Config; fixed per challenge at creation. */
+  fees: { forfeitBps: 1000, joinBps: 200, rewardBps: 1000 },
   banner: null,
   limits: { maxStakeUsd: 500, maxSponsorUsd: 100_000, maxParticipants: 10_000, maxDurationDays: 128 },
 };
@@ -45,6 +54,10 @@ export class SettingsService {
   async set(key: string, value: unknown, byId: string | null = null) {
     await this.repo.save({ key, value, updatedById: byId });
     this.cache.set(key, { value, at: Date.now() });
+  }
+
+  fees() {
+    return this.get<PlatformFees>('fees');
   }
 
   structures() {

@@ -19,6 +19,7 @@ import { AppError, forbidden } from '../../common/errors.js';
 import { Events, type UserEvent } from '../../common/events.js';
 import { CryptoService } from '../../core/crypto.service.js';
 import { assertStrongPassword } from '../../common/password-policy.js';
+import { TERMS_VERSION } from '../../common/terms.js';
 import { LogsService } from '../../core/logs/logs.service.js';
 import { MailService } from '../notifications/mail.service.js';
 import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.js';
@@ -33,6 +34,9 @@ export interface RequestContext {
 }
 
 const MINUTE = 60_000;
+
+const termsRequired = () =>
+  new AppError('terms_required', 'Tick the box to agree to the Terms of Service and Privacy Policy to create your account.', HttpStatus.BAD_REQUEST);
 /** Compared against when the email doesn't exist, so a miss takes as long as a wrong password. */
 const DUMMY_HASH = 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$' + 'A'.repeat(86) + '==';
 
@@ -61,7 +65,8 @@ export class AuthService {
 
   // ---------- email + password ----------
 
-  async signup(dto: { name: string; email: string; password: string }, ctx: RequestContext) {
+  async signup(dto: { name: string; email: string; password: string; acceptTerms: boolean }, ctx: RequestContext) {
+    if (dto.acceptTerms !== true) throw termsRequired();
     const email = dto.email.trim().toLowerCase();
     assertStrongPassword(dto.password, email);
     if (await this.users.existsBy({ email })) {
@@ -72,6 +77,8 @@ export class AuthService {
         email,
         name: dto.name.trim(),
         passwordHash: await hashPassword(dto.password),
+        termsAcceptedAt: new Date(),
+        termsVersion: TERMS_VERSION,
         handle: await this.usersService.uniqueHandle(dto.name),
         hue: Math.floor(Math.random() * 360),
         signupIpHash: ctx.ip ? sha256Hex(ctx.ip) : null,
@@ -178,16 +185,16 @@ export class AuthService {
 
   // ---------- OAuth (sign in, or connect an account) ----------
 
-  async oauthStart(provider: OAuthProvider, mode: 'login' | 'connect', userId: string | null, redirect?: string) {
+  async oauthStart(provider: OAuthProvider, mode: 'login' | 'connect', userId: string | null, redirect?: string, acceptTerms = false) {
     if (mode === 'login' && provider === 'wakatime') throw new AppError('unsupported', 'WakaTime can be connected, not used to sign in.');
     if (mode === 'connect' && !userId) throw forbidden();
-    const state = await this.token('oauth_state', userId, 10 * MINUTE, { provider, mode, redirect: safeRedirect(redirect) });
+    const state = await this.token('oauth_state', userId, 10 * MINUTE, { provider, mode, redirect: safeRedirect(redirect), acceptTerms });
     return { url: this.oauth.authorizeUrl(provider, state) };
   }
 
   async oauthCallback(provider: OAuthProvider, code: string, state: string, ctx: RequestContext, currentUserId?: string) {
     const t = await this.consume('oauth_state', state);
-    const data = t.data as { provider: string; mode: 'login' | 'connect'; redirect: string };
+    const data = t.data as { provider: string; mode: 'login' | 'connect'; redirect: string; acceptTerms?: boolean };
     if (data.provider !== provider) throw new AppError('oauth_failed', 'That sign-in link expired. Please try again.');
     const profile = await this.oauth.exchange(provider, code);
 
@@ -205,10 +212,14 @@ export class AuthService {
     }
     let created = false;
     if (!user) {
+      // A new account: the sign-up screen's terms checkbox must have been ticked before going to Google/GitHub.
+      if (data.acceptTerms !== true) throw termsRequired();
       user = await this.users.save(
         this.users.create({
           email: profile.email?.toLowerCase() ?? null,
           emailVerifiedAt: profile.emailVerified ? new Date() : null,
+          termsAcceptedAt: new Date(),
+          termsVersion: TERMS_VERSION,
           name: profile.name,
           handle: await this.usersService.uniqueHandle(provider === 'github' ? profile.username : profile.name),
           avatarUrl: profile.avatarUrl,

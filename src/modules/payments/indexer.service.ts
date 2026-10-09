@@ -108,6 +108,7 @@ export class IndexerService {
         const p = await byWallet(d.user);
         if (p?.status === 'pending') {
           p.stake = BigInt(String(d.stake));
+          p.joinFee = BigInt((d.fee as { toString(): string } | undefined)?.toString() ?? '0');
           await this.participation.activate(challenge, p, signature);
         }
         break;

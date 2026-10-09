@@ -8,6 +8,7 @@ import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
+import { TERMS_VERSION } from '../../common/terms.js';
 import { StorageService } from '../../core/storage.service.js';
 import { AuthToken, Session } from '../auth/entities/auth.entities.js';
 import { CATEGORIES, Challenge, Participant, type ProviderKey } from '../challenges/entities/challenge.entities.js';
@@ -32,6 +33,7 @@ export interface UpdateProfile {
   notificationPrefs?: Partial<NotificationPrefs>;
   fundingPreference?: 'wallet' | 'local';
   onboarded?: boolean;
+  acceptTerms?: boolean;
 }
 
 export interface ConnectionInput {
@@ -97,6 +99,8 @@ export class UsersService {
       interests: u.interests,
       fundingPreference: u.fundingPreference,
       onboarded: Boolean(u.onboardedAt),
+      termsAccepted: u.termsVersion === TERMS_VERSION,
+      termsVersion: TERMS_VERSION,
       privacy: u.privacy,
       notificationPrefs: u.notificationPrefs,
       score: u.score,
@@ -137,6 +141,10 @@ export class UsersService {
     if (dto.notificationPrefs) u.notificationPrefs = { ...u.notificationPrefs, ...dto.notificationPrefs };
     if (dto.fundingPreference) u.fundingPreference = dto.fundingPreference;
     if (dto.onboarded && !u.onboardedAt) u.onboardedAt = new Date();
+    if (dto.acceptTerms === true) {
+      u.termsAcceptedAt = new Date();
+      u.termsVersion = TERMS_VERSION;
+    }
     await this.users.save(u);
     return this.me(userId);
   }

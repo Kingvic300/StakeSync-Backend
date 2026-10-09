@@ -19,6 +19,10 @@ import {
 import { CATEGORIES, PROVIDERS, type VerificationConfig } from '../entities/challenge.entities.js';
 
 export class CreateChallengeDto {
+  /** The host's "I agree to the challenge rules and the Terms of Service" checkbox. Must be true. */
+  @IsBoolean()
+  agreeToRules: boolean;
+
   /** 'me', or the slug of a verified organization you manage. */
   @IsString()
   host: string;

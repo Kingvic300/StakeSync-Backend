@@ -55,11 +55,15 @@ export interface ChainChallenge {
   rewardPerFinisher: BN;
   treasuryAmount: BN;
   feeBps: number;
+  joinFeeBps: number;
+  rewardFeeBps: number;
+  joinFees: BN;
 }
 
 export interface ChainParticipant {
   user: PublicKey;
   stake: BN;
+  joinFee: BN;
   verified: number[];
   missed: number[];
   excused: number[];

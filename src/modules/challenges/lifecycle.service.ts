@@ -103,7 +103,7 @@ export class LifecycleService {
         await this.participants.update({ id: p.id }, { settled: true, completed: done, penalty: pen, status: done ? 'completed' : 'failed' });
         this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
       }
-      const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.forfeitsToFinishers);
+      const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.rewardFeeBps, c.forfeitsToFinishers);
       await this.challenges.update({ id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: finishers, rewardPerFinisher: d.rewardPerFinisher });
       this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
     }
@@ -118,6 +118,7 @@ export class LifecycleService {
         const onChain = await this.solana.fetchParticipant(new PublicKey(c.challengePda), new PublicKey(p.wallet)).catch(() => null);
         if (onChain) {
           p.stake = BigInt(onChain.stake.toString());
+          p.joinFee = BigInt(onChain.joinFee.toString());
           await this.participation.activate(c, p, null);
           continue;
         }

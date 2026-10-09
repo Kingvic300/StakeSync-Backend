@@ -6,6 +6,7 @@ import { In, IsNull, Not, Repository } from 'typeorm';
 import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type ParticipantEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
+import { joinFee } from '../../common/settlement-math.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
@@ -98,12 +99,17 @@ export class ParticipationService {
       : await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
     const owner = new PublicKey(wallet.address);
+    // The joining fee is paid on top of the stake.
+    const fee = joinFee(stake, c.joinFeeBps);
     if (stake > 0n) {
       const balance = await this.solana.usdcBalance(owner);
-      if (balance < stake) {
-        const short = toUsd(stake - balance);
-        throw new AppError('insufficient_balance', `You need $${short.toFixed(2)} more to stake $${toUsd(stake)}. Add money and try again.`, HttpStatus.PAYMENT_REQUIRED, {
+      if (balance < stake + fee) {
+        const short = toUsd(stake + fee - balance);
+        const feeNote = fee > 0n ? ` (your $${toUsd(stake)} stake plus the $${toUsd(fee)} joining fee)` : '';
+        throw new AppError('insufficient_balance', `You need $${short.toFixed(2)} more${feeNote}. Add money and try again.`, HttpStatus.PAYMENT_REQUIRED, {
           needed: short,
+          stake: toUsd(stake),
+          fee: toUsd(fee),
         });
       }
     }
@@ -111,7 +117,7 @@ export class ParticipationService {
     const p =
       existing ??
       this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() });
-    Object.assign(p, { wallet: wallet.address, walletKind: wallet.kind, stake, participantPda: this.solana.pdas.participant(new PublicKey(c.challengePda!), owner).toBase58() });
+    Object.assign(p, { wallet: wallet.address, walletKind: wallet.kind, stake, joinFee: fee, participantPda: this.solana.pdas.participant(new PublicKey(c.challengePda!), owner).toBase58() });
     await this.participants.save(p);
 
     const ix = await this.solana.joinIx(new PublicKey(c.challengePda!), owner, stake, Buffer.from(c.rulesHash, 'hex'));
@@ -136,6 +142,7 @@ export class ParticipationService {
     const onChain = await this.solana.fetchParticipant(new PublicKey(c.challengePda!), new PublicKey(p.wallet!));
     if (!onChain) return { status: 'pending' as const }; // not visible yet; the indexer will pick it up
     p.stake = BigInt(onChain.stake.toString());
+    p.joinFee = BigInt(onChain.joinFee.toString());
     await this.activate(c, p, signature);
     return { status: 'active' as const };
   }
@@ -155,6 +162,14 @@ export class ParticipationService {
         .createQueryBuilder()
         .insert()
         .values({ userId: p.userId, challengeId: c.id, kind: 'stake_deposited', amount: -p.stake, signature, status: 'confirmed', ref: `join:${p.id}` })
+        .orIgnore()
+        .execute();
+    }
+    if (p.joinFee > 0n) {
+      await this.ledger
+        .createQueryBuilder()
+        .insert()
+        .values({ userId: p.userId, challengeId: c.id, kind: 'join_fee', amount: -p.joinFee, signature, status: 'confirmed', ref: `joinfee:${p.id}` })
         .orIgnore()
         .execute();
     }

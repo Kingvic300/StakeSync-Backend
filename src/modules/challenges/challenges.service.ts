@@ -16,6 +16,7 @@ import { Organization, OrgMember } from '../organizations/entities/organization.
 import { ConnectedAccount, User } from '../users/entities/user.entities.js';
 import type { CreateChallengeDto, ListChallengesQuery } from './dto/challenge.dto.js';
 import { Challenge, ChallengeRule, Participant, type VerificationConfig, type VerificationLevel } from './entities/challenge.entities.js';
+import { TERMS_VERSION } from '../../common/terms.js';
 import { rulesDocument } from './rules.js';
 import { sanitizeVerificationConfig } from './verification-config.js';
 import { zonedMidnight } from './schedule.js';
@@ -77,7 +78,11 @@ export class ChallengesService {
   // ---------- creation (PRD §8) ----------
 
   async create(userId: string, dto: CreateChallengeDto) {
+    if (dto.agreeToRules !== true) {
+      throw new AppError('rules_not_accepted', 'Tick the box to confirm you agree to the challenge rules and the Terms of Service.');
+    }
     const user = await this.users.findOneByOrFail({ id: userId });
+    if (user.termsVersion !== TERMS_VERSION) await this.users.update({ id: userId }, { termsAcceptedAt: new Date(), termsVersion: TERMS_VERSION });
     if (user.status !== 'active') throw forbidden('Your account is under review, so you can’t create challenges right now.');
     if (!user.emailVerifiedAt) throw new AppError('email_unverified', 'Confirm your email before creating a challenge.', HttpStatus.FORBIDDEN);
 
@@ -169,7 +174,8 @@ export class ChallengesService {
       difficulty: dto.difficulty ?? (dto.duration <= 14 ? 'Hard' : 'Steady'),
       verificationLevel: levelFor(Number(stakeMax / USDC), Number(pledge / USDC)),
       forfeitsToFinishers: dto.forfeits ?? true,
-      feeBps: await this.settings.get<number>('fee_bps'),
+      ...(await this.feesFor()),
+      creatorAgreedAt: new Date(),
       onChain,
       status: onChain ? 'pending_chain' : 'open',
       inviteCode: await this.uniqueInvite(),
@@ -182,6 +188,11 @@ export class ChallengesService {
     // The escrow is created on Solana in the background (ChainWorker); no-money challenges are ready now.
     this.events.emit(onChain ? 'challenge.needs_chain' : Events.ChallengeCreated, { challengeId: saved.id } satisfies ChallengeEvent);
     return this.view(saved, userId);
+  }
+
+  private async feesFor() {
+    const f = await this.settings.fees();
+    return { feeBps: f.forfeitBps, joinFeeBps: f.joinBps, rewardFeeBps: f.rewardBps };
   }
 
   private async uniqueSlug(title: string) {

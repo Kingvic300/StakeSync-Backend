@@ -15,11 +15,24 @@ function canonical(v: unknown): string {
   return JSON.stringify(v);
 }
 
-export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode'>) {
-  if (c.stakeMode === 'none') return 'Sponsor rewards split equally between everyone who completes';
+const pct = (bps: number) => `${bps / 100}%`;
+
+export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'rewardFeeBps' | 'stakeMode'>) {
+  const rewardFee = c.rewardFeeBps ? ` Each person's reward has a ${pct(c.rewardFeeBps)} fee taken off; their own stake never does.` : '';
+  if (c.stakeMode === 'none') return `Sponsor rewards split equally between everyone who completes.${rewardFee}`;
   return c.forfeitsToFinishers
-    ? `Sponsor rewards and forfeited stakes (after a ${c.feeBps / 100}% fee) split equally between everyone who completes`
-    : 'Sponsor rewards split equally between everyone who completes. Forfeited stakes go to the Stake-Sync treasury';
+    ? `Sponsor rewards and forfeited stakes (after a ${pct(c.feeBps)} fee) split equally between everyone who completes.${rewardFee}`
+    : `Sponsor rewards split equally between everyone who completes.${rewardFee} Forfeited stakes go to the Stake-Sync treasury`;
+}
+
+/** Every fee, in one sentence, for the rules people accept. */
+export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'rewardFeeBps' | 'stakeMode'>) {
+  const parts = [
+    c.stakeMode !== 'none' && c.joinFeeBps ? `${pct(c.joinFeeBps)} joining fee on top of your stake (refunded if the challenge is cancelled)` : null,
+    c.stakeMode !== 'none' && c.feeBps ? `${pct(c.feeBps)} of forfeited stakes` : null,
+    c.rewardFeeBps ? `${pct(c.rewardFeeBps)} of each reward` : null,
+  ].filter(Boolean);
+  return parts.length ? `Stake-Sync fees: ${parts.join('; ')}.` : 'No Stake-Sync fees.';
 }
 
 export function disputeText(c: Pick<Challenge, 'disputeWindowSecs'>) {
@@ -60,7 +73,8 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
     stake: { mode: c.stakeMode, minUsdc: toUsd(c.stakeMin), maxUsdc: toUsd(c.stakeMax) },
     strikes: { structure: c.penaltyPreset, free: c.freeStrikes, penaltyStepsPercent: c.penaltiesBps.map((b) => b / 100) },
     freeze: { allowed: c.freezePeriods > 0, periods: c.freezePeriods },
-    rewards: { sponsorPledgeUsdc: toUsd(c.sponsorPledge), distribution: distributionText(c), forfeitsToFinishers: c.forfeitsToFinishers, feeOnForfeitsPercent: c.feeBps / 100 },
+    rewards: { sponsorPledgeUsdc: toUsd(c.sponsorPledge), distribution: distributionText(c), forfeitsToFinishers: c.forfeitsToFinishers },
+    fees: { joinPercent: c.joinFeeBps / 100, forfeitPercent: c.feeBps / 100, rewardPercent: c.rewardFeeBps / 100, summary: feesText(c) },
     disputes: { windowSeconds: c.disputeWindowSecs, rule: disputeText(c) },
     eligibility: { verificationLevel: c.verificationLevel },
     protections: [

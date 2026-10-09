@@ -96,7 +96,7 @@ account named `payer` in the instruction (see [Decisions for you](#10-decisions-
 
 | Account | Seeds | Contents |
 | --- | --- | --- |
-| `Config` | `["config"]` | admin, verifier, treasury, usdc_mint, fee_bps, paused |
+| `Config` | `["config"]` | admin, verifier, treasury, usdc_mint, fees (forfeit, join, reward), paused |
 | `Challenge` | `["challenge", creator, id as u64 LE]` | locked rules, counters, settlement results |
 | vault | `["vault", challenge]` | USDC token account, authority = challenge PDA |
 | `Participant` | `["participant", challenge, user]` | stake, five 128-bit period bitmaps, counts, settlement flags |
@@ -151,7 +151,7 @@ const bit = (map: number[] | Uint8Array, p: number) => (map[p >> 3] & (1 << (p &
 ### 3.1 One-time setup (after deploy)
 
 1. Deploy (see [section 9](#9-deploying)).
-2. The upgrade authority calls `initialize_config(verifier, treasury, fee_bps)` with the USDC mint
+2. The upgrade authority calls `initialize_config(verifier, treasury, fees)` with the USDC mint
    account. Only the upgrade authority can do this, so nobody can front-run it.
 3. Create the treasury's USDC associated token account (ATA). `finalize` pays into it.
 4. Hand admin and upgrade authority to a Squads multisig.
@@ -179,7 +179,7 @@ const bit = (map: number[] | Uint8Array, p: number) => (map[p >> 3] & (1 << (p &
 | `max_participants` | 0 = unlimited | `0` |
 | `forfeits_to_finishers` | forfeited stakes go to finishers (after fee) instead of the treasury | `true` |
 
-4. Send `create_challenge(id, args)`. This creates the challenge and its vault. `fee_bps` is copied
+4. Send `create_challenge(id, args)`. This creates the challenge and its vault. The fees are copied
    from Config at this moment and never changes for this challenge.
 5. Save `challenge_pda`, `vault_pda` and the signature.
 
@@ -289,6 +289,16 @@ const rulesHash = (doc: Buffer) => [...createHash('sha256').update(doc).digest()
 
 ---
 
+## Fees
+
+Fixed per challenge when it's created, enforced by the program, and listed in the rules people accept.
+
+| Fee | Default | Cap | Charged on |
+| --- | --- | --- | --- |
+| Joining | 2% | 5% | On top of the stake: 20 USDC costs 20.40. Held in escrow; paid to the treasury at finalize; refunded in full if the challenge is cancelled |
+| Losers | 10% | 10% | Forfeited stakes and penalties, before they're shared out |
+| Winners | 10% | 10% | Each finisher's reward share. Their own stake, less penalties, is never charged |
+
 ## 5. Payout math
 
 The program's math is in `programs/stake_sync/src/math.rs`. Port it to show previews ("you'd get
@@ -310,14 +320,17 @@ export function penalty(stake: bigint, missed: number, freeStrikes: number, ladd
 export const completed = (missed: number, periodCount: number, required: number) =>
   missed <= Math.max(0, periodCount - required);
 
-export function distribute(sponsorPool: bigint, forfeited: bigint, finishers: number, feeBps: number, toFinishers: boolean) {
+export const joinFee = (stake: bigint, joinFeeBps: number) => (stake * BigInt(joinFeeBps)) / BPS;
+
+export function distribute(sponsorPool: bigint, forfeited: bigint, finishers: number, feeBps: number, rewardFeeBps: number, toFinishers: boolean) {
   const fee = (forfeited * BigInt(feeBps)) / BPS;
   const net = forfeited - fee;
   if (finishers === 0) return { rewardPerFinisher: 0n, treasury: forfeited, sponsorsReclaim: true };
   const pool = sponsorPool + (toFinishers ? net : 0n);
-  const reward = pool / BigInt(finishers);
-  const dust = pool - reward * BigInt(finishers);
-  return { rewardPerFinisher: reward, treasury: fee + (toFinishers ? 0n : net) + dust, sponsorsReclaim: false };
+  const gross = pool / BigInt(finishers);
+  const dust = pool - gross * BigInt(finishers);
+  const rewardFee = (gross * BigInt(rewardFeeBps)) / BPS;
+  return { rewardPerFinisher: gross - rewardFee, treasury: fee + (toFinishers ? 0n : net) + dust + rewardFee * BigInt(finishers), sponsorsReclaim: false };
 }
 ```
 
@@ -521,7 +534,8 @@ solana program deploy target/deploy/stake_sync.so \
 
 ```ts
 await program.methods
-  .initializeConfig(verifierPubkey, treasuryPubkey, 500) // 5% fee on forfeits
+  // 10% of forfeits (losers), 2% joining fee on top of each stake, 10% of each reward (winners)
+  .initializeConfig(verifierPubkey, treasuryPubkey, { forfeitBps: 1000, joinBps: 200, rewardBps: 1000 })
   .accountsPartial({
     admin: upgradeAuthority.publicKey,
     config: configPda(),

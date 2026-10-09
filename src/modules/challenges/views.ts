@@ -1,11 +1,11 @@
 import { toUsd } from '../../common/money.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
-import { penalty } from '../../common/settlement-math.js';
+import { joinFee, penalty } from '../../common/settlement-math.js';
 import type { User } from '../users/entities/user.entities.js';
 import type { Organization } from '../organizations/entities/organization.entities.js';
 import type { Verification } from '../verification/entities/verification.entities.js';
 import type { Challenge, Participant, ProviderKey, VerificationConfig } from './entities/challenge.entities.js';
-import { distributionText, disputeText } from './rules.js';
+import { distributionText, disputeText, feesText } from './rules.js';
 import { currentPeriod, localDate, periodEnd } from './schedule.js';
 
 type Person = Pick<User, 'name' | 'handle' | 'hue' | 'avatarUrl'>;
@@ -94,7 +94,9 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     disputeRules: disputeText(c),
     eligibility: `${c.verificationLevel} account${c.privacy === 'org' && org ? `, member of ${org.name}` : ''}${c.privacy === 'private' ? ', invite only' : ''}`,
     freeze: { allowed: c.freezePeriods > 0, days: c.freezePeriods },
-    feePercent: c.feeBps / 100,
+    fees: { joinPercent: c.joinFeeBps / 100, forfeitPercent: c.feeBps / 100, rewardPercent: c.rewardFeeBps / 100, summary: feesText(c) },
+    /** What joining costs at the minimum stake, fee included. */
+    joinCost: toUsd(c.stakeMin + joinFee(c.stakeMin, c.joinFeeBps)),
     status: publicStatus(c),
     cancelled: c.status === 'cancelled',
     settingUp: c.status === 'pending_chain',

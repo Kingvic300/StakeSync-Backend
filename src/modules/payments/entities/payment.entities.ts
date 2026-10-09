@@ -9,7 +9,8 @@ export type LedgerKind =
   | 'refund'
   | 'sponsored'
   | 'sponsorship_reclaimed'
-  | 'penalty';
+  | 'penalty'
+  | 'join_fee';
 
 /** Money history shown in the wallet (PRD §16). Amount is signed: negative leaves the person's wallet. */
 @Entity('ledger_entries')

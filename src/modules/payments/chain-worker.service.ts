@@ -111,7 +111,10 @@ export class ChainWorkerService {
               challengePda: pda.toBase58(),
               vaultPda: this.solana.pdas.vault(pda).toBase58(),
               createSig: sig,
+              // The program's copy of the fees is what applies; keep ours identical.
               feeBps: onChain?.feeBps ?? c.feeBps,
+              joinFeeBps: onChain?.joinFeeBps ?? c.joinFeeBps,
+              rewardFeeBps: onChain?.rewardFeeBps ?? c.rewardFeeBps,
             },
           );
           this.events.emit(Events.ChallengeCreated, { challengeId: c.id } satisfies ChallengeEvent);
@@ -239,8 +242,8 @@ export class ChainWorkerService {
     // Everyone collects a full refund with one signature from their wallet.
     const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'pending']) });
     for (const p of ps) {
-      if (p.stake === 0n) await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
-      else await this.participants.update({ id: p.id }, { claimable: p.stake });
+      if (p.stake === 0n && p.joinFee === 0n) await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
+      else await this.participants.update({ id: p.id }, { claimable: p.stake + p.joinFee });
     }
     for (const s of await this.sponsors.findBy({ challengeId: c.id, status: 'confirmed', reclaimed: false })) await this.notifyReclaim(c, s);
     await this.challenges.update({ id: c.id }, { settledAt: new Date() });
@@ -334,7 +337,7 @@ export class ChainWorkerService {
     if (!res.affected) return;
     const entries =
       kind === 'refund'
-        ? [{ kind: 'refund' as const, amount: p.stake, ref: `refund:${p.id}` }]
+        ? [{ kind: 'refund' as const, amount: p.stake + p.joinFee, ref: `refund:${p.id}` }]
         : [
             { kind: 'stake_returned' as const, amount: p.stake - p.penalty, ref: `return:${p.id}` },
             { kind: 'reward_claimed' as const, amount: (c.rewardPerFinisher ?? 0n), ref: `reward:${p.id}` },

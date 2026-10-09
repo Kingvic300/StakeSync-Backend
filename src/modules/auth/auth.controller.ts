@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsEmail, IsIn, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 import { Admin, AllowWithoutMfa, CurrentUser, OptionalAuth, Public, type AuthUser } from '../../common/auth.js';
 import { notFound } from '../../common/errors.js';
@@ -20,6 +20,10 @@ class SignupDto {
   @MinLength(8, { message: 'Use at least 8 characters for your password.' })
   @MaxLength(200)
   password: string;
+
+  /** The "I agree to the Terms of Service and Privacy Policy" checkbox. Must be true. */
+  @IsBoolean()
+  acceptTerms: boolean;
 }
 
 class LoginDto {
@@ -205,9 +209,10 @@ export class AuthController {
     @Param('provider') provider: string,
     @Query('mode') mode: 'login' | 'connect' = 'login',
     @Query('redirect') redirect: string | undefined,
+    @Query('acceptTerms') acceptTerms: string | undefined,
     @CurrentUser() user?: AuthUser,
   ) {
-    return this.auth.oauthStart(this.provider(provider), mode === 'connect' ? 'connect' : 'login', user?.id ?? null, redirect);
+    return this.auth.oauthStart(this.provider(provider), mode === 'connect' ? 'connect' : 'login', user?.id ?? null, redirect, acceptTerms === 'true');
   }
 
   @OptionalAuth()

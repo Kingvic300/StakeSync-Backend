@@ -529,7 +529,12 @@ export class PlatformController {
   @Public()
   @Get('platform')
   async platform() {
-    return { banner: await this.settings.get<string | null>('banner'), structures: await this.settings.structures(), feePercent: (await this.settings.get<number>('fee_bps')) / 100 };
+    const f = await this.settings.fees();
+    return {
+      banner: await this.settings.get<string | null>('banner'),
+      structures: await this.settings.structures(),
+      fees: { joinPercent: f.joinBps / 100, forfeitPercent: f.forfeitBps / 100, rewardPercent: f.rewardBps / 100 },
+    };
   }
 
   /** Status page: provider health and incidents. */

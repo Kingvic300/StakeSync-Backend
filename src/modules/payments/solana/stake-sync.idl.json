@@ -52,8 +52,12 @@
           "type": "pubkey"
         },
         {
-          "name": "fee_bps",
-          "type": "u16"
+          "name": "fees",
+          "type": {
+            "defined": {
+              "name": "Fees"
+            }
+          }
         }
       ]
     },
@@ -849,6 +853,13 @@
           {
             "name": "stake",
             "type": "u64"
+          },
+          {
+            "docs": [
+              "Joining fee paid to the treasury on top of the stake."
+            ],
+            "name": "fee",
+            "type": "u64"
           }
         ],
         "kind": "struct"
@@ -950,9 +961,13 @@
             }
           },
           {
-            "name": "fee_bps",
+            "name": "fees",
             "type": {
-              "option": "u16"
+              "option": {
+                "defined": {
+                  "name": "Fees"
+                }
+              }
             }
           },
           {
@@ -960,6 +975,38 @@
             "type": {
               "option": "bool"
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Fees",
+      "docs": [
+        "Platform fees in basis points (100 = 1%)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "forfeit_bps",
+            "docs": [
+              "On forfeited stakes (people who didn't finish, and penalties)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "join_bps",
+            "docs": [
+              "On top of each stake when joining."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "reward_bps",
+            "docs": [
+              "On each finisher's reward share."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -1059,6 +1106,14 @@
             "type": "u16"
           },
           {
+            "name": "join_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "reward_fee_bps",
+            "type": "u16"
+          },
+          {
             "name": "status",
             "type": {
               "defined": {
@@ -1072,6 +1127,13 @@
           },
           {
             "name": "total_staked",
+            "type": "u64"
+          },
+          {
+            "name": "join_fees",
+            "docs": [
+              "Joining fees held in the vault; paid to the treasury at finalize, refunded on cancel."
+            ],
             "type": "u64"
           },
           {
@@ -1257,7 +1319,21 @@
           {
             "name": "fee_bps",
             "docs": [
-              "Fee on forfeited stakes only, never on returned stakes or sponsor rewards."
+              "Fee on forfeited stakes (losers), taken before forfeits are shared out."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "join_fee_bps",
+            "docs": [
+              "Fee charged on top of each stake when joining, paid straight to the treasury."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "reward_fee_bps",
+            "docs": [
+              "Fee on each finisher's reward share (never on the stake they get back)."
             ],
             "type": "u16"
           },
@@ -1307,6 +1383,13 @@
           },
           {
             "name": "stake",
+            "type": "u64"
+          },
+          {
+            "name": "join_fee",
+            "docs": [
+              "Joining fee paid on top of the stake."
+            ],
             "type": "u64"
           },
           {

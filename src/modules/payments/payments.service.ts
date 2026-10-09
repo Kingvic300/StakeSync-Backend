@@ -27,6 +27,7 @@ const KIND_LABEL: Record<LedgerKind, string> = {
   sponsored: 'Sponsored',
   sponsorship_reclaimed: 'Sponsorship returned',
   penalty: 'Penalty',
+  join_fee: 'Joining fee',
 };
 
 @Injectable()

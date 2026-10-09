@@ -60,6 +60,13 @@ export class User extends BaseEntity {
   @Column({ type: 'timestamptz', nullable: true })
   onboardedAt: Date | null;
 
+  /** When the person ticked "I agree to the Terms of Service and Privacy Policy", and which version. */
+  @Column({ type: 'timestamptz', nullable: true })
+  termsAcceptedAt: Date | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  termsVersion: string | null;
+
   @Column({ type: 'jsonb', default: { profile: 'public', showOnLeaderboards: true, showConnectedAccounts: true } })
   privacy: PrivacySettings;
 

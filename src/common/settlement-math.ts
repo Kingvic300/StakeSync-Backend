@@ -23,14 +23,22 @@ export const completed = (missed: number, periodCount: number, required: number)
 
 export const forfeit = (stake: bigint, done: boolean, pen: bigint) => (done ? (pen < stake ? pen : stake) : stake);
 
-export function distribute(sponsorPool: bigint, forfeited: bigint, finishers: number, feeBps: number, toFinishers: boolean) {
+/** Joining fee, paid on top of the stake. */
+export const joinFee = (stake: bigint, joinFeeBps: number) => (stake * BigInt(joinFeeBps)) / BPS;
+
+/**
+ * Forfeit fee comes off forfeited stakes (losers) first; each finisher's equal share then has the
+ * reward fee taken off (winners). A finisher's own stake, less penalties, is never charged.
+ */
+export function distribute(sponsorPool: bigint, forfeited: bigint, finishers: number, feeBps: number, rewardFeeBps: number, toFinishers: boolean) {
   const fee = (forfeited * BigInt(feeBps)) / BPS;
   const net = forfeited - fee;
   if (finishers === 0) return { rewardPerFinisher: 0n, treasury: forfeited, sponsorsReclaim: true };
   const pool = sponsorPool + (toFinishers ? net : 0n);
-  const reward = pool / BigInt(finishers);
-  const dust = pool - reward * BigInt(finishers);
-  return { rewardPerFinisher: reward, treasury: fee + (toFinishers ? 0n : net) + dust, sponsorsReclaim: false };
+  const gross = pool / BigInt(finishers);
+  const dust = pool - gross * BigInt(finishers);
+  const rewardFee = (gross * BigInt(rewardFeeBps)) / BPS;
+  return { rewardPerFinisher: gross - rewardFee, treasury: fee + (toFinishers ? 0n : net) + dust + rewardFee * BigInt(finishers), sponsorsReclaim: false };
 }
 
 /** Pads the approved ladder (percent) to the program's three basis-point steps. */

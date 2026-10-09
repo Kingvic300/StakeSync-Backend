@@ -301,7 +301,7 @@ export class AdminService {
   async platformSettings() {
     return {
       structures: await this.settings.structures(),
-      feeBps: await this.settings.get<number>('fee_bps'),
+      fees: await this.settings.fees(),
       banner: await this.settings.get<string | null>('banner'),
       limits: await this.settings.limits(),
     };

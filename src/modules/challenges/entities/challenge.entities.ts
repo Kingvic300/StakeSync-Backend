@@ -170,6 +170,18 @@ export class Challenge extends BaseEntity {
   @Column({ type: 'int', default: 0 })
   feeBps: number;
 
+  /** Joining fee on top of the stake, in bps. */
+  @Column({ type: 'int', default: 0 })
+  joinFeeBps: number;
+
+  /** Fee on each finisher's reward share, in bps. */
+  @Column({ type: 'int', default: 0 })
+  rewardFeeBps: number;
+
+  /** When the host ticked "I agree to the rules" at creation. */
+  @Column({ type: 'timestamptz', nullable: true })
+  creatorAgreedAt: Date | null;
+
   /** False for no-money challenges (internal company use): no escrow at all. */
   @Column({ default: true })
   onChain: boolean;
@@ -239,6 +251,10 @@ export class Participant extends BaseEntity {
 
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
   stake: bigint;
+
+  /** Joining fee paid on top of the stake (held in escrow, refunded if the challenge is cancelled). */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
+  joinFee: bigint;
 
   @Column({ type: 'varchar', length: 12, default: 'pending' })
   status: ParticipantStatus;

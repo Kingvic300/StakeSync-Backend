@@ -50,12 +50,18 @@ run('API (e2e)', () => {
   });
 
   it('refuses common passwords', async () => {
-    const r = await request(http).post('/api/auth/signup').send({ name: 'Weak', email: `weak${stamp}@example.com`, password: 'password123' }).expect(400);
+    const r = await request(http).post('/api/auth/signup').send({ name: 'Weak', email: `weak${stamp}@example.com`, password: 'password123', acceptTerms: true }).expect(400);
     expect(r.body.code).toBe('weak_password');
   });
 
+  it('needs the terms accepted to create an account', async () => {
+    const r = await request(http).post('/api/auth/signup').send({ name: 'No Terms', email: `noterms${stamp}@example.com`, password, acceptTerms: false }).expect(400);
+    expect(r.body.code).toBe('terms_required');
+  });
+
   it('signs up and reads the profile', async () => {
-    const r = await request(http).post('/api/auth/signup').send({ name: 'E2E Person', email, password }).expect(201);
+    const r = await request(http).post('/api/auth/signup').send({ name: 'E2E Person', email, password, acceptTerms: true }).expect(201);
+    expect(r.body.user.termsAccepted).toBe(true);
     token = r.body.accessToken;
     const me = await request(http).get('/api/me').set('Authorization', `Bearer ${token}`).expect(200);
     expect(me.body.verificationLevel).toBe('Basic');
@@ -87,10 +93,23 @@ run('API (e2e)', () => {
 
   it('locks an account after repeated wrong passwords', async () => {
     const victim = `lock${stamp}@example.com`;
-    await request(http).post('/api/auth/signup').send({ name: 'Lock Me', email: victim, password }).expect(201);
+    await request(http).post('/api/auth/signup').send({ name: 'Lock Me', email: victim, password, acceptTerms: true }).expect(201);
     for (let i = 0; i < 3; i++) await request(http).post('/api/auth/login').send({ email: victim, password: 'wrong password!' }).expect(401);
     const locked = await request(http).post('/api/auth/login').send({ email: victim, password }).expect(429);
     expect(locked.body.code).toBe('account_locked');
+  });
+
+  it('needs the host to agree to the rules and terms when creating a challenge', async () => {
+    const body = {
+      host: 'me', title: 'Agreement Check', description: 'A challenge used to check the rules checkbox is required.', category: 'Productivity', privacy: 'public',
+      providers: ['photo'], mode: 'days', duration: 7, required: 5, start: new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10),
+      stakeMode: 'none', preset: 'gentle',
+    };
+    const r = await request(http).post('/api/challenges').set('Authorization', `Bearer ${token}`).send({ ...body, agreeToRules: false }).expect(400);
+    expect(r.body.code).toBe('rules_not_accepted');
+    // Ticked: the request gets past the agreement (it then needs a confirmed email).
+    const ok = await request(http).post('/api/challenges').set('Authorization', `Bearer ${token}`).send({ ...body, agreeToRules: true }).expect(403);
+    expect(ok.body.code).toBe('email_unverified');
   });
 
   it('keeps admin endpoints away from member tokens', () => request(http).get('/api/admin/overview').set('Authorization', `Bearer ${token}`).expect(403));

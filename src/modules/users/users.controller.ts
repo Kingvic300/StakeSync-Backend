@@ -78,6 +78,11 @@ class UpdateMeDto {
   @IsOptional()
   @IsBoolean()
   onboarded?: boolean;
+
+  /** Accept the current Terms of Service and Privacy Policy (shown again when they change). */
+  @IsOptional()
+  @IsBoolean()
+  acceptTerms?: boolean;
 }
 
 class UsernameDto {
