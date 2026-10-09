@@ -30,7 +30,7 @@ What works without which keys:
 | Emails | `RESEND_API_KEY`; otherwise links are logged |
 | Google, GitHub, WakaTime connections | Their OAuth client id and secret |
 | Staking, sponsoring, claims, escrow | `PLATFORM_SECRET_KEY`, `VERIFIER_SECRET_KEY`, `TREASURY_WALLET`, and the program deployed and initialised |
-| Paying in local currency, bank cash-outs | `PAYSTACK_SECRET_KEY`, `LIQUIDITY_SECRET_KEY` |
+| Paying in local currency, cashing out to a bank | `ONRAMPER_API_KEY`, `ONRAMPER_SIGNING_KEY` |
 | Browser push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` |
 
 ## Scripts
@@ -40,7 +40,7 @@ What works without which keys:
 | `npm run start:dev` | Watch mode |
 | `npm test` | Unit tests (settlement math checked against the program, rep counting, schedule, crypto) |
 | `DATABASE_URL=… npm run test:e2e` | API tests against a throwaway database |
-| `npm run migration:generate -- src/database/migrations/Name` | Migration from entity changes |
+| `npm run migration:generate -- src/database/migrations/Name` | Migration from entity changes (then add it to `migrations/index.ts`) |
 | `npm run migration:run` / `migration:revert` | Apply or undo migrations by hand |
 | `npm run lint` | oxlint (type-aware) |
 
@@ -55,7 +55,7 @@ token from `/auth/admin/login`.
 | `users` | Profiles, privacy, notification preferences, connected accounts (one external account per identity), wallets, closing an account (§24, §11) |
 | `challenges` | Creation with approved penalty structures, locked rules documents and hashes, discovery and filters, private and members-only access, invite codes, joining, freezes, progress, leaderboards, lifecycle (§6–8, §12–13, §19–20) |
 | `verification` | Adapters, the verification engine, proof uploads and review, provider health and outages (§9, §10, §32) |
-| `payments` | Solana client, escrow worker, event indexer, wallet summary, claims, refunds, sponsorships, Paystack top-ups and cash-outs (§16–18) |
+| `payments` | Solana client, escrow worker, event indexer, wallet summary, claims, refunds, sponsorships, rent top-ups, Onramper links for local currency (§16–18) |
 | `disputes` | Opening with evidence and images, the on-chain hold, moderator decisions (§21) |
 | `community` | Chat with replies, reactions, mentions, pins and announcements; reports; progress feed; live socket updates on `/live` (§12) |
 | `organizations` | Applications and verification, members and roles, invites, dashboard, announcements, CSV export (§14) |
@@ -70,12 +70,15 @@ token from `/auth/admin/login`.
 | --- | --- | --- |
 | Lifecycle | 1 min | open → live → settling → ended; settles no-money challenges; drops unsigned joins |
 | Verification | 5 min | Checks ended days through the adapters, with retries and outage protection |
-| Chain worker | 1–5 min | Creates escrows, writes results with the verifier key, resolves disputes, cancels and refunds, settles and finalizes, auto-claims managed balances |
+| Chain worker | 1–5 min | Creates escrows, writes results with the verifier key, resolves disputes, cancels, settles and finalizes |
 | Indexer | 30 s | Reads program events and confirms actions people signed in their own wallets |
 | Ranks, reminders | 10 / 30 min | Leaderboard positions and movement, "day closes soon" reminders |
 
 ## Guarantees the code keeps
 
+- **Stake-Sync never holds anyone's money or keys.** Every person signs with their own wallet
+  (an embedded wallet created at sign-in, or a wallet app they already use). Local currency comes
+  in and goes out through licensed on-ramps, straight to and from that wallet.
 - **Nobody can move escrowed money.** Not the admin, not the backend. The program only pays out
   under the challenge rules. The admin escrow view is read only.
 - **A provider outage never becomes a miss.** Days are retried, then excused. Misses wait 6 hours

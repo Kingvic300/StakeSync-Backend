@@ -100,7 +100,6 @@ export class SolanaService {
   readonly treasury?: PublicKey;
   readonly verifier?: Keypair;
   readonly platform?: Keypair;
-  readonly liquidity?: Keypair;
   readonly cluster: string;
 
   constructor(config: ConfigService) {
@@ -115,7 +114,6 @@ export class SolanaService {
     this.treasury = treasury ? new PublicKey(treasury) : undefined;
     this.verifier = parseSecret(config.get('solana.verifierKey'));
     this.platform = parseSecret(config.get('solana.platformKey'));
-    this.liquidity = parseSecret(config.get('solana.liquidityKey'));
     if (!this.platform) this.log.warn('PLATFORM_SECRET_KEY missing: on-chain challenge creation and fee sponsoring are disabled.');
     if (!this.verifier) this.log.warn('VERIFIER_SECRET_KEY missing: results cannot be recorded on-chain.');
   }

@@ -1,10 +1,10 @@
 import { Global, Module } from '@nestjs/common';
-import { ManagedWalletService } from './managed-wallet.service.js';
+import { RentService } from './rent.service.js';
 import { SolanaService } from './solana.service.js';
 
 @Global()
 @Module({
-  providers: [SolanaService, ManagedWalletService],
-  exports: [SolanaService, ManagedWalletService],
+  providers: [SolanaService, RentService],
+  exports: [SolanaService, RentService],
 })
 export class SolanaModule {}

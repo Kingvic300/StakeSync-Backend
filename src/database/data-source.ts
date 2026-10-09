@@ -2,6 +2,7 @@
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
 import { ENTITIES } from './entities.js';
+import { MIGRATIONS } from './migrations/index.js';
 import { SnakeNamingStrategy } from './naming.strategy.js';
 
 try {
@@ -15,5 +16,5 @@ export default new DataSource({
   url: process.env.DATABASE_URL,
   entities: ENTITIES,
   namingStrategy: new SnakeNamingStrategy(),
-  migrations: [new URL('./migrations/*.js', import.meta.url).pathname],
+  migrations: MIGRATIONS,
 });

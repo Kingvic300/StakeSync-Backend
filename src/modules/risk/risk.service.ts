@@ -152,9 +152,11 @@ export class RiskService {
 
   @OnEvent(Events.WalletLinked, { async: true, promisify: true })
   async onWallet(e: WalletLinkedEvent) {
+    // Embedded wallets are first funded by on-ramps or our own rent top-ups, which say nothing about
+    // who controls them.
     if (e.kind !== 'external') return;
     const funder = await this.firstFunder(e.address).catch(() => null);
-    if (!funder) return;
+    if (!funder || funder === this.solana.platform?.publicKey.toBase58()) return;
     await this.wallets.update({ address: e.address }, { fundedBy: funder });
     const siblings = await this.wallets.find({ where: { fundedBy: funder, address: Not(e.address) }, take: 25 });
     const others = siblings.filter((w) => w.userId !== e.userId);

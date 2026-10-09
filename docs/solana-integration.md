@@ -35,8 +35,7 @@ Env vars (already in `.env.example`, read through `src/config/configuration.ts` 
 | `USDC_MINT` | the mint for the cluster |
 | `TREASURY_WALLET` | wallet that receives fees; must match `Config.treasury` on-chain |
 | `VERIFIER_SECRET_KEY` | verifier key (base58 or JSON bytes). Production should sign through a KMS/HSM |
-| `PLATFORM_SECRET_KEY` | creates challenge escrows, pays network fees for users, cranks settlement. Keep a little SOL in it |
-| `LIQUIDITY_SECRET_KEY` | USDC float for local-currency top-ups and bank cash-outs |
+| `PLATFORM_SECRET_KEY` | creates challenge escrows, pays network fees and rent top-ups for users, cranks settlement. Keep some SOL in it |
 
 ---
 
@@ -567,18 +566,20 @@ The code in `src/modules/payments` implements all of the above. These are the ch
    need SOL to create a challenge. The person or organization that set it up is the creator in our
    database; they cancel through the API and the platform key signs. Challenge ids are unique u64s
    stored as `challenges.chain_id`.
-2. **Two ways to pay.** People with their own wallet get a transaction to sign, with the platform as
-   fee payer (`buildForWallet`). The app sends it, then calls the matching `/confirm` endpoint, and
-   the indexer confirms it as well. People who pay in local currency get a **managed wallet**: its
-   key is encrypted with `ENCRYPTION_KEY`, the backend signs for them, and tops it up with a little
-   SOL for account rent (`RENT_DRIP_LAMPORTS`). That makes those funds custodial: check the
-   licensing you need, and move signing to a KMS or embedded-wallet provider before launch.
-3. **Claims.** Managed balances are claimed automatically right after `finalize`. Wallet users are
-   notified and claim with one signature.
-4. **Local currency** goes through Paystack: checkout, a signed webhook, verification, then USDC is
-   sent from the liquidity wallet. Cash-outs reverse that, with a 24-hour hold after a payout
-   account changes and a daily limit.
-5. **Rent is never returned**, because accounts aren't closed after claiming. That can be added in
+2. **Everyone signs with their own wallet; Stake-Sync never holds money or keys.** People who
+   don't use crypto get an **embedded wallet** when they sign in (from a provider such as Privy,
+   Dynamic or Web3Auth, set up in the frontend). They link it like any wallet, by signing a message
+   (`POST /auth/wallet/link` with `kind: "embedded"`). Every money action returns a transaction
+   with the platform as fee payer (`buildForWallet`). The app has the wallet sign it, then calls the
+   matching `/confirm` endpoint, and the indexer confirms it as well.
+3. **Rent top-ups.** Joining or sponsoring creates a small account whose rent the wallet pays.
+   Wallets with no SOL get about 0.003 SOL from the platform first (`RentService`), at most
+   `RENT_DRIPS_PER_DAY` times a day per wallet.
+4. **Local currency** goes through Onramper (`POST /payments/onramp`). It returns a signed,
+   single-use widget link where licensed on-ramps take cards, bank transfers or mobile money and
+   send USDC straight to the person's wallet. `mode: "sell"` cashes out to their bank the same way.
+   Claims are one signature, and people are notified when money is ready.
+5. **Account rent is never returned**, because accounts aren't closed after claiming. That can be added in
    a later program version.
 
 ## 11. Verification methods → outcomes

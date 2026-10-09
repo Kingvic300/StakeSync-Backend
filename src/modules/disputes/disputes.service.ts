@@ -18,7 +18,6 @@ import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { chainFailure } from '../payments/solana/chain-errors.js';
-import { ManagedWalletService } from '../payments/solana/managed-wallet.service.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { User } from '../users/entities/user.entities.js';
 import { ProofSubmission, Verification } from '../verification/entities/verification.entities.js';
@@ -54,7 +53,6 @@ export class DisputesService {
     private readonly challengesService: ChallengesService,
     private readonly verification: VerificationService,
     private readonly solana: SolanaService,
-    private readonly managed: ManagedWalletService,
     private readonly storage: StorageService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
@@ -106,19 +104,10 @@ export class DisputesService {
       }),
     );
 
-    // The on-chain hold. Wallet users sign it; managed balances are signed here.
+    // The on-chain hold, signed by the person's wallet.
     if (c.onChain && p.wallet) {
       const ix = await this.solana.openDisputeIx(new PublicKey(c.challengePda!), new PublicKey(p.wallet), period);
-      if (p.walletKind === 'external') {
-        return { dispute: this.userView(d, c), status: 'needs_signature' as const, ...(await this.solana.buildForWallet([ix])) };
-      }
-      try {
-        const sig = await this.solana.send([ix], [await this.managed.keypair(userId)]);
-        await this.disputes.update({ id: d.id }, { chainOpenStatus: 'confirmed', chainOpenSig: sig });
-      } catch (e) {
-        await this.disputes.delete({ id: d.id });
-        throw chainFailure(e);
-      }
+      return { dispute: this.userView(d, c), status: 'needs_signature' as const, ...(await this.solana.buildForWallet([ix])) };
     }
     await this.activate(d.id);
     return { dispute: this.userView(await this.disputes.findOneByOrFail({ id: d.id }), c), status: 'opened' as const };
@@ -159,7 +148,7 @@ export class DisputesService {
     for (const d of stale) {
       const c = await this.challenges.findOneBy({ id: d.challengeId });
       const p = await this.participants.findOneBy({ id: d.participantId });
-      if (c?.onChain && p?.walletKind === 'external') await this.disputes.delete({ id: d.id, chainOpenStatus: 'none' });
+      if (c?.onChain && p?.wallet) await this.disputes.delete({ id: d.id, chainOpenStatus: 'none' });
     }
   }
 

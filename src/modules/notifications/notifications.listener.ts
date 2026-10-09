@@ -123,7 +123,7 @@ export class NotificationsListener {
 
   @OnEvent(Events.ChallengeFinalized, { async: true })
   async finalized(e: ChallengeEvent) {
-    const ps = await this.participants.findBy({ challengeId: e.challengeId, completed: true, claimed: false, walletKind: 'external' });
+    const ps = await this.participants.findBy({ challengeId: e.challengeId, completed: true, claimed: false });
     const c = await this.challenges.findOneBy({ id: e.challengeId });
     if (!c) return;
     for (const p of ps) {
@@ -150,11 +150,6 @@ export class NotificationsListener {
       href: '/wallet',
       dedupeKey: `claimed:${e.signature ?? `${e.userId}:${e.challengeId}`}`,
     });
-  }
-
-  @OnEvent(Events.DepositCredited, { async: true })
-  deposit(e: MoneyEvent) {
-    return this.notifications.notify(e.userId, { kind: 'activity', title: `${usd(e.amount)} added`, body: 'Your balance is ready to stake.', href: '/wallet', dedupeKey: `deposit:${e.signature}` });
   }
 
   @OnEvent(Events.Sponsored, { async: true })

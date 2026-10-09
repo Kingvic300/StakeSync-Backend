@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ENTITIES } from './entities.js';
+import { MIGRATIONS } from './migrations/index.js';
 import { SnakeNamingStrategy } from './naming.strategy.js';
 
 /** Connection plus every repository, available to all modules. */
@@ -17,7 +18,7 @@ import { SnakeNamingStrategy } from './naming.strategy.js';
         namingStrategy: new SnakeNamingStrategy(),
         // Schema changes go through migrations. DB_SYNC=true is for throwaway local databases only.
         synchronize: config.get<boolean>('database.sync') ?? false,
-        migrations: [new URL('./migrations/*.js', import.meta.url).pathname],
+        migrations: MIGRATIONS,
         migrationsRun: !config.get<boolean>('database.sync'),
       }),
     }),

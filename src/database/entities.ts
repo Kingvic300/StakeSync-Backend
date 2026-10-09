@@ -7,12 +7,9 @@ import { Notification, PushSubscription } from '../modules/notifications/entitie
 import { Announcement, OrgMember, Organization } from '../modules/organizations/entities/organization.entities.js';
 import {
   ChainEvent,
-  FiatDeposit,
   LedgerEntry,
-  PayoutAccount,
   Setting,
   SponsorContribution,
-  Withdrawal,
 } from '../modules/payments/entities/payment.entities.js';
 import { Achievement, ReputationRecord } from '../modules/reputation/entities/reputation.entities.js';
 import { RiskFlag, RiskSignal } from '../modules/risk/entities/risk.entities.js';
@@ -36,9 +33,6 @@ export const ENTITIES = [
   ProviderIncident,
   LedgerEntry,
   SponsorContribution,
-  FiatDeposit,
-  PayoutAccount,
-  Withdrawal,
   ChainEvent,
   Setting,
   Message,

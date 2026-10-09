@@ -4,7 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import sharp from 'sharp';
 import { In, Not, Repository } from 'typeorm';
 import { randomCode, sha256Hex } from '../../common/crypto.js';
-import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
+import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
@@ -13,8 +13,6 @@ import { AuthToken, Session } from '../auth/entities/auth.entities.js';
 import { CATEGORIES, Challenge, Participant, type ProviderKey } from '../challenges/entities/challenge.entities.js';
 import { PushSubscription } from '../notifications/entities/notification.entities.js';
 import { Organization, OrgMember } from '../organizations/entities/organization.entities.js';
-import { Withdrawal } from '../payments/entities/payment.entities.js';
-import { ManagedWalletService } from '../payments/solana/managed-wallet.service.js';
 import { Achievement } from '../reputation/entities/reputation.entities.js';
 import { RiskService } from '../risk/risk.service.js';
 import { codeforcesUser } from '../verification/clients/codeforces.js';
@@ -61,9 +59,7 @@ export class UsersService {
     @InjectRepository(Session) private readonly sessions: Repository<Session>,
     @InjectRepository(AuthToken) private readonly tokens: Repository<AuthToken>,
     @InjectRepository(PushSubscription) private readonly pushSubs: Repository<PushSubscription>,
-    @InjectRepository(Withdrawal) private readonly withdrawals: Repository<Withdrawal>,
     private readonly risk: RiskService,
-    private readonly managed: ManagedWalletService,
     private readonly storage: StorageService,
     private readonly events: EventEmitter2,
   ) {}
@@ -142,8 +138,6 @@ export class UsersService {
     if (dto.fundingPreference) u.fundingPreference = dto.fundingPreference;
     if (dto.onboarded && !u.onboardedAt) u.onboardedAt = new Date();
     await this.users.save(u);
-    // People paying in local currency get a Stake-Sync balance right away.
-    if (dto.fundingPreference === 'local') await this.managed.getOrCreate(userId);
     return this.me(userId);
   }
 
@@ -302,15 +296,15 @@ export class UsersService {
 
   // ---------- wallets ----------
 
-  async linkWallet(userId: string, address: string) {
+  async linkWallet(userId: string, address: string, kind: 'external' | 'embedded' = 'external') {
     const existing = await this.wallets.findOneBy({ address });
     if (existing && existing.userId !== userId) {
       throw conflict('wallet_in_use', 'This wallet is linked to another Stake-Sync account. Each wallet can only be linked once.');
     }
     if (existing) return existing;
     const hasPrimary = await this.wallets.existsBy({ userId, primary: true });
-    const w = await this.wallets.save(this.wallets.create({ userId, address, kind: 'external', primary: !hasPrimary, verifiedAt: new Date() }));
-    this.events.emit(Events.WalletLinked, { userId, address, kind: 'external' } satisfies WalletLinkedEvent);
+    const w = await this.wallets.save(this.wallets.create({ userId, address, kind, primary: !hasPrimary, verifiedAt: new Date() }));
+    this.events.emit(Events.WalletLinked, { userId, address, kind } satisfies WalletLinkedEvent);
     return w;
   }
 
@@ -324,7 +318,6 @@ export class UsersService {
   async unlinkWallet(userId: string, address: string) {
     const w = await this.wallets.findOneBy({ userId, address });
     if (!w) throw notFound('wallet');
-    if (w.kind === 'managed') throw forbidden('Your Stake-Sync balance can’t be removed. Cash out to your bank or wallet first.');
     const busy = await this.participants.existsBy({ userId, wallet: address, claimed: false, status: In(['pending', 'active', 'completed']) });
     if (busy) throw conflict('wallet_in_use', 'This wallet has money in a challenge. You can unlink it after you’ve claimed.');
     await this.wallets.delete({ id: w.id });
@@ -343,9 +336,7 @@ export class UsersService {
     if (staked.length) blockers.push(`You have money staked in ${staked.map((p) => p.challenge!.title).join(', ')}. It's returned under the challenge rules when ${staked.length === 1 ? 'it ends' : 'they end'}.`);
     const unclaimed = await this.participants.createQueryBuilder('p').where('p.user_id = :userId AND p.claimed = false AND p.claimable > 0', { userId }).getMany();
     if (unclaimed.length) blockers.push('You have money ready to claim. Claim it from Wallet first.');
-    if (await this.withdrawals.existsBy({ userId, status: In(['pending', 'usdc_received']) })) blockers.push('A bank cash-out is still on its way.');
-    const managed = await this.managed.find(userId);
-    if (managed) blockers.push('If your Stake-Sync balance has money in it, cash it out first so nothing is left behind.');
+    // Wallets belong to the person, so whatever is in them stays theirs after the account closes.
     if (blockers.length && (staked.length || unclaimed.length)) {
       throw new AppError('cannot_close_yet', 'We can close your account once your money is out.', HttpStatus.CONFLICT, { blockers });
     }

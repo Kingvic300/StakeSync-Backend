@@ -17,7 +17,6 @@ export const Events = {
   DisputeUpdated: 'dispute.updated',
   Claimed: 'payments.claimed',
   Sponsored: 'payments.sponsored',
-  DepositCredited: 'payments.deposit_credited',
   MessagePosted: 'community.message_posted',
   Reported: 'community.reported',
 } as const;
@@ -57,7 +56,7 @@ export interface LinkedEvent {
 export interface WalletLinkedEvent {
   userId: string;
   address: string;
-  kind: 'external' | 'managed';
+  kind: 'external' | 'embedded';
 }
 
 export interface ProofSubmittedEvent {

@@ -240,11 +240,6 @@ export class JoinDto {
   @Min(0)
   stake?: number;
 
-  /** managed: Stake-Sync balance. external: pay from a linked wallet (returns a transaction to sign). */
-  @IsOptional()
-  @IsIn(['managed', 'external'])
-  pay?: 'managed' | 'external';
-
   @IsOptional()
   @IsString()
   wallet?: string;

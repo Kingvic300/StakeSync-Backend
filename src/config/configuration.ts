@@ -17,7 +17,7 @@ export default () => ({
     accessTtlSecs: num(process.env.ACCESS_TTL_SECS, 15 * 60),
     refreshTtlDays: num(process.env.REFRESH_TTL_DAYS, 30),
   },
-  /** 32-byte key, base64. Encrypts OAuth tokens, managed wallet keys and TOTP secrets at rest. */
+  /** 32-byte key, base64. Encrypts OAuth tokens and admin TOTP secrets at rest. */
   encryptionKey: process.env.ENCRYPTION_KEY,
   oauth: {
     google: { clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET },
@@ -36,18 +36,20 @@ export default () => ({
     verifierKey: process.env.VERIFIER_SECRET_KEY,
     /** Creates challenges on-chain and pays network fees for users. */
     platformKey: process.env.PLATFORM_SECRET_KEY,
-    /** Holds USDC float for local-currency deposits and bank cash-outs. */
-    liquidityKey: process.env.LIQUIDITY_SECRET_KEY,
-    /** SOL sent to a managed wallet so it can pay account rent when joining. */
+    /** SOL sent to a wallet that can't cover account rent when joining or sponsoring. */
     rentDripLamports: num(process.env.RENT_DRIP_LAMPORTS, 3_000_000),
+    rentDripsPerDay: num(process.env.RENT_DRIPS_PER_DAY, 3),
     workersEnabled: process.env.CHAIN_WORKERS !== 'false',
   },
-  paystack: {
-    secretKey: process.env.PAYSTACK_SECRET_KEY,
-    /** Spread on local-currency conversions, shown to the user before they pay. */
-    feeRate: num(process.env.ONRAMP_FEE_RATE, 0.015),
-    dailyWithdrawLimitUsd: num(process.env.DAILY_WITHDRAW_LIMIT_USD, 2_000),
-    payoutHoldHours: num(process.env.PAYOUT_HOLD_HOURS, 24),
+  /** Local currency in and out through Onramper (routes to licensed on-ramps; no monthly fee). */
+  onramp: {
+    apiKey: process.env.ONRAMPER_API_KEY,
+    /** Ed25519 private key (PEM) for V2 URL signing. Its public key is registered with Onramper. */
+    signingKey: process.env.ONRAMPER_SIGNING_KEY,
+    baseUrl: process.env.ONRAMPER_BASE_URL ?? 'https://buy.onramper.com',
+    /** Onramper's id for USDC on Solana. */
+    usdcId: process.env.ONRAMPER_USDC_ID ?? 'usdc_sol',
+    defaultFiat: process.env.ONRAMPER_DEFAULT_FIAT ?? 'NGN',
   },
   mail: {
     resendKey: process.env.RESEND_API_KEY,

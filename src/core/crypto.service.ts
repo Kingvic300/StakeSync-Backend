@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { decrypt, encrypt } from '../common/crypto.js';
 
-/** Encryption at rest for OAuth tokens, managed wallet keys, bank numbers and TOTP secrets (PRD §30). */
+/** Encryption at rest for OAuth tokens and admin TOTP secrets (PRD §30). */
 @Injectable()
 export class CryptoService {
   private readonly key: string;

@@ -1,7 +1,7 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class Init1791501017660 implements MigrationInterface {
-  name = 'Init1791501017660';
+export class Init1791522257396 implements MigrationInterface {
+  name = 'Init1791522257396';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
@@ -192,30 +192,6 @@ export class Init1791501017660 implements MigrationInterface {
       `CREATE INDEX "IDX_463b31adea3e7cf2e33ea4e006" ON "sponsor_contributions"  ("sponsor_user_id") `,
     );
     await queryRunner.query(
-      `CREATE TABLE "fiat_deposits" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "created_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updated_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "user_id" uuid NOT NULL, "reference" character varying(40) NOT NULL, "currency" character varying(3) NOT NULL, "amount_minor" numeric(20,0) NOT NULL, "rate" numeric(18,6) NOT NULL, "fee_units" numeric(20,0) NOT NULL, "usdc_units" numeric(20,0) NOT NULL, "method" character varying(8) NOT NULL, "status" character varying(12) NOT NULL DEFAULT 'initialized', "credit_sig" character varying(100), "failure_reason" character varying, CONSTRAINT "PK_bc1c5c7b426ec7980e097df3f29" PRIMARY KEY ("id"))`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX "IDX_1587b331db09786db83184e4da" ON "fiat_deposits"  ("user_id") `,
-    );
-    await queryRunner.query(
-      `CREATE UNIQUE INDEX "IDX_b955a92bcde0297d3cc119a112" ON "fiat_deposits"  ("reference") `,
-    );
-    await queryRunner.query(
-      `CREATE TABLE "payout_accounts" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "created_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updated_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "user_id" uuid NOT NULL, "bank_code" character varying(12) NOT NULL, "bank_name" character varying(80) NOT NULL, "account_number" text NOT NULL, "last4" character varying(4) NOT NULL, "account_name" character varying(120) NOT NULL, "currency" character varying(3) NOT NULL DEFAULT 'NGN', "recipient_code" character varying(40), "changed_at" TIMESTAMP WITH TIME ZONE NOT NULL, CONSTRAINT "PK_79642d5304997f09e3dfc6084d1" PRIMARY KEY ("id"))`,
-    );
-    await queryRunner.query(
-      `CREATE UNIQUE INDEX "IDX_ecdfbea1a85f334f9fd8c3a5af" ON "payout_accounts"  ("user_id") `,
-    );
-    await queryRunner.query(
-      `CREATE TABLE "withdrawals" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "created_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updated_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "user_id" uuid NOT NULL, "usdc_units" numeric(20,0) NOT NULL, "currency" character varying(3) NOT NULL, "amount_minor" numeric(20,0) NOT NULL, "rate" numeric(18,6) NOT NULL, "reference" character varying(40) NOT NULL, "status" character varying(16) NOT NULL DEFAULT 'pending', "transfer_sig" character varying(100), "provider_transfer_code" character varying(60), "failure_reason" character varying, CONSTRAINT "PK_9871ec481baa7755f8bd8b7c7e9" PRIMARY KEY ("id"))`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX "IDX_0bd35ddb3acfb323ae3e024d2f" ON "withdrawals"  ("user_id") `,
-    );
-    await queryRunner.query(
-      `CREATE UNIQUE INDEX "IDX_6ccc9f8feb65e49bdf60b8c1b4" ON "withdrawals"  ("reference") `,
-    );
-    await queryRunner.query(
       `CREATE TABLE "chain_events" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "created_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updated_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "signature" character varying(100) NOT NULL, "idx" integer NOT NULL, "slot" bigint NOT NULL, "name" character varying(32) NOT NULL, "data" jsonb NOT NULL, "processed" boolean NOT NULL DEFAULT false, CONSTRAINT "UQ_4a682d0abc5b9ca7c963a60f56b" UNIQUE ("signature", "idx"), CONSTRAINT "PK_ee3d0ef915cda84ed9b260dfc6f" PRIMARY KEY ("id"))`,
     );
     await queryRunner.query(
@@ -267,7 +243,7 @@ export class Init1791501017660 implements MigrationInterface {
       `CREATE TABLE "connected_accounts" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "created_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updated_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "user_id" uuid NOT NULL, "provider" character varying(24) NOT NULL, "external_id" character varying NOT NULL, "username" character varying NOT NULL, "access_token" text, "refresh_token" text, "token_expires_at" TIMESTAMP WITH TIME ZONE, "scopes" character varying NOT NULL DEFAULT '', "external_created_at" TIMESTAMP WITH TIME ZONE, "status" character varying(20) NOT NULL DEFAULT 'active', CONSTRAINT "UQ_50cccbeff7eb4ccf2d5952df8d3" UNIQUE ("user_id", "provider"), CONSTRAINT "UQ_9d676f26a19bc2c736118a41348" UNIQUE ("provider", "external_id"), CONSTRAINT "PK_70416f1da0be645bb31da01c774" PRIMARY KEY ("id"))`,
     );
     await queryRunner.query(
-      `CREATE TABLE "wallets" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "created_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updated_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "user_id" uuid NOT NULL, "address" character varying(44) NOT NULL, "kind" character varying(10) NOT NULL, "secret_key" text, "primary" boolean NOT NULL DEFAULT false, "verified_at" TIMESTAMP WITH TIME ZONE, "funded_by" character varying(44), CONSTRAINT "PK_8402e5df5a30a229380e83e4f7e" PRIMARY KEY ("id"))`,
+      `CREATE TABLE "wallets" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "created_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updated_at" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "user_id" uuid NOT NULL, "address" character varying(44) NOT NULL, "kind" character varying(10) NOT NULL, "primary" boolean NOT NULL DEFAULT false, "verified_at" TIMESTAMP WITH TIME ZONE, "funded_by" character varying(44), "rent_drips_today" integer NOT NULL DEFAULT '0', "rent_drip_day" character varying(10), CONSTRAINT "PK_8402e5df5a30a229380e83e4f7e" PRIMARY KEY ("id"))`,
     );
     await queryRunner.query(
       `CREATE INDEX "IDX_92558c08091598f7a4439586cd" ON "wallets"  ("user_id") `,
@@ -428,24 +404,6 @@ export class Init1791501017660 implements MigrationInterface {
       `DROP INDEX "public"."IDX_4800dbedc3fadcbd85a64a3629"`,
     );
     await queryRunner.query(`DROP TABLE "chain_events"`);
-    await queryRunner.query(
-      `DROP INDEX "public"."IDX_6ccc9f8feb65e49bdf60b8c1b4"`,
-    );
-    await queryRunner.query(
-      `DROP INDEX "public"."IDX_0bd35ddb3acfb323ae3e024d2f"`,
-    );
-    await queryRunner.query(`DROP TABLE "withdrawals"`);
-    await queryRunner.query(
-      `DROP INDEX "public"."IDX_ecdfbea1a85f334f9fd8c3a5af"`,
-    );
-    await queryRunner.query(`DROP TABLE "payout_accounts"`);
-    await queryRunner.query(
-      `DROP INDEX "public"."IDX_b955a92bcde0297d3cc119a112"`,
-    );
-    await queryRunner.query(
-      `DROP INDEX "public"."IDX_1587b331db09786db83184e4da"`,
-    );
-    await queryRunner.query(`DROP TABLE "fiat_deposits"`);
     await queryRunner.query(
       `DROP INDEX "public"."IDX_463b31adea3e7cf2e33ea4e006"`,
     );

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsEmail, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 import { Admin, CurrentUser, OptionalAuth, Public, type AuthUser } from '../../common/auth.js';
 import { notFound } from '../../common/errors.js';
@@ -96,6 +96,13 @@ class WalletLoginDto extends WalletNonceDto {
   @IsString()
   @MaxLength(120)
   signature: string;
+}
+
+class WalletLinkDto extends WalletLoginDto {
+  /** embedded: created at sign-in by the app's embedded-wallet provider. external: a wallet app. */
+  @IsOptional()
+  @IsIn(['external', 'embedded'])
+  kind?: 'external' | 'embedded';
 }
 
 class CodeDto {
@@ -235,8 +242,8 @@ export class AuthController {
 
   @Post('wallet/link')
   @HttpCode(200)
-  link(@CurrentUser() user: AuthUser, @Body() dto: WalletLoginDto) {
-    return this.auth.linkWallet(user.id, dto.nonce, dto.address, dto.signature);
+  link(@CurrentUser() user: AuthUser, @Body() dto: WalletLinkDto) {
+    return this.auth.linkWallet(user.id, dto.nonce, dto.address, dto.signature, dto.kind);
   }
 
   // ---------- admin app ----------

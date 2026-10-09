@@ -218,16 +218,16 @@ export class AuthService {
     return t.userId;
   }
 
-  async linkWallet(userId: string, nonce: string, address: string, signature: string) {
+  async linkWallet(userId: string, nonce: string, address: string, signature: string, kind: 'external' | 'embedded' = 'external') {
     const owner = await this.verifyWalletSignature(nonce, address, signature, 'link');
     if (owner !== userId) throw forbidden();
-    await this.usersService.linkWallet(userId, address);
+    await this.usersService.linkWallet(userId, address, kind);
     return this.usersService.me(userId);
   }
 
   async walletLogin(nonce: string, address: string, signature: string, ctx: RequestContext) {
     await this.verifyWalletSignature(nonce, address, signature, 'login');
-    const wallet = await this.wallets.findOneBy({ address, kind: 'external' });
+    const wallet = await this.wallets.findOneBy({ address });
     if (!wallet?.verifiedAt) {
       throw new AppError('wallet_not_linked', "This wallet isn't linked to an account yet. Sign in another way, then link it from Wallet.", HttpStatus.NOT_FOUND);
     }

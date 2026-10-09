@@ -15,7 +15,6 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { Verification } from '../verification/entities/verification.entities.js';
 import { VerificationService } from '../verification/verification.service.js';
 import { LedgerEntry, SponsorContribution } from './entities/payment.entities.js';
-import { ManagedWalletService } from './solana/managed-wallet.service.js';
 import { programErrorCode, SolanaService, type Outcome } from './solana/solana.service.js';
 import { errMsg } from '../../common/errors.js';
 
@@ -43,7 +42,6 @@ export class ChainWorkerService {
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
     @InjectRepository(SponsorContribution) private readonly sponsors: Repository<SponsorContribution>,
     private readonly solana: SolanaService,
-    private readonly managed: ManagedWalletService,
     private readonly verification: VerificationService,
     private readonly notifications: NotificationsService,
     private readonly events: EventEmitter2,
@@ -238,26 +236,14 @@ export class ChainWorkerService {
         return;
       }
     }
-    // Managed balances get refunds automatically; wallet users are asked to collect theirs.
+    // Everyone collects a full refund with one signature from their wallet.
     const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'pending']) });
-    let outstanding = 0;
     for (const p of ps) {
-      await this.participants.update({ id: p.id }, { claimable: p.stake });
-      if (p.stake === 0n) {
-        await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
-        continue;
-      }
-      if (p.walletKind === 'managed') {
-        if (!(await this.withdrawManaged('refund', c, p))) outstanding++;
-      } else {
-        outstanding++;
-      }
+      if (p.stake === 0n) await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
+      else await this.participants.update({ id: p.id }, { claimable: p.stake });
     }
-    for (const s of await this.sponsors.findBy({ challengeId: c.id, status: 'confirmed', reclaimed: false })) {
-      const managed = await this.managed.find(s.sponsorUserId);
-      if (managed?.address === s.wallet) await this.reclaimManaged(c, s);
-    }
-    if (!outstanding) await this.challenges.update({ id: c.id }, { settledAt: new Date() });
+    for (const s of await this.sponsors.findBy({ challengeId: c.id, status: 'confirmed', reclaimed: false })) await this.notifyReclaim(c, s);
+    await this.challenges.update({ id: c.id }, { settledAt: new Date() });
   }
 
   // ---------- settlement ----------
@@ -304,7 +290,7 @@ export class ChainWorkerService {
     await this.finalizeLocal(c);
   }
 
-  /** Copies the program's final numbers into the database, then pays out managed balances. */
+  /** Copies the program's final numbers into the database. */
   private async finalizeLocal(c: Challenge) {
     const fresh = await this.challenges.findOneByOrFail({ id: c.id });
     if (fresh.status === 'ended') return;
@@ -324,42 +310,25 @@ export class ChainWorkerService {
     await this.challenges.update({ id: c.id }, { status: 'ended', settledAt: new Date(), rewardPerFinisher: reward, finisherCount: chain.finisherCount });
     this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
 
-    const ended = await this.challenges.findOneByOrFail({ id: c.id });
-    for (const p of await this.participants.findBy({ challengeId: c.id, status: 'completed', claimed: false, walletKind: 'managed' })) {
-      await this.withdrawManaged('claim', ended, p);
-    }
+    // Finishers claim with one signature (notified by the finalize listener). If nobody finished,
+    // sponsors can take their money back.
     if (chain.finisherCount === 0) {
-      for (const s of await this.sponsors.findBy({ challengeId: c.id, status: 'confirmed', reclaimed: false })) {
-        const managed = await this.managed.find(s.sponsorUserId);
-        if (managed?.address === s.wallet) await this.reclaimManaged(ended, s);
-        else
-          await this.notifications.notify(s.sponsorUserId, {
-            kind: 'reward',
-            title: `Your $${toUsd(s.amount)} sponsorship can come back`,
-            body: `Nobody finished ${c.title}, so you can take your sponsorship back.`,
-            href: '/wallet',
-            dedupeKey: `reclaim:${s.id}`,
-            email: true,
-          });
-      }
+      for (const s of await this.sponsors.findBy({ challengeId: c.id, status: 'confirmed', reclaimed: false })) await this.notifyReclaim(c, s);
     }
   }
 
-  /** claim or refund for a managed wallet, signed server-side. */
-  async withdrawManaged(kind: 'claim' | 'refund', c: Challenge, p: Participant) {
-    try {
-      const kp = await this.managed.keypair(p.userId);
-      const ixs = await this.solana.withdrawIxs(kind, new PublicKey(c.challengePda!), kp.publicKey, this.solana.platform!.publicKey);
-      const sig = await this.solana.send(ixs, [kp]);
-      await this.recordWithdrawal(kind, c, p, sig);
-      return true;
-    } catch (e) {
-      this.log.warn(`${kind} for ${p.id} failed: ${errMsg(e)}`);
-      return false;
-    }
+  private notifyReclaim(c: Challenge, s: SponsorContribution) {
+    return this.notifications.notify(s.sponsorUserId, {
+      kind: 'reward',
+      title: `Your $${toUsd(s.amount)} sponsorship can come back`,
+      body: c.status === 'cancelled' ? `${c.title} was cancelled, so you can take your sponsorship back.` : `Nobody finished ${c.title}, so you can take your sponsorship back.`,
+      href: '/wallet',
+      dedupeKey: `reclaim:${s.id}`,
+      email: true,
+    });
   }
 
-  /** Ledger and state for a claim/refund, from our own send or the indexer. Idempotent. */
+  /** Ledger and state for a claim/refund, from the app's confirmation or the indexer. Idempotent. */
   async recordWithdrawal(kind: 'claim' | 'refund', c: Challenge, p: Participant, sig: string | null) {
     const res = await this.participants.update({ id: p.id, claimed: false }, { claimed: true, claimSig: sig, ...(kind === 'refund' ? { status: 'refunded' } : {}) });
     if (!res.affected) return;
@@ -375,16 +344,6 @@ export class ChainWorkerService {
     }
     const total = entries.reduce((s, e) => s + e.amount, 0n);
     this.events.emit(Events.Claimed, { userId: p.userId, challengeId: c.id, amount: total, signature: sig ?? undefined } satisfies MoneyEvent);
-  }
-
-  private async reclaimManaged(c: Challenge, s: SponsorContribution) {
-    try {
-      const kp = await this.managed.keypair(s.sponsorUserId);
-      const sig = await this.solana.send(await this.solana.reclaimSponsorshipIxs(new PublicKey(c.challengePda!), kp.publicKey, this.solana.platform!.publicKey), [kp]);
-      await this.recordReclaim(c, s, sig);
-    } catch (e) {
-      this.log.warn(`reclaim ${s.id} failed: ${errMsg(e)}`);
-    }
   }
 
   async recordReclaim(c: Challenge, s: SponsorContribution, sig: string | null) {

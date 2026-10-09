@@ -11,7 +11,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { LedgerEntry } from '../payments/entities/payment.entities.js';
 import { chainFailure } from '../payments/solana/chain-errors.js';
-import { ManagedWalletService } from '../payments/solana/managed-wallet.service.js';
+import { RentService } from '../payments/solana/rent.service.js';
 import { bitSet, SolanaService } from '../payments/solana/solana.service.js';
 import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, Wallet } from '../users/entities/user.entities.js';
@@ -37,7 +37,7 @@ export class ParticipationService {
     private readonly challengesService: ChallengesService,
     private readonly risk: RiskService,
     private readonly solana: SolanaService,
-    private readonly managed: ManagedWalletService,
+    private readonly rent: RentService,
     private readonly notifications: NotificationsService,
     private readonly events: EventEmitter2,
   ) {}
@@ -92,18 +92,11 @@ export class ParticipationService {
       return { status: 'active' as const };
     }
 
-    // Pay from the Stake-Sync balance, or from a linked wallet.
-    const pay = dto.pay ?? ((await this.managed.find(userId)) ? 'managed' : 'external');
-    let wallet: Wallet | null;
-    if (pay === 'managed') {
-      wallet = await this.managed.find(userId);
-      if (!wallet) throw new AppError('no_balance', 'Add money to your Stake-Sync balance first.', HttpStatus.PAYMENT_REQUIRED);
-    } else {
-      wallet = dto.wallet
-        ? await this.wallets.findOneBy({ userId, address: dto.wallet, kind: 'external' })
-        : await this.wallets.findOne({ where: { userId, kind: 'external', verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
-      if (!wallet) throw new AppError('no_wallet', 'Link a Solana wallet first, or pay from your Stake-Sync balance.', HttpStatus.PAYMENT_REQUIRED);
-    }
+    // The person's own wallet (embedded or external) signs. Stake-Sync never holds funds.
+    const wallet = dto.wallet
+      ? await this.wallets.findOneBy({ userId, address: dto.wallet, verifiedAt: Not(IsNull()) })
+      : await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
+    if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
     const owner = new PublicKey(wallet.address);
     if (stake > 0n) {
       const balance = await this.solana.usdcBalance(owner);
@@ -122,17 +115,9 @@ export class ParticipationService {
     await this.participants.save(p);
 
     const ix = await this.solana.joinIx(new PublicKey(c.challengePda!), owner, stake, Buffer.from(c.rulesHash, 'hex'));
-    if (pay === 'managed') {
-      try {
-        await this.managed.ensureRent(wallet.address);
-        const sig = await this.solana.send([ix], [await this.managed.keypair(userId)]);
-        await this.activate(c, p, sig);
-        return { status: 'active' as const, signature: sig };
-      } catch (e) {
-        throw chainFailure(e);
-      }
-    }
-    // Their own wallet signs; the platform already paid the network fee.
+    // Joining creates a small account whose rent the wallet pays; top it up if it has no SOL.
+    await this.rent.ensure(wallet);
+    // Their wallet signs; the platform already signed as fee payer.
     const tx = await this.solana.buildForWallet([ix]);
     return { status: 'needs_signature' as const, ...tx };
   }
@@ -223,12 +208,7 @@ export class ParticipationService {
 
     if (c.onChain) {
       const ix = await this.solana.useFreezeIx(new PublicKey(c.challengePda!), new PublicKey(p.wallet!), first);
-      if (p.walletKind === 'external') return { status: 'needs_signature' as const, ...(await this.solana.buildForWallet([ix])) };
-      try {
-        await this.solana.send([ix], [await this.managed.keypair(userId)]);
-      } catch (e) {
-        throw chainFailure(e);
-      }
+      return { status: 'needs_signature' as const, ...(await this.solana.buildForWallet([ix])) };
     }
     await this.applyFreeze(p, first);
     return { status: 'frozen' as const, from: day, days: c.freezePeriods };

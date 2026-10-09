@@ -235,7 +235,7 @@ export class Participant extends BaseEntity {
   wallet: string | null;
 
   @Column({ type: 'varchar', length: 10, nullable: true })
-  walletKind: 'external' | 'managed' | null;
+  walletKind: 'external' | 'embedded' | null;
 
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
   stake: bigint;

@@ -160,13 +160,13 @@ export class Wallet extends BaseEntity {
   @Column({ type: 'varchar', length: 44 })
   address: string;
 
-  /** external: the person's own wallet. managed: held by Stake-Sync for people paying in local currency. */
+  /**
+   * external: a wallet app the person already uses (Phantom, Solflare...). embedded: created for them
+   * at sign-in by the frontend's embedded-wallet provider. Either way only the person can sign:
+   * Stake-Sync never holds keys.
+   */
   @Column({ type: 'varchar', length: 10 })
-  kind: 'external' | 'managed';
-
-  /** Encrypted secret key, managed wallets only. */
-  @Column({ type: 'text', nullable: true })
-  secretKey: string | null;
+  kind: 'external' | 'embedded';
 
   @Column({ default: false })
   primary: boolean;
@@ -179,4 +179,11 @@ export class Wallet extends BaseEntity {
   @Index()
   @Column({ type: 'varchar', length: 44, nullable: true })
   fundedBy: string | null;
+
+  /** SOL rent top-ups sent to this wallet today (capped), and the day they count for. */
+  @Column({ type: 'int', default: 0 })
+  rentDripsToday: number;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  rentDripDay: string | null;
 }
