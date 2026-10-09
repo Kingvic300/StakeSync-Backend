@@ -6,6 +6,7 @@ program. NestJS 12, TypeORM, PostgreSQL.
 - **Escrow program:** `ANKCFRDYu45J199F1teNEeCiRUC7xYRArMtiHRYkvAcV` ([StakeSync-SmartContract](https://github.com/Kingvic300/StakeSync-SmartContract)).
 - **Solana integration:** [docs/solana-integration.md](docs/solana-integration.md).
 - **Verification providers** (all usable on free tiers): [docs/verification-providers.md](docs/verification-providers.md).
+- **Security** (what's in place, how to deploy safely): [docs/security.md](docs/security.md).
 
 ## Run it
 
@@ -62,7 +63,7 @@ token from `/auth/admin/login`.
 | `reputation` | Commitment score, achievements, people and organization leaderboards (§22–23) |
 | `risk` | Sybil and abuse signals, trust levels, risk cases (§11) |
 | `notifications` | In-app inbox, email, web push; every event becomes a notification (§25) |
-| `admin` | Overview, disputes, proof reviews, risk, reports, users, challenges, orgs, provider health and outages, escrow (read only), audit log, team, settings, four-eyes approvals (§29) |
+| `admin` | Overview, disputes, proof reviews, risk, reports, users, challenges, orgs, provider health and outages, escrow (read only), audit log, server log, error log, team, settings, four-eyes approvals (§29) |
 
 ### Background jobs
 

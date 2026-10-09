@@ -86,6 +86,17 @@ export class User extends BaseEntity {
   @Column({ default: false })
   totpEnabled: boolean;
 
+  /** Last accepted TOTP time step, so a code can't be used twice. */
+  @Column({ type: 'int', nullable: true })
+  totpLastStep: number | null;
+
+  /** Failed sign-ins in a row; the account locks for a while after too many. */
+  @Column({ type: 'int', default: 0 })
+  failedLogins: number;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  lockedUntil: Date | null;
+
   /** Hashed, for Sybil signals only. Never shown. */
   @Column({ type: 'varchar', length: 64, nullable: true })
   signupIpHash: string | null;

@@ -13,11 +13,13 @@ import {
   sha256Hex,
   verifyEd25519,
   verifyPassword,
-  verifyTotp,
+  totpStep,
 } from '../../common/crypto.js';
 import { AppError, forbidden } from '../../common/errors.js';
 import { Events, type UserEvent } from '../../common/events.js';
 import { CryptoService } from '../../core/crypto.service.js';
+import { assertStrongPassword } from '../../common/password-policy.js';
+import { LogsService } from '../../core/logs/logs.service.js';
 import { MailService } from '../notifications/mail.service.js';
 import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.js';
 import { UsersService } from '../users/users.service.js';
@@ -31,6 +33,13 @@ export interface RequestContext {
 }
 
 const MINUTE = 60_000;
+/** Compared against when the email doesn't exist, so a miss takes as long as a wrong password. */
+const DUMMY_HASH = 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$' + 'A'.repeat(86) + '==';
+
+/** Only same-site paths: '/x' is fine; '//evil.com', '/\\evil.com' and full URLs are not. */
+export function safeRedirect(r?: string) {
+  return r && /^\/(?![/\\])[\w\-./?=&%#]*$/.test(r) ? r : '/';
+}
 
 @Injectable()
 export class AuthService {
@@ -47,12 +56,14 @@ export class AuthService {
     private readonly crypto: CryptoService,
     private readonly usersService: UsersService,
     private readonly events: EventEmitter2,
+    private readonly logs: LogsService,
   ) {}
 
   // ---------- email + password ----------
 
   async signup(dto: { name: string; email: string; password: string }, ctx: RequestContext) {
     const email = dto.email.trim().toLowerCase();
+    assertStrongPassword(dto.password, email);
     if (await this.users.existsBy({ email })) {
       throw new AppError('email_taken', 'An account already uses this email. Sign in instead, or reset your password.', HttpStatus.CONFLICT);
     }
@@ -73,12 +84,49 @@ export class AuthService {
   }
 
   async login(dto: { email: string; password: string }, ctx: RequestContext) {
-    const user = await this.users.findOneBy({ email: dto.email.trim().toLowerCase() });
-    // Same answer whether the email exists or not.
-    if (!user?.passwordHash || !(await verifyPassword(dto.password, user.passwordHash))) {
-      throw new AppError('invalid_credentials', "That email and password don't match. Try again or reset your password.", HttpStatus.UNAUTHORIZED);
-    }
+    const user = await this.checkPassword(dto.email, dto.password, ctx, 'login');
+    if (!user) throw new AppError('invalid_credentials', "That email and password don't match. Try again or reset your password.", HttpStatus.UNAUTHORIZED);
     return this.issue(user, ctx);
+  }
+
+  /**
+   * Password check shared by both sign-ins. Takes the same time whether or not the email exists
+   * (no account discovery by timing), and locks the account for a while after repeated failures
+   * (no password guessing), telling the owner by email.
+   */
+  private async checkPassword(emailInput: string, password: string, ctx: RequestContext, where: 'login' | 'admin_login') {
+    const email = emailInput.trim().toLowerCase();
+    const user = await this.users.findOneBy({ email });
+    if (user?.lockedUntil && user.lockedUntil > new Date()) {
+      this.logs.security('login_locked', `Sign-in attempt on a locked account`, this.req(ctx), { email, where });
+      const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000);
+      throw new AppError('account_locked', `Too many attempts. For your safety, sign-in is paused for ${mins} minute${mins === 1 ? '' : 's'}. You can reset your password instead.`, HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const ok = await verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
+    if (user?.passwordHash && ok) {
+      if (user.failedLogins) await this.users.update({ id: user.id }, { failedLogins: 0, lockedUntil: null });
+      return user;
+    }
+    this.logs.security(`${where}_failed`, `Failed ${where === 'admin_login' ? 'admin ' : ''}sign-in`, this.req(ctx), { email, knownAccount: Boolean(user) });
+    if (user) {
+      const failed = user.failedLogins + 1;
+      const max = this.config.get<number>('security.maxLoginAttempts') ?? 8;
+      if (failed >= max) {
+        const until = new Date(Date.now() + (this.config.get<number>('security.lockMinutes') ?? 15) * MINUTE);
+        await this.users.update({ id: user.id }, { failedLogins: 0, lockedUntil: until });
+        this.logs.security('account_locked', `Account locked after ${failed} failed sign-ins`, this.req(ctx), { userId: user.id });
+        if (user.email) {
+          await this.mail.send(user.email, 'Someone tried to sign in to your account', `There were ${failed} failed attempts to sign in to your Stake-Sync account, so we paused sign-in for a few minutes. If this was you, wait a moment or reset your password. If it wasn't, reset your password now.`, { label: 'Reset password', href: '/forgot-password' });
+        }
+      } else {
+        await this.users.update({ id: user.id }, { failedLogins: failed });
+      }
+    }
+    return null;
+  }
+
+  private req(ctx: RequestContext) {
+    return { ip: ctx.ip ?? null, userAgent: ctx.userAgent?.slice(0, 300) ?? null };
   }
 
   async sendVerification(user: User) {
@@ -111,7 +159,9 @@ export class AuthService {
 
   async resetPassword(token: string, password: string) {
     const t = await this.consume('reset_password', token);
-    await this.users.update({ id: t.userId! }, { passwordHash: await hashPassword(password), emailVerifiedAt: new Date() });
+    const u = await this.users.findOneByOrFail({ id: t.userId! });
+    assertStrongPassword(password, u.email);
+    await this.users.update({ id: t.userId! }, { passwordHash: await hashPassword(password), emailVerifiedAt: new Date(), failedLogins: 0, lockedUntil: null });
     await this.revokeAll(t.userId!);
   }
 
@@ -120,6 +170,7 @@ export class AuthService {
     if (user.passwordHash && !(current && (await verifyPassword(current, user.passwordHash)))) {
       throw new AppError('invalid_credentials', "Your current password isn't right.");
     }
+    assertStrongPassword(next, user.email);
     await this.users.update({ id: userId }, { passwordHash: await hashPassword(next) });
     // Sign out everywhere else.
     await this.sessions.createQueryBuilder().update().set({ revokedAt: () => 'now()' }).where('user_id = :userId AND id != :sessionId AND revoked_at IS NULL', { userId, sessionId }).execute();
@@ -130,7 +181,7 @@ export class AuthService {
   async oauthStart(provider: OAuthProvider, mode: 'login' | 'connect', userId: string | null, redirect?: string) {
     if (mode === 'login' && provider === 'wakatime') throw new AppError('unsupported', 'WakaTime can be connected, not used to sign in.');
     if (mode === 'connect' && !userId) throw forbidden();
-    const state = await this.token('oauth_state', userId, 10 * MINUTE, { provider, mode, redirect: redirect?.startsWith('/') ? redirect : '/' });
+    const state = await this.token('oauth_state', userId, 10 * MINUTE, { provider, mode, redirect: safeRedirect(redirect) });
     return { url: this.oauth.authorizeUrl(provider, state) };
   }
 
@@ -199,7 +250,9 @@ export class AuthService {
       throw new AppError('invalid_wallet', "That doesn't look like a Solana wallet address.");
     }
     const nonce = randomToken(16);
-    const message = `Stake-Sync wants you to ${purpose === 'login' ? 'sign in with' : 'link'} this wallet:\n${address}\n\nThis costs nothing and doesn't approve any payment.\n\nNonce: ${nonce}\nIssued: ${new Date().toISOString()}`;
+    // Names the site and expires, so a signature can't be replayed elsewhere or later (SIWS style).
+    const domain = new URL(this.config.get<string>('appUrl') ?? 'https://stakesync.app').host;
+    const message = `${domain} wants you to ${purpose === 'login' ? 'sign in with' : 'link'} this Solana wallet:\n${address}\n\nThis costs nothing and doesn't approve any payment.\n\nURI: https://${domain}\nNonce: ${nonce}\nIssued At: ${new Date().toISOString()}\nExpiration Time: ${new Date(Date.now() + 10 * MINUTE).toISOString()}`;
     await this.token('wallet_nonce', userId, 10 * MINUTE, { address, message, purpose }, nonce);
     return { message, nonce };
   }
@@ -214,7 +267,10 @@ export class AuthService {
     } catch {
       ok = false;
     }
-    if (!ok) throw new AppError('invalid_signature', "We couldn't confirm that signature. Please sign the message again.");
+    if (!ok) {
+      this.logs.security('invalid_wallet_signature', 'Wallet signature did not verify', {}, { address, purpose });
+      throw new AppError('invalid_signature', "We couldn't confirm that signature. Please sign the message again.");
+    }
     return t.userId;
   }
 
@@ -236,7 +292,7 @@ export class AuthService {
 
   // ---------- sessions ----------
 
-  async issue(user: User, ctx: RequestContext, admin = false) {
+  async issue(user: User, ctx: RequestContext, admin = false, mfa = false) {
     if (user.status === 'suspended') {
       throw new AppError('account_suspended', 'This account is suspended. Email support@stakesync.app and we’ll explain what happens next. Any money in active challenges stays safe in escrow.', HttpStatus.FORBIDDEN);
     }
@@ -249,6 +305,7 @@ export class AuthService {
         userId: user.id,
         refreshHash: sha256Hex(refresh),
         admin,
+        mfa: admin && mfa,
         userAgent: (ctx.userAgent ?? '').slice(0, 250),
         ipHash: ctx.ip ? sha256Hex(ctx.ip) : null,
         expiresAt: new Date(Date.now() + ttlDays * 86_400_000),
@@ -260,7 +317,10 @@ export class AuthService {
 
   private async tokensFor(user: User, session: Session) {
     const expiresIn = this.config.get<number>('auth.accessTtlSecs')!;
-    const accessToken = await this.jwt.signAsync({ sub: user.id, sid: session.id, ...(session.admin && user.adminRole ? { adm: user.adminRole } : {}) }, { expiresIn });
+    const accessToken = await this.jwt.signAsync(
+      { sub: user.id, sid: session.id, ...(session.admin && user.adminRole ? { adm: user.adminRole, mfa: session.mfa } : {}) },
+      { expiresIn, algorithm: 'HS256' },
+    );
     return { accessToken, expiresIn, user: await this.usersService.me(user.id) };
   }
 
@@ -270,7 +330,10 @@ export class AuthService {
     if (!session) {
       // A rotated-out token being reused means it was copied: end that session.
       const stolen = await this.sessions.findOneBy({ previousHash: hash });
-      if (stolen) await this.sessions.update({ id: stolen.id }, { revokedAt: new Date() });
+      if (stolen) {
+        await this.sessions.update({ id: stolen.id }, { revokedAt: new Date() });
+        this.logs.security('refresh_token_reuse', 'An old refresh token was reused; the session was ended', { userId: stolen.userId }, { sessionId: stolen.id });
+      }
       throw new AppError('session_expired', 'Please sign in again.', HttpStatus.UNAUTHORIZED);
     }
     if (session.expiresAt < new Date()) throw new AppError('session_expired', 'Please sign in again.', HttpStatus.UNAUTHORIZED);
@@ -309,18 +372,27 @@ export class AuthService {
   // ---------- admin ----------
 
   async adminLogin(dto: { email: string; password: string; code?: string }, ctx: RequestContext) {
-    const user = await this.users.findOneBy({ email: dto.email.trim().toLowerCase() });
-    const valid = user?.passwordHash && (await verifyPassword(dto.password, user.passwordHash));
-    if (!user || !valid || !user.adminRole) {
+    const user = await this.checkPassword(dto.email, dto.password, ctx, 'admin_login');
+    if (!user || !user.adminRole) {
+      if (user) this.logs.security('admin_login_non_admin', 'Non-admin tried the admin sign-in', this.req(ctx), { userId: user.id });
       throw new AppError('invalid_credentials', "That email and password don't match an admin account.", HttpStatus.UNAUTHORIZED);
     }
     if (user.totpEnabled) {
       if (!dto.code) throw new AppError('two_factor_required', 'Enter the 6-digit code from your authenticator app.', HttpStatus.UNAUTHORIZED);
-      if (!verifyTotp(this.crypto.openText(user.totpSecret!), dto.code)) {
-        throw new AppError('invalid_code', "That code didn't work. Codes change every 30 seconds; try the current one.", HttpStatus.UNAUTHORIZED);
-      }
+      await this.useTotp(user, dto.code, ctx);
     }
-    return { ...(await this.issue(user, ctx, true)), twoFactorEnabled: user.totpEnabled };
+    const required = this.config.get<boolean>('security.adminRequire2fa') ?? false;
+    return { ...(await this.issue(user, ctx, true, user.totpEnabled)), twoFactorEnabled: user.totpEnabled, twoFactorRequired: required && !user.totpEnabled };
+  }
+
+  /** Accepts each code once (no replay within its 30-second window) and logs failures. */
+  private async useTotp(user: User, code: string, ctx: RequestContext) {
+    const step = user.totpSecret ? totpStep(this.crypto.openText(user.totpSecret), code) : null;
+    if (step === null || (user.totpLastStep !== null && step <= user.totpLastStep)) {
+      this.logs.security('admin_2fa_failed', 'Wrong or reused two-step code', this.req(ctx), { userId: user.id });
+      throw new AppError('invalid_code', "That code didn't work. Codes change every 30 seconds; try the current one.", HttpStatus.UNAUTHORIZED);
+    }
+    await this.users.update({ id: user.id }, { totpLastStep: step });
   }
 
   async totpSetup(userId: string) {
@@ -332,12 +404,15 @@ export class AuthService {
     return { secret, otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=Stake-Sync%20Admin&period=30&digits=6` };
   }
 
-  async totpEnable(userId: string, code: string) {
+  /** Turns on two-step verification and upgrades the current session, so there's no need to sign in again. */
+  async totpEnable(userId: string, code: string, sessionId: string) {
     const user = await this.users.findOneByOrFail({ id: userId });
-    if (!user.totpSecret || !verifyTotp(this.crypto.openText(user.totpSecret), code)) {
-      throw new AppError('invalid_code', "That code didn't work. Check your authenticator app and try the current code.");
-    }
+    if (!user.totpSecret) throw new AppError('setup_first', 'Start the setup first to get your secret.');
+    await this.useTotp(user, code, {});
     await this.users.update({ id: userId }, { totpEnabled: true });
+    await this.sessions.update({ id: sessionId, userId, admin: true }, { mfa: true });
+    const session = await this.sessions.findOneByOrFail({ id: sessionId });
+    return this.tokensFor(await this.users.findOneByOrFail({ id: userId }), session);
   }
 
   // ---------- single-use tokens ----------

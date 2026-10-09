@@ -5,6 +5,7 @@ import exifr from 'exifr';
 import { randomInt } from 'node:crypto';
 import sharp from 'sharp';
 import { In, MoreThan, Not, Repository } from 'typeorm';
+import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ProofSubmittedEvent } from '../../common/events.js';
 import { AuditService } from '../../core/audit.service.js';
@@ -91,7 +92,7 @@ export class ProofsService {
       flags.push(`Photo taken ${takenAt.toUTCString().slice(5, 16)} according to its metadata, before this day`);
     }
     // Strip metadata (location!) before storing.
-    const clean = await sharp(file).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+    const clean = await (await openImage(file)).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
     const phash = await dhash(clean);
     const recent = await this.proofs.find({ where: { kind: 'photo', createdAt: MoreThan(new Date(Date.now() - 45 * 86_400_000)), phash: Not('') }, select: { id: true, userId: true, phash: true }, take: 5000 });
     for (const r of recent) {

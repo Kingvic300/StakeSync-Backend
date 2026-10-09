@@ -19,6 +19,10 @@ export class Session extends BaseEntity {
   @Column({ default: false })
   admin: boolean;
 
+  /** Admin session that passed two-step verification. */
+  @Column({ default: false })
+  mfa: boolean;
+
   @Column({ type: 'varchar', default: '' })
   userAgent: string;
 

@@ -1,8 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import sharp from 'sharp';
 import { In, Repository } from 'typeorm';
 import { randomCode } from '../../common/crypto.js';
+import { openImage } from '../../common/images.js';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { toUsd } from '../../common/money.js';
 import { AuditService } from '../../core/audit.service.js';
@@ -138,7 +138,7 @@ export class OrganizationsService {
 
   async setAvatar(userId: string, slug: string, file: Buffer) {
     const { o } = await this.require(slug, userId, MANAGE);
-    const img = await sharp(file).rotate().resize(256, 256, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
+    const img = await (await openImage(file)).rotate().resize(256, 256, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
     o.avatarUrl = this.storage.url(await this.storage.put('public/orgs', img, 'image/webp'));
     await this.orgs.save(o);
     return this.view(o, userId);

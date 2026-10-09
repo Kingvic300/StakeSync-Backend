@@ -1,3 +1,4 @@
+import { ErrorGroup, ServerLog } from '../core/logs/log.entities.js';
 import { AuditEntry, Approval } from '../modules/admin/entities/admin.entities.js';
 import { AuthToken, Session } from '../modules/auth/entities/auth.entities.js';
 import { Challenge, ChallengeRule, Participant } from '../modules/challenges/entities/challenge.entities.js';
@@ -49,4 +50,6 @@ export const ENTITIES = [
   RiskFlag,
   AuditEntry,
   Approval,
+  ServerLog,
+  ErrorGroup,
 ];

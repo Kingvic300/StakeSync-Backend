@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Qu
 import { Throttle } from '@nestjs/throttler';
 import { IsEmail, IsIn, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
-import { Admin, CurrentUser, OptionalAuth, Public, type AuthUser } from '../../common/auth.js';
+import { Admin, AllowWithoutMfa, CurrentUser, OptionalAuth, Public, type AuthUser } from '../../common/auth.js';
 import { notFound } from '../../common/errors.js';
 import { AuthService, type RequestContext } from './auth.service.js';
 import type { OAuthProvider } from './oauth.service.js';
@@ -257,6 +257,7 @@ export class AuthController {
   }
 
   @Admin()
+  @AllowWithoutMfa()
   @Post('admin/2fa/setup')
   @HttpCode(200)
   totpSetup(@CurrentUser() user: AuthUser) {
@@ -264,10 +265,11 @@ export class AuthController {
   }
 
   @Admin()
+  @AllowWithoutMfa()
   @Post('admin/2fa/enable')
-  @HttpCode(204)
+  @HttpCode(200)
   totpEnable(@CurrentUser() user: AuthUser, @Body() dto: CodeDto) {
-    return this.auth.totpEnable(user.id, dto.code);
+    return this.auth.totpEnable(user.id, dto.code, user.sessionId);
   }
 
   private provider(p: string): OAuthProvider {

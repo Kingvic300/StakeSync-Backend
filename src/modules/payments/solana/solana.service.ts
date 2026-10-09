@@ -4,7 +4,6 @@ import { ConfigService } from '@nestjs/config';
 import {
   createAssociatedTokenAccountIdempotentInstruction,
   createTransferCheckedInstruction,
-  getAccount,
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
 import {
@@ -380,12 +379,10 @@ export class SolanaService {
   }
 
   async usdcBalance(owner: PublicKey) {
-    try {
-      const acc = await getAccount(this.connection, this.ata(owner), 'confirmed', this.tokenProgram);
-      return acc.amount;
-    } catch {
-      return 0n;
-    }
+    // Read through the RPC's parsed balance rather than decoding account bytes locally
+    // (spl-token's decoder depends on bigint-buffer, which has an unpatched advisory).
+    const balance = await this.tokenAccountBalance(this.ata(owner));
+    return balance ?? 0n;
   }
 
   /** Balance of a token account itself (e.g. a challenge vault). */

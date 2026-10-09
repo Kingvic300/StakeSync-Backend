@@ -13,6 +13,8 @@ export const PERMISSIONS = {
   manage_challenges: ['Super admin', 'Moderator'],
   approve_orgs: ['Super admin', 'Support'],
   view_finance: ['Super admin', 'Risk analyst', 'Finance (view only)'],
+  /** Server and error logs include IP addresses, so only security-facing roles see them. */
+  view_logs: ['Super admin', 'Risk analyst'],
   moderate_reports: ['Super admin', 'Moderator'],
   manage_team: ['Super admin'],
   manage_settings: ['Super admin'],
@@ -22,18 +24,23 @@ export type Permission = keyof typeof PERMISSIONS;
 export interface AuthUser {
   id: string;
   sessionId: string;
-  /** Present only on tokens issued by the admin sign-in, which enforces two-factor. */
+  /** Present only on tokens issued by the admin sign-in. */
   adminRole?: AdminRole;
+  /** The admin passed two-step verification for this session. */
+  mfa?: boolean;
 }
 
 export const IS_PUBLIC = 'isPublic';
 export const OPTIONAL_AUTH = 'optionalAuth';
 export const ADMIN_PERMISSION = 'adminPermission';
+export const ALLOW_WITHOUT_MFA = 'allowWithoutMfa';
 
 /** No sign-in needed. */
 export const Public = () => SetMetadata(IS_PUBLIC, true);
 /** Works signed out, but knows who you are when signed in. */
 export const OptionalAuth = () => SetMetadata(OPTIONAL_AUTH, true);
+/** Reachable by an admin who hasn't set up two-step verification yet (the setup endpoints). */
+export const AllowWithoutMfa = () => SetMetadata(ALLOW_WITHOUT_MFA, true);
 /** Admin token with this permission required. */
 export const Admin = (permission: Permission = 'view') => SetMetadata(ADMIN_PERMISSION, permission);
 

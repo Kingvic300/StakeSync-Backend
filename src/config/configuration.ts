@@ -12,6 +12,22 @@ export default () => ({
     url: process.env.DATABASE_URL,
     sync: process.env.DB_SYNC === 'true',
   },
+  security: {
+    /** Hops of trusted proxies in front of the API (1 behind one load balancer). 0 when exposed directly. */
+    trustProxy: num(process.env.TRUST_PROXY, 0),
+    /** Admins must use an authenticator app. Defaults to on in production. */
+    adminRequire2fa: process.env.ADMIN_REQUIRE_2FA ? process.env.ADMIN_REQUIRE_2FA === 'true' : process.env.NODE_ENV === 'production',
+    /** Optional: only these IPs (or prefixes ending in '.') can use admin endpoints. */
+    adminIpAllowlist: list(process.env.ADMIN_IP_ALLOWLIST),
+    maxLoginAttempts: num(process.env.MAX_LOGIN_ATTEMPTS, 8),
+    lockMinutes: num(process.env.LOGIN_LOCK_MINUTES, 15),
+  },
+  logs: {
+    /** Days to keep each level in the server log. */
+    keepInfoDays: num(process.env.LOG_KEEP_INFO_DAYS, 14),
+    keepWarnDays: num(process.env.LOG_KEEP_WARN_DAYS, 30),
+    keepErrorDays: num(process.env.LOG_KEEP_ERROR_DAYS, 90),
+  },
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? 'dev-only-change-me',
     accessTtlSecs: num(process.env.ACCESS_TTL_SECS, 15 * 60),

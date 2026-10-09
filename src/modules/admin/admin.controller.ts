@@ -14,6 +14,7 @@ import {
   IsString,
   Length,
   Max,
+  Matches,
   MaxLength,
   Min,
   ValidateNested,
@@ -30,6 +31,7 @@ import { ProofsService } from '../verification/proofs.service.js';
 import { ProviderHealthService } from '../verification/provider-health.service.js';
 import { VerificationService } from '../verification/verification.service.js';
 import { SettingsService } from '../../core/settings.service.js';
+import { AdminLogsService } from './admin-logs.service.js';
 import { AdminService } from './admin.service.js';
 import { ApprovalsService } from './approvals.service.js';
 
@@ -137,6 +139,50 @@ class StructuresDto extends ReasonDto {
   structures: StructureDto[];
 }
 
+class LogQueryDto {
+  @IsOptional()
+  @IsIn(['request', 'app', 'security', 'error'])
+  kind?: string;
+
+  /** One level or a comma list: info,warn,error */
+  @IsOptional()
+  @Matches(/^(info|warn|error)(,(info|warn|error))*$/)
+  level?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  q?: string;
+
+  @IsOptional()
+  @Matches(/^[1-5]xx$/)
+  status?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  user?: string;
+
+  @IsOptional()
+  @Matches(/^[A-Za-z0-9-]{8,36}$/)
+  requestId?: string;
+
+  @IsOptional()
+  @IsDateString()
+  since?: string;
+
+  @IsOptional()
+  @IsDateString()
+  before?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  limit?: number;
+}
+
 class LimitsDto extends ReasonDto {
   @IsObject()
   limits: Record<string, number>;
@@ -156,6 +202,7 @@ export class AdminController {
     private readonly health: ProviderHealthService,
     private readonly verification: VerificationService,
     private readonly settings: SettingsService,
+    private readonly logs: AdminLogsService,
   ) {}
 
   @Admin()
@@ -373,6 +420,53 @@ export class AdminController {
   @Get('escrow')
   escrow() {
     return this.admin.escrow();
+  }
+
+  // ---------- server and error logs ----------
+
+  @Admin('view_logs')
+  @Get('logs')
+  logList(@Query() q: LogQueryDto) {
+    return this.logs.list(q);
+  }
+
+  @Admin('view_logs')
+  @Get('logs/stats')
+  logStats(@Query('hours') hours?: string) {
+    const h = Number(hours);
+    return this.logs.stats(Number.isInteger(h) && h > 0 && h <= 168 ? h : 24);
+  }
+
+  @Admin('view_logs')
+  @Get('logs/:id')
+  logEntry(@Param('id', ParseUUIDPipe) id: string) {
+    return this.logs.one(id);
+  }
+
+  @Admin('view_logs')
+  @Get('errors')
+  errors(@Query('status') status?: string, @Query('q') q?: string) {
+    return this.logs.errorGroups(status, q?.slice(0, 120));
+  }
+
+  @Admin('view_logs')
+  @Get('errors/:id')
+  error(@Param('id', ParseUUIDPipe) id: string) {
+    return this.logs.errorGroup(id);
+  }
+
+  @Admin('view_logs')
+  @Post('errors/:id/resolve')
+  @HttpCode(204)
+  resolveError(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReasonDto) {
+    return this.logs.resolve(user.id, id, dto.reason);
+  }
+
+  @Admin('view_logs')
+  @Post('errors/:id/reopen')
+  @HttpCode(204)
+  reopenError(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.logs.reopen(user.id, id);
   }
 
   // ---------- audit, team, settings ----------

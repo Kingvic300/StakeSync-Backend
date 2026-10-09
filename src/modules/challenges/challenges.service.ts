@@ -1,9 +1,9 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import sharp from 'sharp';
 import { Brackets, In, Repository } from 'typeorm';
 import { randomCode } from '../../common/crypto.js';
+import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ChallengeEvent } from '../../common/events.js';
 import { toUnits, USDC } from '../../common/money.js';
@@ -17,13 +17,14 @@ import { ConnectedAccount, User } from '../users/entities/user.entities.js';
 import type { CreateChallengeDto, ListChallengesQuery } from './dto/challenge.dto.js';
 import { Challenge, ChallengeRule, Participant, type VerificationConfig, type VerificationLevel } from './entities/challenge.entities.js';
 import { rulesDocument } from './rules.js';
+import { sanitizeVerificationConfig } from './verification-config.js';
 import { zonedMidnight } from './schedule.js';
 import { challengeView, defaultUnit, person, requirementText } from './views.js';
 
 const DAY = 86_400;
 
 function defaultConfig(c: CreateChallengeDto): VerificationConfig {
-  const given = c.verificationConfig ?? {};
+  const given = sanitizeVerificationConfig(c.verificationConfig);
   const out: VerificationConfig = {};
   for (const p of c.providers) {
     if (p === 'github') out.github = { minChangedLines: 5, countPullRequests: true, mergedOnly: c.mode === 'count', ...given.github };
@@ -385,7 +386,7 @@ export class ChallengesService {
   async setBanner(userId: string, slug: string, file: Buffer) {
     const c = await this.bySlug(slug);
     if (!(await this.canManage(c, userId))) throw forbidden();
-    const img = await sharp(file).rotate().resize(1600, 640, { fit: 'cover' }).webp({ quality: 82 }).toBuffer();
+    const img = await (await openImage(file)).rotate().resize(1600, 640, { fit: 'cover' }).webp({ quality: 82 }).toBuffer();
     c.bannerUrl = this.storage.url(await this.storage.put('public/banners', img, 'image/webp'));
     await this.challenges.save(c);
     return this.view(c, userId);

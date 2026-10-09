@@ -3,8 +3,8 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
-import sharp from 'sharp';
 import { In, LessThan, Repository } from 'typeorm';
+import { openImage } from '../../common/images.js';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type DisputeEvent } from '../../common/events.js';
 import { toUsd, USDC } from '../../common/money.js';
@@ -79,7 +79,7 @@ export class DisputesService {
     const now = new Date();
     const evidence: Evidence[] = links.map((l) => ({ kind: 'link' as const, value: l, at: now.toISOString() }));
     for (const img of images.slice(0, 4)) {
-      const clean = await sharp(img).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+      const clean = await (await openImage(img)).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
       evidence.push({ kind: 'image', value: await this.storage.put('evidence', clean, 'image/jpeg'), at: now.toISOString() });
     }
     const locked = this.locked(c, p);
@@ -163,7 +163,7 @@ export class DisputesService {
     const at = new Date().toISOString();
     const added: Evidence[] = [...(note ? [{ kind: 'text' as const, value: note, at }] : []), ...links.map((l) => ({ kind: 'link' as const, value: l, at }))];
     for (const img of images.slice(0, 4)) {
-      const clean = await sharp(img).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+      const clean = await (await openImage(img)).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
       added.push({ kind: 'image', value: await this.storage.put('evidence', clean, 'image/jpeg'), at });
     }
     d.evidence = [...d.evidence, ...added].slice(0, 30);

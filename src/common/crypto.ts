@@ -96,9 +96,20 @@ function hotp(secret: Buffer, counter: number) {
 export const newTotpSecret = () => base32Encode(randomBytes(20));
 
 export function verifyTotp(secretB32: string, code: string, now = Date.now()) {
+  return totpStep(secretB32, code, now) !== null;
+}
+
+/** The current code for a secret (used by tests and setup checks). */
+export function totpCode(secretB32: string, now = Date.now()) {
+  return hotp(base32Decode(secretB32), Math.floor(now / 30_000));
+}
+
+/** The matching time step (±30 s of clock drift), or null. Store it to stop the same code being reused. */
+export function totpStep(secretB32: string, code: string, now = Date.now()) {
   const secret = base32Decode(secretB32);
   const step = Math.floor(now / 30_000);
-  return [-1, 0, 1].some((d) => safeEqual(hotp(secret, step + d), code.trim()));
+  for (const d of [-1, 0, 1]) if (safeEqual(hotp(secret, step + d), code.trim())) return step + d;
+  return null;
 }
 
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');

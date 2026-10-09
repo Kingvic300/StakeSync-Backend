@@ -1,9 +1,9 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import sharp from 'sharp';
 import { In, Not, Repository } from 'typeorm';
 import { randomCode, sha256Hex } from '../../common/crypto.js';
+import { openImage } from '../../common/images.js';
 import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
@@ -142,7 +142,7 @@ export class UsersService {
   }
 
   async setAvatar(userId: string, file: Buffer) {
-    const img = await sharp(file).rotate().resize(256, 256, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
+    const img = await (await openImage(file)).rotate().resize(256, 256, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
     const key = await this.storage.put('public/avatars', img, 'image/webp');
     await this.users.update({ id: userId }, { avatarUrl: this.storage.url(key) });
     return this.me(userId);
