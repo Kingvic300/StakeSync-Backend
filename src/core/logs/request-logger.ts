@@ -15,7 +15,8 @@ export function requestLogger(logs: LogsService) {
     res.setHeader('X-Request-Id', id);
     const started = process.hrtime.bigint();
     res.on('finish', () => {
-      if (req.path === '/api/health') return;
+      // Health checks and CORS preflights are noise.
+      if (req.path === '/api/health' || req.method === 'OPTIONS') return;
       const status = res.statusCode;
       logs.request(
         {

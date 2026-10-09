@@ -27,7 +27,9 @@ ${link && action ? `<p><a href="${esc(link)}" style="display:inline-block;backgr
 <p style="color:#64748b;font-size:13px">You can change which emails you get in Settings → Notifications.</p></div>`;
 
     if (!this.key) {
-      this.log.log(`[dev email] to=${to} subject="${subject}" ${link ?? ''}`);
+      // Links can carry one-time tokens; the server log only gets where they point, never the token.
+      this.log.log(`[dev email] to=${to} subject="${subject}"${link ? ` link=${link.split('?')[0]}` : ''}`);
+      if (process.env.NODE_ENV !== 'production' && link) console.log(`[dev email link] ${link}`);
       return;
     }
     try {

@@ -119,7 +119,7 @@ export class AdminLogsService {
        FROM server_logs WHERE kind = 'request' AND created_at >= $1 GROUP BY 1 HAVING COUNT(*) >= 5 ORDER BY 2 DESC LIMIT 5`,
       [since],
     );
-    const security: { event: string; count: number }[] = await this.logs.query(
+    const securityEvents: { event: string; count: number }[] = await this.logs.query(
       `SELECT context AS event, COUNT(*)::int AS count FROM server_logs WHERE kind = 'security' AND created_at >= $1 GROUP BY 1 ORDER BY 2 DESC LIMIT 8`,
       [since],
     );
@@ -131,7 +131,7 @@ export class AdminLogsService {
       openErrors,
       series,
       slowest,
-      security,
+      securityEvents,
     };
   }
 
