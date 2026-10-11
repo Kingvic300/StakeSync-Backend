@@ -1,11 +1,19 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseFilePipeBuilder, Patch, Post, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
-import { IsString, Length } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsString, Length, MaxLength } from 'class-validator';
 import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
 import { ChallengesService } from './challenges.service.js';
 import { CreateChallengeDto, FreezeDto, JoinDto, ListChallengesQuery, SignatureDto, UpdateChallengeDto } from './dto/challenge.dto.js';
 import { ParticipationService } from './participation.service.js';
+
+class InviteUsersDto {
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(40, { each: true })
+  handles: string[];
+}
 
 class CancelDto {
   @IsString()
@@ -71,6 +79,12 @@ export class ChallengesController {
   @Get('challenges/:id/participants')
   participants(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.challenges.participantsFor(id, user.id);
+  }
+
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
+  @Post('challenges/:id/invitations')
+  inviteUsers(@Param('id') id: string, @CurrentUser() user: AuthUser, @Body() dto: InviteUsersDto) {
+    return this.challenges.inviteUsers(user.id, id, dto.handles);
   }
 
   /** Full edit of every setting, only while nobody has joined. */

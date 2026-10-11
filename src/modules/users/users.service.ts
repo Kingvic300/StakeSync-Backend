@@ -388,4 +388,21 @@ export class UsersService {
     await this.sessions.update({ userId }, { revokedAt: new Date() });
     return { closed: true, notes: blockers };
   }
+
+  /** People to invite, by handle or name. Private profiles and closed accounts aren't listed. */
+  async search(viewerId: string, q: string) {
+    const term = q.trim().replace(/^@/, '').toLowerCase();
+    if (term.length < 2) return [];
+    const rows = await this.users
+      .createQueryBuilder('u')
+      .where("u.status = 'active'")
+      .andWhere('u.id != :viewerId', { viewerId })
+      .andWhere("(u.privacy->>'profile') IS DISTINCT FROM 'private'")
+      .andWhere('(u.handle LIKE :prefix OR LOWER(u.name) LIKE :anywhere)', { prefix: `${term.replace(/[%_]/g, '')}%`, anywhere: `%${term.replace(/[%_]/g, '')}%` })
+      .orderBy('u.handle', 'ASC')
+      .take(8)
+      .getMany();
+    return rows.map((u) => ({ name: u.name, handle: u.handle, hue: u.hue, avatarUrl: u.avatarUrl }));
+  }
+
 }

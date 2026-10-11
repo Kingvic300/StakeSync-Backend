@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Param, ParseFilePipeBuilder, Patch, Post, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, ParseFilePipeBuilder, Patch, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { Type } from 'class-transformer';
@@ -175,6 +175,11 @@ export class UsersController {
   @HttpCode(204)
   unlink(@CurrentUser() user: AuthUser, @Param('address') address: string) {
     return this.users.unlinkWallet(user.id, address);
+  }
+
+  @Get('users/search')
+  search(@CurrentUser() user: AuthUser, @Query('q') q = '') {
+    return this.users.search(user.id, String(q).slice(0, 40));
   }
 
   @OptionalAuth()

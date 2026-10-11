@@ -412,6 +412,32 @@ export class ChallengesService {
   // ---------- managing ----------
 
   /**
+   * Invites people by username. Hosts can always invite; people in the challenge can invite
+   * friends too. Each person gets a notification and an email with the invite link.
+   */
+  async inviteUsers(userId: string, slug: string, handles: string[]) {
+    const c = await this.bySlug(slug);
+    const manage = await this.canManage(c, userId);
+    if (!manage && !(await this.participants.existsBy({ challengeId: c.id, userId }))) throw forbidden('Join this challenge to invite people.');
+    if (!['pending_chain', 'open', 'live'].includes(c.status)) throw new AppError('closed', 'This challenge isn’t open for new people.', HttpStatus.CONFLICT);
+    const wanted = [...new Set(handles.map((h) => h.trim().toLowerCase().replace(/^@/, '')).filter(Boolean))].slice(0, 20);
+    const inviter = await this.users.findOneByOrFail({ id: userId });
+    const found = wanted.length ? await this.users.findBy({ handle: In(wanted), status: 'active' }) : [];
+    for (const u of found.filter((u) => u.id !== userId)) {
+      await this.notifications.notify(u.id, {
+        kind: 'activity',
+        title: `${inviter.name} invited you to ${c.title}`,
+        body: `${c.requirement}. Starts ${c.startsAt.toUTCString().slice(0, 16)}. See the rules and decide if you’re in.`,
+        href: `/i/${c.inviteCode}`,
+        email: true,
+        emailAction: 'See the challenge',
+        dedupeKey: `invite:${c.id}:${u.id}`,
+      });
+    }
+    return { invited: found.filter((u) => u.id !== userId).map((u) => u.handle), notFound: wanted.filter((h) => !found.some((u) => u.handle === h)) };
+  }
+
+  /**
    * Changes any setting while nobody has joined and before the start. The rules document and
    * hash are rebuilt, and if an escrow exists it's cancelled and a new one created with the new
    * rules (the same link and invite code keep working). Once someone joins, the rules are locked.
