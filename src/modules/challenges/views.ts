@@ -93,7 +93,7 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     verificationLevel: c.verificationLevel,
     distribution: distributionText(c),
     disputeRules: disputeText(c),
-    eligibility: `${c.verificationLevel} account${c.privacy === 'org' && org ? `, member of ${org.name}` : ''}${c.privacy === 'private' ? ', invite only' : ''}`,
+    eligibility: `${process.env.ENFORCE_ACCOUNT_LEVELS === 'true' ? `${c.verificationLevel} account` : 'Anyone with a Stake-Sync account'}${c.privacy === 'org' && org ? `, member of ${org.name}` : ''}${c.privacy === 'private' ? ', invite only' : ''}`,
     freeze: { allowed: c.freezePeriods > 0, days: c.freezePeriods },
     fees: { joinPercent: c.joinFeeBps / 100, platformSharePercent: c.feeBps / 100, summary: feesText(c) },
     /** What joining costs at the minimum stake, fee included. */

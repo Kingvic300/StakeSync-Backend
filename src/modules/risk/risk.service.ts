@@ -78,6 +78,8 @@ export class RiskService {
     if (user.status === 'restricted') {
       throw new AppError('account_restricted', "Your account is under review, so you can't join new challenges right now. Your existing stakes and payouts aren't affected. Email stakesync2@gmail.com if you have questions.", HttpStatus.FORBIDDEN);
     }
+    // Account levels (age, linked accounts) are off unless ENFORCE_ACCOUNT_LEVELS=true.
+    if (process.env.ENFORCE_ACCOUNT_LEVELS !== 'true') return;
     const t = await this.trust(userId);
     if (LEVELS.indexOf(t.level) < LEVELS.indexOf(required)) {
       throw new AppError('verification_required', `This challenge needs a ${required} account. ${t.next.join('. ')}.`, HttpStatus.FORBIDDEN, { required, current: t.level, next: t.next });
