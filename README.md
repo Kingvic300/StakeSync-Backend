@@ -7,6 +7,7 @@ program. NestJS 12, TypeORM, PostgreSQL.
 - **Solana integration:** [docs/solana-integration.md](docs/solana-integration.md).
 - **Verification providers** (all usable on free tiers): [docs/verification-providers.md](docs/verification-providers.md).
 - **Security** (what's in place, how to deploy safely): [docs/security.md](docs/security.md).
+- **Download my data** (`GET /me/export`): [docs/data-export.md](docs/data-export.md).
 
 ## Run it
 
@@ -53,7 +54,7 @@ token from `/auth/admin/login`.
 | Module | Covers (PRD) |
 | --- | --- |
 | `auth` | Email/password, Google and GitHub sign-in, rotating refresh sessions with replay detection, wallet sign-in and linking, admin two-factor (§27, §30) |
-| `users` | Profiles, privacy, notification preferences, connected accounts (one external account per identity), wallets, closing an account (§24, §11) |
+| `users` | Profiles, privacy, notification preferences, connected accounts (one external account per identity), wallets, downloading your data, closing an account (§24, §11) |
 | `challenges` | Creation with approved penalty structures, locked rules documents and hashes, discovery and filters, private and members-only access, invite codes, joining, freezes, progress, leaderboards, lifecycle (§6–8, §12–13, §19–20) |
 | `verification` | Adapters, the verification engine, proof uploads and review, provider health and outages (§9, §10, §32) |
 | `payments` | Solana client, escrow worker, event indexer, wallet summary, claims, refunds, sponsorships, rent top-ups, Onramper links for local currency (§16–18) |
