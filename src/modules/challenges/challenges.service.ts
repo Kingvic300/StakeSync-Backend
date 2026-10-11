@@ -299,6 +299,8 @@ export class ChallengesService {
       new Brackets((w) => {
         w.where("c.privacy = 'public'");
         if (orgIds.length) w.orWhere("(c.privacy = 'org' AND c.org_id IN (:...orgIds))", { orgIds });
+        // Creators always see their own challenges, private ones included; nobody else finds those here.
+        if (viewerId) w.orWhere('c.creator_id = :viewer', { viewer: viewerId });
       }),
     );
     if (q.privacy) qb.andWhere('c.privacy = :privacy', { privacy: q.privacy });
