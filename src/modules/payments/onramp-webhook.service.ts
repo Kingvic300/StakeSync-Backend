@@ -213,7 +213,9 @@ export class OnrampWebhookService {
     // Read the credit on-chain ourselves when the provider gives us a hash for a completed buy.
     let chainCredit: bigint | null = null;
     if (e.state === 'completed' && e.direction === 'buy' && e.transactionHash && SOLANA_SIGNATURE.test(e.transactionHash)) {
-      chainCredit = await this.solana.usdcCredit(e.transactionHash, new PublicKey(owner.wallet)).catch((err: unknown) => {
+      // Bounded: this runs inside Onramper's request, and a slow RPC just means "not verified".
+      const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('RPC timed out')), 10_000).unref());
+      chainCredit = await Promise.race([this.solana.usdcCredit(e.transactionHash, new PublicKey(owner.wallet)), timeout]).catch((err: unknown) => {
         this.log.warn(`Couldn't read Onramper transaction ${e.transactionId} on-chain: ${errMsg(err)}`);
         return null;
       });
