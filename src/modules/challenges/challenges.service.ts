@@ -20,6 +20,9 @@ import { TERMS_VERSION } from '../../common/terms.js';
 import { rulesDocument } from './rules.js';
 import { sanitizeVerificationConfig } from './verification-config.js';
 import { zonedMidnight } from './schedule.js';
+import { leetcodeQuestion } from '../verification/clients/leetcode.js';
+import { assignedProblems } from '../verification/leetcode-assigned.js';
+import { currentPeriod } from './schedule.js';
 import { challengeView, defaultUnit, person, requirementText } from './views.js';
 
 const DAY = 86_400;
@@ -36,6 +39,10 @@ function defaultConfig(c: CreateChallengeDto): VerificationConfig {
     if (p === 'camera') out.camera = { exercise: 'pushups', reps: 100, ...given.camera };
     if (p === 'health') out.health = { metric: c.mode === 'count' ? 'distance' : 'steps', threshold: c.mode === 'count' ? 1000 : 10_000, ...given.health };
     if (p === 'photo') out.photo = { instructions: 'Show today’s progress clearly', ...given.photo };
+  }
+  const sched = out.leetcode?.schedule;
+  if (sched && c.mode === 'days' && sched.length !== c.duration) {
+    throw new AppError('invalid_verification', `The problem list has ${sched.length} days but the challenge runs ${c.duration}. Add problems for every day.`);
   }
   if (given.criteria) {
     // Photo-checked rules are judged by reviewers from the daily photo, so the challenge needs one.
@@ -518,6 +525,16 @@ export class ChallengesService {
   }
 
   /** Ranking signals: completion and consistency, never stake size (PRD §12). */
+  /** Today's set LeetCode problems, or none when any new problem counts. */
+  async todayProblems(slug: string, viewerId?: string, code?: string) {
+    const c = await this.visible(slug, viewerId, code);
+    const p = currentPeriod(c) ?? (c.startsAt > new Date() ? 0 : null);
+    if (p === null || !c.verificationConfig.leetcode?.assigned) return { day: null, problems: [] };
+    const slugs = (await assignedProblems(c, p).catch(() => null)) ?? [];
+    const problems = await Promise.all(slugs.map((s) => leetcodeQuestion(s).catch(() => ({ slug: s, title: s, difficulty: 'Unknown', url: `https://leetcode.com/problems/${s}/` }))));
+    return { day: p + 1, started: c.startsAt <= new Date(), problems };
+  }
+
   async leaderboard(slug: string, viewerId?: string, code?: string) {
     const c = await this.visible(slug, viewerId, code);
     const rows = await this.participants

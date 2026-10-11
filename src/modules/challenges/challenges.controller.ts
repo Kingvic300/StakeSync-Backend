@@ -71,6 +71,12 @@ export class ChallengesController {
   }
 
   @OptionalAuth()
+  @Get('challenges/:id/today')
+  today(@Param('id') id: string, @Query('code') code: string | undefined, @CurrentUser() user?: AuthUser) {
+    return this.challenges.todayProblems(id, user?.id, code);
+  }
+
+  @OptionalAuth()
   @Get('challenges/:id/leaderboard')
   leaderboard(@Param('id') id: string, @Query('code') code: string | undefined, @CurrentUser() user?: AuthUser) {
     return this.challenges.leaderboard(id, user?.id, code);

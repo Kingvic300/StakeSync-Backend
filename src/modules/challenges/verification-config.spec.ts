@@ -38,4 +38,21 @@ describe('verification matrix settings', () => {
     expect(fileCounts('Cargo.toml', { paths: ['Cargo.toml'] })).toBe(true);
     expect(fileCounts('anything.txt', {})).toBe(true);
   });
+
+  it('keeps a LeetCode problem list, one or more problems a day', () => {
+    const c = sanitizeVerificationConfig({ leetcode: { assigned: 'list', schedule: [['two-sum'], ['add-two-numbers', 'valid-parentheses']] } });
+    expect(c.leetcode).toMatchObject({ newOnly: true, assigned: 'list', schedule: [['two-sum'], ['add-two-numbers', 'valid-parentheses']] });
+  });
+
+  it('rejects a problem list with empty days or links that aren’t LeetCode problems', () => {
+    expect(() => sanitizeVerificationConfig({ leetcode: { assigned: 'list', schedule: [['two-sum'], []] } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ leetcode: { assigned: 'list', schedule: [['https://evil.example/x']] } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ leetcode: { assigned: 'list' } })).toThrow();
+  });
+
+  it('drops the schedule when following LeetCode’s daily question', () => {
+    const c = sanitizeVerificationConfig({ leetcode: { assigned: 'daily', schedule: [['two-sum']] } });
+    expect(c.leetcode?.assigned).toBe('daily');
+    expect(c.leetcode?.schedule).toBeUndefined();
+  });
 });

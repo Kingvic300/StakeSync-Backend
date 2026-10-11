@@ -14,7 +14,9 @@ import { Verification } from '../verification/entities/verification.entities.js'
 import { VerificationService } from '../verification/verification.service.js';
 import { Challenge, Participant } from './entities/challenge.entities.js';
 import { ParticipationService } from './participation.service.js';
-import { currentPeriod, periodEnd, settleAfter } from './schedule.js';
+import { currentPeriod, periodEnd, periodStart, settleAfter } from './schedule.js';
+import { leetcodeQuestion } from '../verification/clients/leetcode.js';
+import { assignedProblems } from '../verification/leetcode-assigned.js';
 
 /** Moves challenges through open → live → settling → ended, and keeps ranks and reminders going. */
 @Injectable()
@@ -165,6 +167,40 @@ export class LifecycleService {
               .execute();
           }
         }
+      }
+    }
+  }
+
+  /**
+   * LeetCode challenges with set problems: each morning, everyone still in gets that day's
+   * problems with links, in the app and by email. Runs during the first hours of each day.
+   */
+  @Cron(CronExpression.EVERY_30_MINUTES)
+  async leetcodeDaily() {
+    const live = await this.challenges.findBy({ status: 'live', mode: 'days' });
+    const now = new Date();
+    for (const c of live.filter((x) => x.verificationConfig.leetcode?.assigned)) {
+      const p = currentPeriod(c, now);
+      if (p === null || now.getTime() - periodStart(c, p).getTime() > 3 * 3600_000) continue;
+      try {
+        const slugs = await assignedProblems(c, p);
+        if (!slugs) continue;
+        const qs = await Promise.all(slugs.map((s) => leetcodeQuestion(s)));
+        const list = qs.map((q) => `${q.title} (${q.difficulty}): ${q.url}`).join('\n');
+        const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+        for (const part of ps) {
+          await this.notifications.notify(part.userId, {
+            kind: 'deadline',
+            title: qs.length === 1 ? `Day ${p + 1}: ${qs[0].title}` : `Day ${p + 1}: ${qs.length} problems to solve`,
+            body: `${c.title}. Solve ${qs.length === 1 ? 'this' : 'these'} on LeetCode today:\n${list}`,
+            href: `/c/${c.slug}`,
+            email: true,
+            emailAction: 'Open the challenge',
+            dedupeKey: `lcdaily:${c.id}:${p}`,
+          });
+        }
+      } catch (e) {
+        this.log.warn(`LeetCode daily for ${c.slug} failed: ${e instanceof Error ? e.message : e}`);
       }
     }
   }

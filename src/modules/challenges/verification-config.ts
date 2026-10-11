@@ -72,7 +72,11 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
       newOnly: bool(lc.newOnly, 'New problems only') ?? true,
       minDifficulty: oneOf(lc.minDifficulty, ['Easy', 'Medium', 'Hard'] as const, 'Minimum difficulty'),
       minMediumHard: int(lc.minMediumHard, 0, 1000, 'Medium/Hard minimum'),
+      assigned: oneOf(lc.assigned, ['daily', 'list'] as const, 'Problems'),
+      schedule: lc.schedule === undefined ? undefined : problemSchedule(lc.schedule),
     });
+    if (out.leetcode.assigned === 'list' && !out.leetcode.schedule) throw bad('add the problems for each day');
+    if (out.leetcode.assigned !== 'list') delete out.leetcode.schedule;
   }
   const cf = obj(c.codeforces);
   if (cf) out.codeforces = strip({ minRating: int(cf.minRating, 0, 4000, 'Minimum rating') });
@@ -132,6 +136,18 @@ export const GITHUB_LANGUAGES: Record<string, string[]> = {
   dart: ['.dart'],
   move: ['.move'],
 };
+
+/** Problem slugs per day: up to 5 a day, up to 366 days. */
+function problemSchedule(v: unknown) {
+  if (!Array.isArray(v) || v.length > 366) throw bad('the problem list can cover at most 366 days');
+  return v.map((day, i) => {
+    if (!Array.isArray(day) || !day.length || day.length > 5) throw bad(`day ${i + 1} needs 1 to 5 problems`);
+    return day.map((s) => {
+      if (typeof s !== 'string' || !/^[a-z0-9-]{1,100}$/.test(s)) throw bad(`day ${i + 1} has a problem that isn't a LeetCode problem link`);
+      return s;
+    });
+  });
+}
 
 function list(v: unknown, max: number, pattern: RegExp, what: string, ok: (v: string) => boolean) {
   if (v === undefined) return undefined;

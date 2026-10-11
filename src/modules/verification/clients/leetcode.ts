@@ -64,3 +64,46 @@ export async function leetcodeDifficulty(slug: string) {
   difficultyCache.set(slug, diff);
   return diff;
 }
+
+export interface LeetCodeQuestion {
+  slug: string;
+  title: string;
+  difficulty: string;
+  url: string;
+}
+
+const questionCache = new Map<string, LeetCodeQuestion>();
+
+/** Title and difficulty of a problem, for reminders and the challenge page. */
+export async function leetcodeQuestion(slug: string): Promise<LeetCodeQuestion> {
+  const hit = questionCache.get(slug);
+  if (hit) return hit;
+  const d = await gql<{ question: { title: string; difficulty: string } | null }>(`query($s:String!){ question(titleSlug:$s){ title difficulty } }`, { s: slug });
+  const q = { slug, title: d.question?.title ?? slug, difficulty: d.question?.difficulty ?? 'Unknown', url: `https://leetcode.com/problems/${slug}/` };
+  if (d.question) questionCache.set(slug, q);
+  return q;
+}
+
+const dailyCache = new Map<string, string>();
+
+/** LeetCode's official daily question for a UTC date (YYYY-MM-DD), as a problem slug. */
+export async function leetcodeDailySlug(date: string): Promise<string | null> {
+  const hit = dailyCache.get(date);
+  if (hit) return hit;
+  const [year, month] = date.split('-').map(Number);
+  const d = await gql<{ dailyCodingChallengeV2: { challenges: { date: string; question: { titleSlug: string } }[] } | null }>(
+    `query($y:Int!,$m:Int!){ dailyCodingChallengeV2(year:$y, month:$m){ challenges{ date question{ titleSlug } } } }`,
+    { y: year, m: month },
+  );
+  for (const c of d.dailyCodingChallengeV2?.challenges ?? []) dailyCache.set(c.date, c.question.titleSlug);
+  if (!dailyCache.has(date)) {
+    // The current month's list can lag a day; today's question has its own query.
+    const t = await gql<{ activeDailyCodingChallengeQuestion: { date: string; question: { titleSlug: string } } | null }>(
+      `query{ activeDailyCodingChallengeQuestion{ date question{ titleSlug } } }`,
+      {},
+    );
+    const a = t.activeDailyCodingChallengeQuestion;
+    if (a) dailyCache.set(a.date, a.question.titleSlug);
+  }
+  return dailyCache.get(date) ?? null;
+}

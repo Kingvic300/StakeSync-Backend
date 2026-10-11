@@ -34,7 +34,15 @@ export interface VerificationConfig {
     paths?: string[];
   };
   solana?: { cluster: 'mainnet-beta' | 'devnet'; activity: 'deploy' | 'transaction' | 'program'; programId?: string };
-  leetcode?: { newOnly: boolean; minDifficulty?: 'Easy' | 'Medium' | 'Hard'; minMediumHard?: number };
+  leetcode?: {
+    newOnly: boolean;
+    minDifficulty?: 'Easy' | 'Medium' | 'Hard';
+    minMediumHard?: number;
+    /** Set problems instead of any new one: LeetCode's daily question, or the creator's list */
+    assigned?: 'daily' | 'list';
+    /** For "list": problem slugs per day, one or more each day */
+    schedule?: string[][];
+  };
   codeforces?: { minRating?: number };
   wakatime?: { minMinutes: number };
   camera?: { exercise: 'pushups' | 'situps' | 'squats'; reps: number };

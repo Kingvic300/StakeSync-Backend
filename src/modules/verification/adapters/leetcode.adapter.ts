@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { ProviderUnavailable } from '../../../common/http.js';
+import { periodStart } from '../../challenges/schedule.js';
 import { leetcodeDifficulty, leetcodeProfile, leetcodeRecentAccepted } from '../clients/leetcode.js';
+import { assignedProblems } from '../leetcode-assigned.js';
 import { plural, type AdapterContext, type CountResult, type DayResult, type VerificationAdapter } from './adapter.js';
 
 const RANK = { Easy: 0, Medium: 1, Hard: 2 } as const;
@@ -21,6 +23,11 @@ export class LeetcodeAdapter implements VerificationAdapter {
 
   async day(ctx: AdapterContext): Promise<DayResult> {
     const cfg = ctx.challenge.verificationConfig.leetcode ?? { newOnly: true };
+    if (cfg.assigned) {
+      const period = Math.round((ctx.from.getTime() - periodStart(ctx.challenge, 0).getTime()) / (ctx.challenge.periodSecs * 1000));
+      const slugs = await assignedProblems(ctx.challenge, period);
+      if (slugs) return this.assignedDay(ctx, slugs);
+    }
     const [recentAll, profile] = await Promise.all([leetcodeRecentAccepted(ctx.account!), cfg.newOnly ? leetcodeProfile(ctx.account!) : null]);
     const seen = new Set((ctx.participant.baseline.leetcodeSeen as string[] | undefined) ?? []);
     let qualifying = recentAll.filter((s) => s.at >= ctx.from && s.at < ctx.to && !seen.has(s.titleSlug));
@@ -47,6 +54,25 @@ export class LeetcodeAdapter implements VerificationAdapter {
       };
     }
     return { outcome: 'failed', detail: cfg.newOnly ? 'No new problems solved' : 'No accepted LeetCode submissions', evidence: { recentChecked: recentAll.length } };
+  }
+
+  /** The day's set problems: every one needs an accepted submission during that day. */
+  private async assignedDay(ctx: AdapterContext, slugs: string[]): Promise<DayResult> {
+    const recent = await leetcodeRecentAccepted(ctx.account!);
+    const inWindow = recent.filter((s) => s.at >= ctx.from && s.at < ctx.to);
+    const solved = slugs.filter((slug) => inWindow.some((s) => s.titleSlug === slug));
+    const missing = slugs.filter((slug) => !solved.includes(slug));
+    if (!missing.length) {
+      const subs = inWindow.filter((s) => slugs.includes(s.titleSlug));
+      return {
+        outcome: 'verified',
+        detail: `Solved ${plural(slugs.length, 'set problem')}: ${subs.slice(0, 3).map((s) => s.title).join(', ')}`,
+        evidence: { assigned: slugs, submissions: subs },
+        fingerprints: subs.map((s) => `lc:${ctx.account}:${s.id}`),
+        units: slugs.length,
+      };
+    }
+    return { outcome: 'failed', detail: `${solved.length} of ${plural(slugs.length, 'set problem')} solved. Still to do: ${missing.join(', ')}`, evidence: { assigned: slugs, solved } };
   }
 
   async count(ctx: AdapterContext): Promise<CountResult> {
