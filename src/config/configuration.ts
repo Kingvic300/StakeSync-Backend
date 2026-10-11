@@ -45,12 +45,15 @@ export default () => ({
   },
   solana: {
     cluster: process.env.SOLANA_CLUSTER || 'mainnet-beta',
-    rpcUrl: process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
+    rpcUrl: process.env.SOLANA_RPC_URL || (process.env.SOLANA_CLUSTER === 'devnet' ? 'https://api.devnet.solana.com' : 'https://api.mainnet-beta.solana.com'),
     wsUrl: process.env.SOLANA_WS_URL,
     /** Read-only RPC used by the Solana verification adapter (devnet challenges check devnet). */
     devnetRpcUrl: process.env.SOLANA_DEVNET_RPC_URL || 'https://api.devnet.solana.com',
     programId: process.env.STAKE_SYNC_PROGRAM_ID || 'ANKCFRDYu45J199F1teNEeCiRUC7xYRArMtiHRYkvAcV',
-    usdcMint: process.env.USDC_MINT || 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    // Circle's USDC for the cluster: real USDC on mainnet, free test USDC (faucet.circle.com) on devnet.
+    usdcMint:
+      process.env.USDC_MINT ||
+      (process.env.SOLANA_CLUSTER === 'devnet' ? '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU' : 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'),
     treasury: process.env.TREASURY_WALLET,
     verifierKey: process.env.VERIFIER_SECRET_KEY,
     /** Creates challenges on-chain and pays network fees for users. */
