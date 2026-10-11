@@ -395,6 +395,21 @@ export class SolanaService {
     return change(from) <= -amount && change(to) >= amount;
   }
 
+  /**
+   * USDC a finalized transaction credited to `owner` (net, across their USDC accounts), or null if it
+   * didn't. Used to confirm a provider's top-up ourselves instead of taking the webhook's word for it.
+   */
+  async usdcCredit(signature: string, owner: PublicKey) {
+    const tx = await this.connection.getParsedTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+    if (!tx?.meta || tx.meta.err) return null;
+    const mint = this.usdcMint.toBase58();
+    const who = owner.toBase58();
+    const total = (list: typeof tx.meta.preTokenBalances) =>
+      (list ?? []).filter((b) => b.mint === mint && b.owner === who).reduce((s, b) => s + BigInt(b.uiTokenAmount.amount), 0n);
+    const credit = total(tx.meta.postTokenBalances) - total(tx.meta.preTokenBalances);
+    return credit > 0n ? credit : null;
+  }
+
   async fetchChallenge(pda: PublicKey) {
     return (await this.accounts.challenge.fetchNullable(pda)) as ChainChallenge | null;
   }

@@ -1,9 +1,21 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash, createPrivateKey, randomUUID, sign, type KeyObject } from 'node:crypto';
+import { createHash, createHmac, createPrivateKey, randomUUID, sign, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { AppError } from '../../common/errors.js';
 
 const EMPTY_BODY_SHA256 = createHash('sha256').update('').digest('hex');
+
+/**
+ * Onramper signs each webhook payload with the secret it issues at registration: an HMAC-SHA256 hex
+ * digest in X-Onramper-Webhook-Signature (https://docs.onramper.com/docs/optional-set-up-webhooks).
+ * Checked against the exact bytes received, in constant time.
+ */
+export function verifyWebhookSignature(rawBody: Buffer, header: string | undefined, secret: string) {
+  const given = header?.trim().toLowerCase() ?? '';
+  if (!/^[0-9a-f]{64}$/.test(given)) return false;
+  const expected = createHmac('sha256', secret).update(rawBody).digest();
+  return timingSafeEqual(expected, Buffer.from(given, 'hex'));
+}
 
 /**
  * Local currency in and out through Onramper. It routes each purchase to licensed on-ramps
@@ -20,6 +32,8 @@ export class OnrampService {
   private readonly baseUrl: string;
   private readonly usdcId: string;
   private readonly defaultFiat: string;
+  private readonly apiUrl: string;
+  private readonly webhookSecret?: string;
 
   constructor(config: ConfigService) {
     this.apiKey = config.get('onramp.apiKey');
@@ -28,6 +42,8 @@ export class OnrampService {
     this.baseUrl = config.get('onramp.baseUrl') ?? 'https://buy.onramper.com';
     this.usdcId = config.get('onramp.usdcId') ?? 'usdc_sol';
     this.defaultFiat = config.get('onramp.defaultFiat') ?? 'NGN';
+    this.apiUrl = config.get('onramp.apiUrl') ?? 'https://api.onramper.com';
+    this.webhookSecret = config.get('onramp.webhookSecret');
   }
 
   get enabled() {
@@ -54,6 +70,21 @@ export class OnrampService {
       ...(input.amount ? { defaultAmount: String(input.amount) } : {}),
     };
     return { url: this.sign(fields), expiresInMinutes: 15 };
+  }
+
+  /**
+   * One transaction from Onramper's API (https://docs.onramper.com/reference/get_transactions-transactionid),
+   * authenticated with the API key and the webhook secret. Only used by reconciliation, which is off
+   * until this response has been checked against real transactions.
+   */
+  async fetchTransaction(transactionId: string): Promise<unknown> {
+    if (!this.apiKey || !this.webhookSecret) throw new Error('Onramper API key or webhook secret missing');
+    const res = await fetch(`${this.apiUrl}/transactions/${encodeURIComponent(transactionId)}`, {
+      headers: { Authorization: this.apiKey, 'x-onramper-secret': this.webhookSecret, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`Onramper API answered ${res.status}`);
+    return res.json();
   }
 
   /** Onramper V2: Ed25519 over an 8-line canonical string of the signed fields. */
