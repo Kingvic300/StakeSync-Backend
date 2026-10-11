@@ -7,5 +7,7 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.e2e-spec.ts'],
+    // The suites share one database and each runs migrations on start.
+    fileParallelism: false,
   },
 });
