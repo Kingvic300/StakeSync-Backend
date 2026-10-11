@@ -11,7 +11,9 @@ export type LedgerKind =
   | 'sponsorship_reclaimed'
   | 'penalty'
   | 'join_fee'
-  | 'sent';
+  | 'sent'
+  | 'added'
+  | 'cashed_out';
 
 /** Money history shown in the wallet (PRD §16). Amount is signed: negative leaves the person's wallet. */
 @Entity('ledger_entries')
@@ -40,6 +42,21 @@ export class LedgerEntry extends BaseEntity {
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 160 })
   ref: string;
+
+  /** Local-currency side of an Onramper top-up or cash-out, for display. */
+  @Column({ type: 'numeric', precision: 24, scale: 8, nullable: true })
+  fiatAmount: string | null;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  fiatCurrency: string | null;
+
+  /** Plain-language status, e.g. why a purchase failed and what to do next. */
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  detail: string | null;
+
+  /** The provider's reference (Onramper transaction id), for support. */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  externalRef: string | null;
 }
 
 @Entity('sponsor_contributions')

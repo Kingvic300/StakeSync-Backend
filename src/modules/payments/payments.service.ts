@@ -30,6 +30,8 @@ const KIND_LABEL: Record<LedgerKind, string> = {
   penalty: 'Penalty',
   join_fee: 'Joining fee',
   sent: 'Sent to a wallet',
+  added: 'Added money',
+  cashed_out: 'Cashed out',
 };
 
 @Injectable()
@@ -105,6 +107,11 @@ export class PaymentsService {
       amount: toUsd(r.amount),
       signature: r.signature,
       status: r.status,
+      // Top-ups and cash-outs in local currency; null for everything else.
+      fiatAmount: r.fiatAmount === null ? null : Number(r.fiatAmount),
+      fiatCurrency: r.fiatCurrency,
+      detail: r.detail,
+      reference: r.externalRef,
     }));
   }
 
