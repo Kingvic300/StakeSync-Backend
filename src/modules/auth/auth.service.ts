@@ -45,6 +45,14 @@ export function safeRedirect(r?: string) {
   return r && /^\/(?![/\\])[\w\-./?=&%#]*$/.test(r) ? r : '/';
 }
 
+/** "Chrome on Windows" from a user agent, good enough for a security email. */
+export function describeAgent(ua: string) {
+  if (!ua) return 'Unknown device';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'A browser';
+  const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'an unknown system';
+  return `${browser} on ${os}`;
+}
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -303,12 +311,31 @@ export class AuthService {
 
   // ---------- sessions ----------
 
+  /**
+   * Emails the owner when someone signs in from a browser or device we haven't seen on this account.
+   * The first sign-in after signing up doesn't count; the welcome email covers that.
+   */
+  private async alertNewDevice(user: User, ctx: RequestContext, admin: boolean) {
+    if (!user.email) return;
+    const agent = (ctx.userAgent ?? '').slice(0, 250);
+    const seen = await this.sessions.countBy({ userId: user.id });
+    if (!seen || (await this.sessions.existsBy({ userId: user.id, userAgent: agent }))) return;
+    const when = new Date().toUTCString().replace(' GMT', ' UTC');
+    await this.mail.send(
+      user.email,
+      admin ? 'New sign-in to the Stake-Sync admin console' : 'New sign-in to your Stake-Sync account',
+      `Your account was just signed in to from a new device or browser.\n\nWhen: ${when}\nDevice: ${describeAgent(agent)}\n\nIf this was you, there's nothing to do. If it wasn't, reset your password now and sign out of other devices from Settings.`,
+      { label: 'Reset password', href: '/forgot' },
+    );
+  }
+
   async issue(user: User, ctx: RequestContext, admin = false, mfa = false) {
     if (user.status === 'suspended') {
       throw new AppError('account_suspended', 'This account is suspended. Email stakesync2@gmail.com and we’ll explain what happens next. Any money in active challenges stays safe in escrow.', HttpStatus.FORBIDDEN);
     }
     if (user.status === 'closed') throw new AppError('account_closed', 'This account was closed. Email stakesync2@gmail.com to reopen it.', HttpStatus.FORBIDDEN);
 
+    await this.alertNewDevice(user, ctx, admin);
     const refresh = randomToken(48);
     const ttlDays = admin ? 1 : this.config.get<number>('auth.refreshTtlDays')!;
     const session = await this.sessions.save(

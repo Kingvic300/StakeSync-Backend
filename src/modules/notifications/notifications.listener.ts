@@ -10,6 +10,7 @@ import {
   type MoneyEvent,
   type ParticipantEvent,
   type PeriodDecidedEvent,
+  type UserEvent,
 } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
 import { penalty } from '../../common/settlement-math.js';
@@ -17,6 +18,7 @@ import { Challenge, Participant } from '../challenges/entities/challenge.entitie
 import { Dispute } from '../disputes/entities/dispute.entity.js';
 import { User } from '../users/entities/user.entities.js';
 import { Verification } from '../verification/entities/verification.entities.js';
+import { MailService } from './mail.service.js';
 import { NotificationsService } from './notifications.service.js';
 
 const usd = (units: bigint) => `$${toUsd(units).toFixed(2).replace(/\.00$/, '')}`;
@@ -34,7 +36,38 @@ export class NotificationsListener {
     @InjectRepository(Verification) private readonly verifications: Repository<Verification>,
     @InjectRepository(Dispute) private readonly disputes: Repository<Dispute>,
     @InjectRepository(User) private readonly users: Repository<User>,
+    private readonly mail: MailService,
   ) {}
+
+  /** Welcome email for every new account, whichever way they signed up. */
+  @OnEvent(Events.UserSignedUp, { async: true })
+  async welcome(e: UserEvent) {
+    const u = await this.users.findOneBy({ id: e.userId });
+    if (!u?.email) return;
+    await this.mail.send(
+      u.email,
+      'Welcome to Stake-Sync',
+      `Hi ${u.name.split(' ')[0] || 'there'}, welcome to Stake-Sync.\n\nHere's how it works: pick a challenge, read its rules, and join. Your progress is checked automatically from the accounts you link, like GitHub or LeetCode. Finish and you get your stake back plus a share of the rewards.\n\nStart with a challenge that's open now, or create your own and invite friends.`,
+      { label: 'Find a challenge', href: '/explore' },
+    );
+  }
+
+  /** Confirms a join by email, with the rules that now apply. */
+  @OnEvent(Events.ParticipantJoined, { async: true })
+  async joined(e: ParticipantEvent) {
+    const [c, p] = await Promise.all([this.challenges.findOneBy({ id: e.challengeId }), this.participants.findOneBy({ id: e.participantId })]);
+    if (!c || !p) return;
+    const starts = c.startsAt.toUTCString().slice(0, 16);
+    await this.notifications.notify(p.userId, {
+      kind: 'activity',
+      title: `You're in ${c.title}`,
+      body: `It starts ${starts}. Each day: ${c.requirement}. ${c.freeStrikes ? `You have ${c.freeStrikes} free strikes.` : ''}${p.stake > 0n ? ` Your ${usd(p.stake)} stake is held in escrow until it ends.` : ''}`.trim(),
+      href: `/c/${c.slug}`,
+      email: true,
+      emailAction: 'Open the challenge',
+      dedupeKey: `joined:${p.id}`,
+    });
+  }
 
   @OnEvent(Events.PeriodDecided, { async: true })
   async period(e: PeriodDecidedEvent) {
@@ -106,16 +139,20 @@ export class NotificationsListener {
       await this.notifications.notify(p.userId, {
         kind: 'completed',
         title: `You completed ${c.title}`,
-        body: 'It’s on your profile as a verified achievement.',
-        href: '/profile',
+        body: 'It’s on your profile as a verified achievement. If you staked, your money and any reward are ready to claim in your wallet.',
+        href: '/wallet#claims',
+        email: true,
+        emailAction: 'Claim your money',
         dedupeKey: `completed:${p.id}`,
       });
     } else {
       await this.notifications.notify(p.userId, {
         kind: 'activity',
         title: `${c.title} has ended`,
-        body: p.stake > 0n ? `You didn't complete it this time, so your ${usd(p.stake)} stake was forfeited under the rules.` : "You didn't complete it this time. There's always the next one.",
+        body: p.stake > 0n ? `You didn't complete it this time, so your ${usd(p.stake)} stake was forfeited under the rules. Missed days you think were wrong can still be disputed until the window closes.` : "You didn't complete it this time. There's always the next one.",
         href: `/c/${c.slug}`,
+        email: true,
+        emailAction: 'See your results',
         dedupeKey: `settled:${p.id}`,
       });
     }
@@ -170,8 +207,10 @@ export class NotificationsListener {
     await this.notifications.notify(c.creatorId, {
       kind: 'activity',
       title: `${c.title} is ready`,
-      body: c.privacy === 'private' ? `Share invite code ${c.inviteCode} to bring people in.` : 'It’s open for people to join.',
+      body: c.privacy === 'private' ? `It's private: only people with your link or invite code ${c.inviteCode} can join. Share it to bring people in.` : `It's open for people to join. Share invite code ${c.inviteCode} or the link to bring friends in.`,
       href: `/c/${c.slug}`,
+      email: true,
+      emailAction: 'Open your challenge',
       dedupeKey: `created:${c.id}`,
     });
   }

@@ -31,11 +31,20 @@ export class MailService {
 
   async send(to: string, subject: string, text: string, action?: { label: string; href: string }) {
     const link = action ? (action.href.startsWith('http') ? action.href : `${this.appUrl}${action.href}`) : undefined;
-    const html = `<div style="font-family:system-ui,sans-serif;font-size:16px;line-height:1.5;color:#0f172a;max-width:520px">
-<p style="font-weight:700;font-size:18px">Stake-Sync</p>
-${text.split('\n\n').map((p) => `<p>${esc(p)}</p>`).join('')}
-${link && action ? `<p><a href="${esc(link)}" style="display:inline-block;background:#4f46e5;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:600">${esc(action.label)}</a></p>` : ''}
-<p style="color:#64748b;font-size:13px">You can change which emails you get in Settings → Notifications.</p></div>`;
+    const paragraphs = text
+      .split('\n\n')
+      .map((p) => `<p style="margin:0 0 16px">${esc(p).replace(/\n/g, '<br>')}</p>`)
+      .join('');
+    const html = `<!doctype html><html><body style="margin:0;background:#f1f3f8;padding:24px 12px">
+<div style="max-width:560px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:16px;line-height:1.55;color:#0f172a">
+<div style="padding:4px 4px 16px;font-weight:800;font-size:20px;letter-spacing:-0.01em"><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:#2f5bff;margin-right:8px;vertical-align:middle"></span>Stake-Sync</div>
+<div style="background:#ffffff;border-radius:20px;padding:28px 24px;border:1px solid #e4e7ee">
+<h1 style="margin:0 0 16px;font-size:22px;line-height:1.3">${esc(subject)}</h1>
+${paragraphs}
+${link && action ? `<p style="margin:24px 0 4px"><a href="${esc(link)}" style="display:inline-block;background:#2f5bff;color:#ffffff;padding:13px 22px;border-radius:12px;text-decoration:none;font-weight:700">${esc(action.label)}</a></p>` : ''}
+</div>
+<p style="color:#64748b;font-size:13px;padding:16px 4px 0;margin:0">You can choose which emails you get in Settings, Notifications. Questions? Reply to this email or write to stakesync2@gmail.com.</p>
+</div></body></html>`;
 
     if (!this.key) {
       // Links can carry one-time tokens; the server log only gets where they point, never the token.
