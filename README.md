@@ -28,7 +28,7 @@ What works without which keys:
 | Feature | Needs |
 | --- | --- |
 | Accounts, challenges without money, verification, chat, orgs, admin | Nothing extra |
-| Emails | `RESEND_API_KEY`; otherwise links are logged |
+| Emails | `BREVO_API_KEY` (Brevo, free 300/day) and a verified `MAIL_FROM`; otherwise links are logged |
 | Google, GitHub, WakaTime connections | Their OAuth client id and secret |
 | Staking, sponsoring, claims, escrow | `PLATFORM_SECRET_KEY`, `VERIFIER_SECRET_KEY`, `TREASURY_WALLET`, and the program deployed and initialised |
 | Paying in local currency, cashing out to a bank | `ONRAMPER_API_KEY`, `ONRAMPER_SIGNING_KEY` |

@@ -4,17 +4,27 @@ import { errMsg } from '../../common/errors.js';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-/** Email through Resend (free tier: 3,000 emails a month). Without a key, emails are logged in development. */
+/** "Stake-Sync <hello@stakesync.app>" or a bare address, as Brevo's sender object. */
+export function parseSender(from: string) {
+  const m = from.match(/^\s*(.*?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
+  if (m) return { name: m[1].replace(/^"|"$/g, '') || 'Stake-Sync', email: m[2] };
+  return { name: 'Stake-Sync', email: from.trim() };
+}
+
+/**
+ * Email through Brevo (free plan: 300 emails a day). The sender address must be verified in Brevo.
+ * Without a key, emails are logged in development.
+ */
 @Injectable()
 export class MailService {
   private readonly log = new Logger('Mail');
   private readonly key?: string;
-  private readonly from: string;
+  private readonly sender: { name: string; email: string };
   private readonly appUrl: string;
 
   constructor(config: ConfigService) {
-    this.key = config.get('mail.resendKey');
-    this.from = config.get('mail.from') ?? 'Stake-Sync <hello@stakesync.app>';
+    this.key = config.get('mail.brevoKey');
+    this.sender = parseSender(config.get('mail.from') ?? 'Stake-Sync <hello@stakesync.app>');
     this.appUrl = config.get('appUrl') ?? '';
   }
 
@@ -33,13 +43,20 @@ ${link && action ? `<p><a href="${esc(link)}" style="display:inline-block;backgr
       return;
     }
     try {
-      const res = await fetch('https://api.resend.com/emails', {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: this.from, to, subject, text: link ? `${text}\n\n${action!.label}: ${link}` : text, html }),
+        headers: { 'api-key': this.key, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          sender: this.sender,
+          to: [{ email: to }],
+          subject,
+          htmlContent: html,
+          textContent: link ? `${text}\n\n${action!.label}: ${link}` : text,
+        }),
         signal: AbortSignal.timeout(10_000),
       });
-      if (!res.ok) this.log.warn(`Resend ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      // 401 with "unrecognised IP" means the server's IP needs adding under Brevo > Security > Authorised IPs.
+      if (!res.ok) this.log.warn(`Brevo ${res.status}: ${(await res.text()).slice(0, 200)}`);
     } catch (e) {
       // Email is best-effort; the in-app notification is the record.
       this.log.warn(`Email failed: ${errMsg(e)}`);

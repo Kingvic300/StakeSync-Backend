@@ -91,10 +91,10 @@ services:
         value: NGN
 
       # Email and push
-      - key: RESEND_API_KEY
+      - key: BREVO_API_KEY
         sync: false
       - key: MAIL_FROM
-        sync: false # e.g. Stake-Sync <hello@yourdomain.com>, on a domain verified in Resend
+        sync: false # e.g. Stake-Sync <hello@yourdomain.com>, a sender verified in Brevo
       - key: VAPID_PUBLIC_KEY
         sync: false
       - key: VAPID_PRIVATE_KEY

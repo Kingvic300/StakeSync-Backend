@@ -74,7 +74,8 @@ export default () => ({
     defaultFiat: process.env.ONRAMPER_DEFAULT_FIAT || 'NGN',
   },
   mail: {
-    resendKey: process.env.RESEND_API_KEY,
+    /** Brevo v3 API key (not an SMTP key). */
+    brevoKey: process.env.BREVO_API_KEY,
     from: process.env.MAIL_FROM || 'Stake-Sync <hello@stakesync.app>',
   },
   push: {
