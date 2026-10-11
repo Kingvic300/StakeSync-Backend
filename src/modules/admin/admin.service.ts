@@ -364,11 +364,13 @@ export class AdminService {
   }
 
   async setRole(adminId: string, email: string, role: AdminRole | null, reason: string) {
+    const actor = await this.users.findOne({ where: { id: adminId }, select: { id: true, adminRole: true } });
+    if (actor?.adminRole !== 'Super admin') throw forbidden('Only a super admin can manage admin roles.');
     if (role && !(ADMIN_ROLES as readonly string[]).includes(role)) throw new AppError('invalid_role', 'Choose a valid role.');
     const u = await this.users.findOneBy({ email: email.toLowerCase() });
     if (!u) throw new AppError('no_account', 'That person needs a Stake-Sync account first. Ask them to sign up with this email.', HttpStatus.NOT_FOUND);
     if (u.id === adminId) throw forbidden('You can’t change your own role.');
-    if (!role && u.adminRole === 'Super admin' && (await this.users.countBy({ adminRole: 'Super admin' })) <= 1) throw conflict('last_super_admin', 'There must be at least one super admin.');
+    if (u.adminRole === 'Super admin' && role !== 'Super admin' && (await this.users.countBy({ adminRole: 'Super admin' })) <= 1) throw conflict('last_super_admin', 'There must be at least one super admin.');
     await this.users.update({ id: u.id }, { adminRole: role });
     await this.audit.log(adminId, role ? `Set admin role: ${role}` : 'Removed admin access', u.email ?? u.handle, reason);
   }
