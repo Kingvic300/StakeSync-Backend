@@ -107,6 +107,8 @@ export class OrganizationsService {
       role,
       inviteCode: role ? o.inviteCode : undefined,
       challenges: visible.map((c) => c.slug),
+      // Enough to show on an invite or profile without another request.
+      featured: visible.slice(0, 3).map((c) => ({ id: c.slug, title: c.title, startsAt: c.startsAt, status: c.status })),
       sponsored: toUsd(BigInt(sponsored?.sum ?? '0')),
     };
   }
