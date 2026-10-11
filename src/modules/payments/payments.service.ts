@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { In, IsNull, LessThan, Not, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type MoneyEvent } from '../../common/events.js';
@@ -14,6 +14,7 @@ import { Challenge, Participant } from '../challenges/entities/challenge.entitie
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User, Wallet } from '../users/entities/user.entities.js';
 import { ChainWorkerService } from './chain-worker.service.js';
+import { OnrampSession } from './entities/onramp.entities.js';
 import { LedgerEntry, SponsorContribution, type LedgerKind } from './entities/payment.entities.js';
 import { OnrampService } from './onramp.service.js';
 import { chainFailure } from './solana/chain-errors.js';
@@ -30,6 +31,8 @@ const KIND_LABEL: Record<LedgerKind, string> = {
   penalty: 'Penalty',
   join_fee: 'Joining fee',
   sent: 'Sent to a wallet',
+  added: 'Added money',
+  cashed_out: 'Cashed out',
 };
 
 @Injectable()
@@ -44,6 +47,7 @@ export class PaymentsService {
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
     @InjectRepository(SponsorContribution) private readonly sponsors: Repository<SponsorContribution>,
     @InjectRepository(OrgMember) private readonly members: Repository<OrgMember>,
+    @InjectRepository(OnrampSession) private readonly onrampSessions: Repository<OnrampSession>,
     private readonly solana: SolanaService,
     private readonly rent: RentService,
     private readonly worker: ChainWorkerService,
@@ -105,6 +109,11 @@ export class PaymentsService {
       amount: toUsd(r.amount),
       signature: r.signature,
       status: r.status,
+      // Top-ups and cash-outs in local currency; null for everything else.
+      fiatAmount: r.fiatAmount === null ? null : Number(r.fiatAmount),
+      fiatCurrency: r.fiatCurrency,
+      detail: r.detail,
+      reference: r.externalRef,
     }));
   }
 
@@ -289,6 +298,13 @@ export class PaymentsService {
     if (user.status !== 'active') throw forbidden('Your account is under review, so adding money is paused. Email support@stakesync.app.');
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
-    return this.onramp.widgetUrl({ mode, wallet: wallet.address, userId, fiat, amount, returnUrl: `${this.appUrl}/wallet?onramp=${mode}` });
+    // A random reference for this link. Onramper sends it back in its webhooks, which is how the
+    // transaction finds this person and wallet; it reveals nothing about them on its own.
+    const partnerContext = `ss_${randomBytes(18).toString('base64url')}`;
+    const link = this.onramp.widgetUrl({ mode, wallet: wallet.address, partnerContext, fiat, amount, returnUrl: `${this.appUrl}/wallet?onramp=${mode}` });
+    await this.onrampSessions.save(
+      this.onrampSessions.create({ userId, walletAddress: wallet.address, mode, partnerContext, fiatCurrency: fiat?.toUpperCase() ?? null, requestedAmount: amount?.toFixed(2) ?? null }),
+    );
+    return link;
   }
 }

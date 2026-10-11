@@ -4,12 +4,14 @@ import { ChainWorkerService } from './chain-worker.service.js';
 import { IndexerService } from './indexer.service.js';
 import { PaymentsController } from './payments.controller.js';
 import { PaymentsService } from './payments.service.js';
+import { OnrampWebhookController } from './onramp-webhook.controller.js';
+import { OnrampWebhookService } from './onramp-webhook.service.js';
 import { OnrampService } from './onramp.service.js';
 
 @Module({
   imports: [ChallengesModule],
-  controllers: [PaymentsController],
-  providers: [PaymentsService, ChainWorkerService, IndexerService, OnrampService],
+  controllers: [PaymentsController, OnrampWebhookController],
+  providers: [PaymentsService, ChainWorkerService, IndexerService, OnrampService, OnrampWebhookService],
   exports: [PaymentsService, ChainWorkerService],
 })
 export class PaymentsModule {}

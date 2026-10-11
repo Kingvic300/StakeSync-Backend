@@ -72,6 +72,16 @@ export default () => ({
     /** Onramper's id for USDC on Solana. */
     usdcId: process.env.ONRAMPER_USDC_ID || 'usdc_sol',
     defaultFiat: process.env.ONRAMPER_DEFAULT_FIAT || 'NGN',
+    /** Webhooks record top-ups (and later cash-outs) in money history. Off until registered with Onramper. */
+    webhooksEnabled: process.env.ONRAMPER_WEBHOOKS_ENABLED === 'true',
+    /** Issued by Onramper when the webhook is registered; each payload is signed with it (HMAC-SHA256). */
+    webhookSecret: process.env.ONRAMPER_WEBHOOK_SECRET,
+    /** Cash-out webhooks stay parked until the sell payload is confirmed with Onramper. */
+    sellWebhooksEnabled: process.env.ONRAMPER_SELL_WEBHOOKS_ENABLED === 'true',
+    /** Re-checks unfinished transactions through Onramper's API. Off until tested against it. */
+    reconcileEnabled: process.env.ONRAMPER_RECONCILE_ENABLED === 'true',
+    /** Staging: https://api-stg.onramper.com */
+    apiUrl: process.env.ONRAMPER_API_URL || 'https://api.onramper.com',
   },
   mail: {
     /** Brevo v3 API key (not an SMTP key). */
