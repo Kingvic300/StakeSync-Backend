@@ -593,6 +593,7 @@ The code in `src/modules/payments` implements all of the above. These are the ch
 4. **Local currency** goes through Onramper (`POST /payments/onramp`). It returns a signed,
    single-use widget link where licensed on-ramps take cards, bank transfers or mobile money and
    send USDC straight to the person's wallet. `mode: "sell"` cashes out to their bank the same way.
+   Onramper's webhooks record completed top-ups in money history; see [onramper.md](onramper.md).
    Claims are one signature, and people are notified when money is ready.
 5. **Account rent is never returned**, because accounts aren't closed after claiming. That can be added in
    a later program version.

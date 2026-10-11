@@ -89,6 +89,11 @@ services:
         sync: false
       - key: ONRAMPER_DEFAULT_FIAT
         value: NGN
+      # Turn on once the webhook is registered with Onramper (docs/onramper.md)
+      - key: ONRAMPER_WEBHOOKS_ENABLED
+        value: "false"
+      - key: ONRAMPER_WEBHOOK_SECRET
+        sync: false
 
       # Email and push
       - key: RESEND_API_KEY
