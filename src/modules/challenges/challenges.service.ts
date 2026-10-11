@@ -87,24 +87,11 @@ export class ChallengesService {
 
   // ---------- creation (PRD §8) ----------
 
-  async create(userId: string, dto: CreateChallengeDto) {
-    if (dto.agreeToRules !== true) {
-      throw new AppError('rules_not_accepted', 'Tick the box to confirm you agree to the challenge rules and the Terms of Service.');
-    }
-    const user = await this.users.findOneByOrFail({ id: userId });
-    if (user.termsVersion !== TERMS_VERSION) await this.users.update({ id: userId }, { termsAcceptedAt: new Date(), termsVersion: TERMS_VERSION });
-    if (user.status !== 'active') throw forbidden('Your account is under review, so you can’t create challenges right now.');
-    if (!user.emailVerifiedAt) throw new AppError('email_unverified', 'Confirm your email before creating a challenge.', HttpStatus.FORBIDDEN);
-
-    let org: Organization | null = null;
-    if (dto.host !== 'me') {
-      org = await this.orgs.findOneBy({ slug: dto.host });
-      const m = org && (await this.members.findOneBy({ orgId: org.id, userId }));
-      if (!org || !m || !['Owner', 'Admin'].includes(m.role)) throw forbidden('Only owners and admins can create challenges for this organization.');
-      if (org.verification !== 'verified') throw forbidden(`${org.name} can create challenges once Stake-Sync verifies it. We usually reply within two working days.`);
-    }
-    if (dto.privacy === 'org' && !org) throw new AppError('invalid_privacy', 'Members-only challenges need an organization as the host.');
-
+  /**
+   * Every rule-bearing field of a challenge from the create form, validated. Shared by create and
+   * by edits made before anyone joins, so both follow exactly the same rules.
+   */
+  private async fieldsFrom(dto: CreateChallengeDto, user: User) {
     const limits = await this.settings.limits();
     const structures = await this.settings.structures();
     const preset = structures.find((s) => s.key === dto.preset);
@@ -148,16 +135,13 @@ export class ChallengesService {
     const freezePeriods = days && dto.freeze ? (dto.freezeDays ?? 2) : 0;
     const onChain = dto.stakeMode !== 'none' || pledge > 0n;
 
-    const c = this.challenges.create({
-      slug: await this.uniqueSlug(dto.title),
+    return {
       title: dto.title.trim(),
       summary: (dto.summary ?? dto.description.split(/(?<=\.)\s/)[0]).trim().slice(0, 160),
       description: dto.description.trim(),
       category: dto.category,
       providers: dto.providers,
       verificationConfig: cfg,
-      creatorId: userId,
-      orgId: org?.id ?? null,
       privacy: dto.privacy,
       participantLimit: dto.limit ?? null,
       stakeMode: dto.stakeMode,
@@ -185,9 +169,37 @@ export class ChallengesService {
       verificationLevel: levelFor(Number(stakeMax / USDC), Number(pledge / USDC)),
       forfeitsToFinishers: dto.forfeits ?? true,
       ...(await this.feesFor()),
-      creatorAgreedAt: new Date(),
       onChain,
       status: onChain ? 'pending_chain' : 'open',
+
+    } satisfies Partial<Challenge>;
+  }
+
+  async create(userId: string, dto: CreateChallengeDto) {
+    if (dto.agreeToRules !== true) {
+      throw new AppError('rules_not_accepted', 'Tick the box to confirm you agree to the challenge rules and the Terms of Service.');
+    }
+    const user = await this.users.findOneByOrFail({ id: userId });
+    if (user.termsVersion !== TERMS_VERSION) await this.users.update({ id: userId }, { termsAcceptedAt: new Date(), termsVersion: TERMS_VERSION });
+    if (user.status !== 'active') throw forbidden('Your account is under review, so you can’t create challenges right now.');
+    if (!user.emailVerifiedAt) throw new AppError('email_unverified', 'Confirm your email before creating a challenge.', HttpStatus.FORBIDDEN);
+
+    let org: Organization | null = null;
+    if (dto.host !== 'me') {
+      org = await this.orgs.findOneBy({ slug: dto.host });
+      const m = org && (await this.members.findOneBy({ orgId: org.id, userId }));
+      if (!org || !m || !['Owner', 'Admin'].includes(m.role)) throw forbidden('Only owners and admins can create challenges for this organization.');
+      if (org.verification !== 'verified') throw forbidden(`${org.name} can create challenges once Stake-Sync verifies it. We usually reply within two working days.`);
+    }
+    if (dto.privacy === 'org' && !org) throw new AppError('invalid_privacy', 'Members-only challenges need an organization as the host.');
+
+    const fields = await this.fieldsFrom(dto, user);
+    const c = this.challenges.create({
+      ...fields,
+      slug: await this.uniqueSlug(dto.title),
+      creatorId: userId,
+      orgId: org?.id ?? null,
+      creatorAgreedAt: new Date(),
       inviteCode: await this.uniqueInvite(),
       rulesHash: '',
     });
@@ -196,7 +208,7 @@ export class ChallengesService {
     const saved = await this.challenges.save(c);
     await this.rules.save(this.rules.create({ challengeId: saved.id, doc, hash }));
     // The escrow is created on Solana in the background (ChainWorker); no-money challenges are ready now.
-    this.events.emit(onChain ? 'challenge.needs_chain' : Events.ChallengeCreated, { challengeId: saved.id } satisfies ChallengeEvent);
+    this.events.emit(fields.onChain ? 'challenge.needs_chain' : Events.ChallengeCreated, { challengeId: saved.id } satisfies ChallengeEvent);
     return this.view(saved, userId);
   }
 
@@ -398,6 +410,40 @@ export class ChallengesService {
   }
 
   // ---------- managing ----------
+
+  /**
+   * Changes any setting while nobody has joined and before the start. The rules document and
+   * hash are rebuilt, and if an escrow exists it's cancelled and a new one created with the new
+   * rules (the same link and invite code keep working). Once someone joins, the rules are locked.
+   */
+  async edit(userId: string, slug: string, dto: CreateChallengeDto) {
+    const c = await this.bySlug(slug);
+    if (!(await this.canManage(c, userId))) throw forbidden();
+    if (!['pending_chain', 'open'].includes(c.status) || c.startsAt <= new Date()) {
+      throw new AppError('rules_locked', 'This challenge has started, so its rules are locked.', HttpStatus.CONFLICT);
+    }
+    if (await this.participants.existsBy({ challengeId: c.id })) {
+      throw new AppError('rules_locked', 'Someone has joined, so the rules are locked for everyone. You can still edit the description and banner.', HttpStatus.CONFLICT);
+    }
+    if (c.sponsorPool > 0n) {
+      throw new AppError('rules_locked', 'Sponsor money is already in escrow under these rules. Cancel this challenge and create a new one to change them.', HttpStatus.CONFLICT);
+    }
+    const user = await this.users.findOneByOrFail({ id: c.creatorId });
+    const org = c.orgId ? await this.orgs.findOneBy({ id: c.orgId }) : null;
+    if (dto.privacy === 'org' && !org) throw new AppError('invalid_privacy', 'Members-only challenges need an organization as the host.');
+    const oldEscrow = c.challengePda;
+    Object.assign(c, await this.fieldsFrom(dto, user));
+    // A new escrow gets a new on-chain id; the old one is cancelled in the background.
+    Object.assign(c, { chainId: null, challengePda: null, vaultPda: null, createSig: null });
+    const { doc, hash } = rulesDocument(c, user.name, org?.name ?? null);
+    c.rulesHash = hash;
+    const saved = await this.challenges.save(c);
+    await this.rules.update({ challengeId: saved.id }, { doc, hash });
+    await this.audit.log(userId, 'Edited challenge rules', c.title, 'before anyone joined');
+    if (oldEscrow) this.events.emit('challenge.escrow_replaced', { challengeId: saved.id, oldEscrow });
+    if (saved.onChain) this.events.emit('challenge.needs_chain', { challengeId: saved.id } satisfies ChallengeEvent);
+    return this.view(saved, userId);
+  }
 
   async update(userId: string, slug: string, dto: { summary?: string }) {
     const c = await this.bySlug(slug);

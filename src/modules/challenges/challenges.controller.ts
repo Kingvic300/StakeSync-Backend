@@ -73,6 +73,12 @@ export class ChallengesController {
     return this.challenges.participantsFor(id, user.id);
   }
 
+  /** Full edit of every setting, only while nobody has joined. */
+  @Patch('challenges/:id/settings')
+  edit(@Param('id') id: string, @CurrentUser() user: AuthUser, @Body() dto: CreateChallengeDto) {
+    return this.challenges.edit(user.id, id, dto);
+  }
+
   @Patch('challenges/:id')
   update(@Param('id') id: string, @CurrentUser() user: AuthUser, @Body() dto: UpdateChallengeDto) {
     return this.challenges.update(user.id, id, dto);

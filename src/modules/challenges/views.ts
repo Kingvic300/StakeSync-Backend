@@ -82,6 +82,7 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     freeStrikes: c.freeStrikes,
     penalties: ladderPct.filter((p) => p > 0),
     penaltyStructure: c.penaltyPreset,
+    forfeitsToFinishers: c.forfeitsToFinishers,
     startsAt: localDate(c.startsAt, c.timezone),
     joinBy: localDate(new Date(c.joinBy.getTime() - 1), c.timezone),
     startsAtIso: c.startsAt.toISOString(),

@@ -217,6 +217,18 @@ export class ChainWorkerService {
     if (e.onChain) await this.cancelOnChain(e.challengeId);
   }
 
+  /** An edited challenge's old escrow: cancel it so nobody can join under the old rules. */
+  @OnEvent('challenge.escrow_replaced', { async: true })
+  async onEscrowReplaced(e: { challengeId: string; oldEscrow: string }) {
+    const pda = new PublicKey(e.oldEscrow);
+    try {
+      const chain = await this.solana.fetchChallenge(pda);
+      if (chain?.status.open) await this.solana.send([await this.solana.cancelIx(pda)]);
+    } catch (err) {
+      this.log.warn(`cancelling replaced escrow ${e.oldEscrow} failed: ${errMsg(err)}`);
+    }
+  }
+
   @Cron(CronExpression.EVERY_5_MINUTES)
   retryCancellations() {
     return this.once('cancel', async () => {
