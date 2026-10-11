@@ -116,6 +116,10 @@ export class User extends BaseEntity {
 
   @Column({ type: 'timestamptz', nullable: true })
   closedAt: Date | null;
+
+  /** Last "download my data" export; at most one an hour, enforced in the database. */
+  @Column({ type: 'timestamptz', nullable: true })
+  dataExportedAt: Date | null;
 }
 
 /**

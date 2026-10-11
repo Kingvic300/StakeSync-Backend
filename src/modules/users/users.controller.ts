@@ -1,9 +1,11 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseFilePipeBuilder, Patch, Post, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, ParseFilePipeBuilder, Patch, Post, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, Length, MaxLength, ValidateNested } from 'class-validator';
 import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
-import { notFound } from '../../common/errors.js';
+import { AppError, notFound } from '../../common/errors.js';
+import { DataExportService } from './data-export.service.js';
 import type { ConnectionProvider } from './entities/user.entities.js';
 import { UsersService } from './users.service.js';
 
@@ -98,11 +100,27 @@ const image = new ParseFilePipeBuilder()
 
 @Controller()
 export class UsersController {
-  constructor(private readonly users: UsersService) {}
+  constructor(
+    private readonly users: UsersService,
+    private readonly exports: DataExportService,
+  ) {}
 
   @Get('me')
   me(@CurrentUser() user: AuthUser) {
     return this.users.me(user.id);
+  }
+
+  /** Download everything we keep about you, as a JSON file. Once an hour. */
+  @Get('me/export')
+  @Header('Cache-Control', 'no-store')
+  async export(@CurrentUser() user: AuthUser, @Res({ passthrough: true }) res: Response) {
+    try {
+      const { json, filename } = await this.exports.export(user.id);
+      return new StreamableFile(Buffer.from(json, 'utf8'), { type: 'application/json; charset=utf-8', disposition: `attachment; filename="${filename}"` });
+    } catch (e) {
+      if (e instanceof AppError && e.code === 'export_rate_limited') res.setHeader('Retry-After', String(Number(e.details?.retryAfter) || 3600));
+      throw e;
+    }
   }
 
   @Patch('me')
