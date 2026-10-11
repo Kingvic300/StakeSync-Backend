@@ -58,6 +58,9 @@ function slugify(title: string) {
   );
 }
 
+/** Fewest people a challenge needs before it can show as trending. */
+const TRENDING_MIN = 5;
+
 @Injectable()
 export class ChallengesService {
   constructor(
@@ -308,6 +311,8 @@ export class ChallengesService {
     if (q.participantsMin) qb.andWhere('c.participant_count >= :pmin', { pmin: q.participantsMin });
     if (q.org) qb.innerJoin(Organization, 'o', 'o.id = c.org_id AND o.slug = :org', { org: q.org });
 
+    // Trending needs real pull, not just being the newest or only challenge.
+    if (q.sort === 'trending') qb.andWhere('c.participant_count >= :trendMin', { trendMin: TRENDING_MIN });
     switch (q.sort) {
       case 'starting':
         qb.orderBy('c.join_by', 'ASC');
