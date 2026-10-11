@@ -101,6 +101,8 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     cancelled: c.status === 'cancelled',
     settingUp: c.status === 'pending_chain',
     paused: Boolean(c.moderationHold),
+    /** Everything that's checked, for the rules matrix people see before joining */
+    verification: c.verificationConfig,
     exercise: c.verificationConfig.camera?.exercise,
     metric: c.verificationConfig.health?.metric,
     escrow: c.onChain ? { address: c.vaultPda, challengeAccount: c.challengePda } : null,

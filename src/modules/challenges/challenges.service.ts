@@ -37,6 +37,13 @@ function defaultConfig(c: CreateChallengeDto): VerificationConfig {
     if (p === 'health') out.health = { metric: c.mode === 'count' ? 'distance' : 'steps', threshold: c.mode === 'count' ? 1000 : 10_000, ...given.health };
     if (p === 'photo') out.photo = { instructions: 'Show today’s progress clearly', ...given.photo };
   }
+  if (given.criteria) {
+    // Photo-checked rules are judged by reviewers from the daily photo, so the challenge needs one.
+    if (given.criteria.some((r) => r.check === 'photo') && !c.providers.includes('photo')) {
+      throw new AppError('invalid_verification', 'Rules checked by photo need Photo proof as one of the verification methods.');
+    }
+    out.criteria = given.criteria;
+  }
   return out;
 }
 

@@ -42,6 +42,9 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
       countPullRequests: bool(gh.countPullRequests, 'Count pull requests'),
       mergedOnly: bool(gh.mergedOnly, 'Merged only'),
       repo: repo as string | undefined,
+      minCommits: int(gh.minCommits, 1, 20, 'Commits a day'),
+      languages: list(gh.languages, 5, /^[A-Za-z+#.]{1,20}$/, 'Languages', (v) => GITHUB_LANGUAGES[v.toLowerCase()] !== undefined),
+      paths: list(gh.paths, 5, /^[A-Za-z0-9_./-]{1,100}$/, 'Paths', (v) => !v.includes('..')),
     });
   }
   const sol = obj(c.solana);
@@ -94,5 +97,47 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
     if (ph.instructions !== undefined && (typeof ph.instructions !== 'string' || ph.instructions.length > 300)) throw bad('Photo instructions must be under 300 characters');
     out.photo = { instructions: (ph.instructions as string | undefined)?.trim() || 'Show today’s progress clearly' };
   }
+  if (c.criteria !== undefined) {
+    if (!Array.isArray(c.criteria) || c.criteria.length > 10) throw bad('add at most 10 extra rules');
+    out.criteria = c.criteria.map((raw, i) => {
+      const r = obj(raw) ?? {};
+      const text = typeof r.text === 'string' ? r.text.trim() : '';
+      if (text.length < 5 || text.length > 200) throw bad(`rule ${i + 1} needs 5 to 200 characters`);
+      const check = oneOf(r.check, ['photo', 'self'] as const, `Rule ${i + 1} check`) ?? 'self';
+      // A self-reported rule can't be enforced, so it can't decide whether a day counts.
+      const required = check === 'photo' && bool(r.required, `Rule ${i + 1} required`) !== false;
+      return { id: `r${i + 1}`, text, frequency: oneOf(r.frequency, ['daily', 'weekly', 'total'] as const, `Rule ${i + 1} frequency`) ?? 'daily', check, required };
+    });
+    if (!out.criteria.length) delete out.criteria;
+  }
   return out;
+}
+
+/** File extensions per language for the GitHub "only these languages" rule. */
+export const GITHUB_LANGUAGES: Record<string, string[]> = {
+  rust: ['.rs'],
+  typescript: ['.ts', '.tsx'],
+  javascript: ['.js', '.jsx', '.mjs', '.cjs'],
+  python: ['.py'],
+  go: ['.go'],
+  solidity: ['.sol'],
+  java: ['.java'],
+  kotlin: ['.kt', '.kts'],
+  swift: ['.swift'],
+  'c++': ['.cpp', '.cc', '.hpp', '.h'],
+  c: ['.c', '.h'],
+  'c#': ['.cs'],
+  ruby: ['.rb'],
+  php: ['.php'],
+  dart: ['.dart'],
+  move: ['.move'],
+};
+
+function list(v: unknown, max: number, pattern: RegExp, what: string, ok: (v: string) => boolean) {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string' && pattern.test(x.trim()) && ok(x.trim()))) {
+    throw bad(`${what}: up to ${max}, from the supported list`);
+  }
+  const out = [...new Set(v.map((x: string) => x.trim()))];
+  return out.length ? out : undefined;
 }

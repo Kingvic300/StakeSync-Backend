@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { GITHUB_LANGUAGES } from '../../challenges/verification-config.js';
 import { pullRequests, qualifyingCommits } from '../clients/github.js';
 import { plural, type AdapterContext, type CountResult, type DayResult, type VerificationAdapter } from './adapter.js';
 
@@ -9,8 +10,11 @@ export class GithubAdapter implements VerificationAdapter {
 
   async day(ctx: AdapterContext): Promise<DayResult> {
     const cfg = ctx.challenge.verificationConfig.github ?? {};
-    const commits = await qualifyingCommits(ctx.token!, ctx.account!, ctx.from, ctx.to, cfg.minChangedLines ?? 5, cfg.repo);
-    if (commits.length) {
+    const need = cfg.minCommits ?? 1;
+    const extensions = (cfg.languages ?? []).flatMap((l) => GITHUB_LANGUAGES[l.toLowerCase()] ?? []);
+    const commits = await qualifyingCommits(ctx.token!, ctx.account!, ctx.from, ctx.to, cfg.minChangedLines ?? 5, cfg.repo, { extensions, paths: cfg.paths, enough: need });
+    const scope = [cfg.languages?.length ? `in ${cfg.languages.join(' or ')}` : '', cfg.paths?.length ? `under ${cfg.paths.join(', ')}` : ''].filter(Boolean).join(' ');
+    if (commits.length >= need) {
       const repos = [...new Set(commits.map((c) => c.repo))];
       return {
         outcome: 'verified',
@@ -20,7 +24,8 @@ export class GithubAdapter implements VerificationAdapter {
         units: commits.length,
       };
     }
-    if (cfg.countPullRequests !== false) {
+    // Pull requests can stand in for a single commit, not for a multi-commit or language/path rule.
+    if (cfg.countPullRequests !== false && need === 1 && !extensions.length && !cfg.paths?.length) {
       const prs = await pullRequests(ctx.token!, ctx.account!, ctx.from, ctx.to, Boolean(cfg.mergedOnly), cfg.repo);
       if (prs.length) {
         return {
@@ -32,7 +37,11 @@ export class GithubAdapter implements VerificationAdapter {
         };
       }
     }
-    return { outcome: 'failed', detail: `No qualifying commits or pull requests (commits need ${cfg.minChangedLines ?? 5}+ changed lines)`, evidence: { checkedFrom: ctx.from, checkedTo: ctx.to } };
+    return {
+      outcome: 'failed',
+      detail: `${commits.length} of ${plural(need, 'qualifying commit')}${scope ? ` ${scope}` : ''} (each needs ${cfg.minChangedLines ?? 5}+ changed lines)`,
+      evidence: { checkedFrom: ctx.from, checkedTo: ctx.to, found: commits.length },
+    };
   }
 
   async count(ctx: AdapterContext): Promise<CountResult> {

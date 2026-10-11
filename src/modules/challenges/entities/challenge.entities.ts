@@ -21,7 +21,18 @@ export type ChallengeStatus = 'pending_chain' | 'open' | 'live' | 'settling' | '
 
 /** Per-provider settings that define what counts (PRD §31: meaningful criteria, not raw counts). */
 export interface VerificationConfig {
-  github?: { minChangedLines?: number; countPullRequests?: boolean; mergedOnly?: boolean; repo?: string };
+  github?: {
+    minChangedLines?: number;
+    countPullRequests?: boolean;
+    mergedOnly?: boolean;
+    repo?: string;
+    /** Commits needed in one day (default 1) */
+    minCommits?: number;
+    /** Only changes to files in these languages count, e.g. ["Rust"] */
+    languages?: string[];
+    /** Only changes under these paths count, e.g. ["src/", "Cargo.toml"] */
+    paths?: string[];
+  };
   solana?: { cluster: 'mainnet-beta' | 'devnet'; activity: 'deploy' | 'transaction' | 'program'; programId?: string };
   leetcode?: { newOnly: boolean; minDifficulty?: 'Easy' | 'Medium' | 'Hard'; minMediumHard?: number };
   codeforces?: { minRating?: number };
@@ -29,6 +40,20 @@ export interface VerificationConfig {
   camera?: { exercise: 'pushups' | 'situps' | 'squats'; reps: number };
   health?: { metric: 'steps' | 'distance'; threshold: number };
   photo?: { instructions: string };
+  /** Extra rules the creator wrote, shown to everyone before they join (the verification matrix). */
+  criteria?: Criterion[];
+}
+
+/**
+ * One line of the verification matrix. "photo" rules are checked by a reviewer from the daily
+ * photo proof; "self" rules are guidance people commit to but can't fail a day on their own.
+ */
+export interface Criterion {
+  id: string;
+  text: string;
+  frequency: 'daily' | 'weekly' | 'total';
+  check: 'photo' | 'self';
+  required: boolean;
 }
 
 @Entity('challenges')

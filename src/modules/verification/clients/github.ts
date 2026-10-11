@@ -48,7 +48,23 @@ async function activeRepos(token: string, login: string, from: Date, to: Date) {
  * Commits authored in [from, to) that change at least `minChanged` lines, excluding merges.
  * Empty and formatting-only commit spam doesn't count (PRD §31).
  */
-export async function qualifyingCommits(token: string, login: string, from: Date, to: Date, minChanged: number, onlyRepo?: string): Promise<QualifyingCommit[]> {
+export interface CommitFilter {
+  /** File extensions that count, e.g. [".rs"]; empty = all */
+  extensions?: string[];
+  /** Path prefixes that count, e.g. ["src/"]; empty = all */
+  paths?: string[];
+  /** Stop once this many qualifying commits are found */
+  enough?: number;
+}
+
+/** Whether a changed file counts under the challenge's language and path rules. */
+export function fileCounts(name: string, f: CommitFilter) {
+  const ext = !f.extensions?.length || f.extensions.some((e) => name.toLowerCase().endsWith(e));
+  const path = !f.paths?.length || f.paths.some((p) => (p.endsWith('/') ? name.startsWith(p) : name === p || name.startsWith(`${p}/`)));
+  return ext && path;
+}
+
+export async function qualifyingCommits(token: string, login: string, from: Date, to: Date, minChanged: number, onlyRepo?: string, filter: CommitFilter = {}): Promise<QualifyingCommit[]> {
   const repos = onlyRepo ? [onlyRepo] : await activeRepos(token, login, from, to);
   const out: QualifyingCommit[] = [];
   for (const repo of repos.slice(0, 15)) {
@@ -67,13 +83,13 @@ export async function qualifyingCommits(token: string, login: string, from: Date
       );
       // Lockfiles and generated files don't count toward "meaningful" changes.
       const changed = (detail.files ?? [])
-        .filter((f) => !/(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|.*\.min\.(js|css))$/.test(f.filename))
+        .filter((f) => !/(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|.*\.min\.(js|css))$/.test(f.filename) && fileCounts(f.filename, filter))
         .reduce((s, f) => s + f.changes, 0);
       if (changed >= minChanged) {
         out.push({ sha: c.sha, repo, message: c.commit.message.split('\n')[0].slice(0, 120), at: new Date(c.commit.author.date), changed });
       }
     }
-    if (out.length >= 5) break; // enough evidence for one period
+    if (out.length >= Math.max(5, filter.enough ?? 0)) break; // enough evidence for one period
   }
   return out;
 }
