@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsNumber, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import { IsIn, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
 import { CurrentUser, type AuthUser } from '../../common/auth.js';
 import { SignatureDto } from '../challenges/dto/challenge.dto.js';
 import { PaymentsService } from './payments.service.js';
@@ -13,6 +13,26 @@ class SponsorDto {
   @IsOptional()
   @IsString()
   org?: string;
+}
+
+class SendDto {
+  @IsString()
+  @Length(32, 44)
+  to: string;
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(1)
+  @Max(1_000_000)
+  amount: number;
+}
+
+class SendConfirmDto extends SignatureDto {
+  @IsUUID()
+  sendId: string;
+
+  @IsString()
+  @Length(32, 44)
+  to: string;
 }
 
 class OnrampDto {
@@ -79,6 +99,21 @@ export class PaymentsController {
   @Post('sponsorships/:id/reclaim/confirm')
   confirmReclaim(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SignatureDto) {
     return this.payments.confirmReclaim(user.id, id, dto.signature);
+  }
+
+  // ---------- sending USDC to another wallet ----------
+
+  @Throttle({ default: { limit: 10, ttl: 3600_000 } })
+  @Post('send')
+  @HttpCode(200)
+  send(@CurrentUser() user: AuthUser, @Body() dto: SendDto) {
+    return this.payments.sendUsdc(user.id, dto.to, dto.amount);
+  }
+
+  @Post('send/confirm')
+  @HttpCode(200)
+  confirmSend(@CurrentUser() user: AuthUser, @Body() dto: SendConfirmDto) {
+    return this.payments.confirmSend(user.id, dto.sendId, dto.to, dto.signature);
   }
 
   // ---------- local currency (Onramper) ----------

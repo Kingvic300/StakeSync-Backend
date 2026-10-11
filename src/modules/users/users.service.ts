@@ -1,10 +1,10 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, Repository } from 'typeorm';
 import { randomCode, sha256Hex } from '../../common/crypto.js';
 import { openImage } from '../../common/images.js';
-import { AppError, conflict, notFound } from '../../common/errors.js';
+import { AppError, conflict, errMsg, notFound } from '../../common/errors.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
@@ -49,6 +49,8 @@ export interface ConnectionInput {
 
 @Injectable()
 export class UsersService {
+  private readonly log = new Logger('Users');
+
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(ConnectedAccount) private readonly connections: Repository<ConnectedAccount>,
@@ -152,8 +154,25 @@ export class UsersService {
   async setAvatar(userId: string, file: Buffer) {
     const img = await (await openImage(file)).rotate().resize(256, 256, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
     const key = await this.storage.put('public/avatars', img, 'image/webp');
+    const before = await this.users.findOneByOrFail({ id: userId });
     await this.users.update({ id: userId }, { avatarUrl: this.storage.url(key) });
+    await this.dropUpload(before.avatarUrl);
     return this.me(userId);
+  }
+
+  /** Back to the initials avatar. The old photo is deleted, not just unlinked. */
+  async removeAvatar(userId: string) {
+    const u = await this.users.findOneByOrFail({ id: userId });
+    await this.users.update({ id: userId }, { avatarUrl: null });
+    await this.dropUpload(u.avatarUrl);
+    return this.me(userId);
+  }
+
+  private async dropUpload(url: string | null) {
+    const key = url ? this.storage.keyFromUrl(url) : null;
+    if (!key) return;
+    // The profile already shows the change; a file left behind is only tidied up later.
+    await this.storage.remove(key).catch((e) => this.log.warn(`Couldn't delete ${key}: ${errMsg(e)}`));
   }
 
   /** Public profile (PRD §24), honouring the person's privacy setting. */

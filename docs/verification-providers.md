@@ -16,8 +16,25 @@ Every integration here can be built and run on a free tier. Paid upgrades only m
 **Strava has been removed.** You asked to drop tools without a usable free tier. On top of that,
 new Strava API apps are limited to one athlete until Strava reviews them, and Strava's newer API
 terms restrict showing a person's Strava data to other users, which conflicts with leaderboards.
-Fitness is covered by Camera and Health instead. The frontends still list Strava, so swap it for
-Codeforces/WakaTime there.
+Fitness is covered by Camera and Health instead, and both apps list Codeforces and WakaTime in its place.
+
+## Connecting LeetCode and Codeforces
+
+Neither has OAuth, so we never need anyone's username in advance. Each person gives theirs once
+and proves the account is theirs. Without the proof, someone could claim a top player's account
+and win with that player's work.
+
+1. In Settings → Connections, the person types their username, for example `ada_codes`.
+2. The backend creates a one-time code like `SS-7K4Q2M`: `POST /me/connections/leetcode/code`
+   with `{ "username": "ada_codes" }`. The code is valid for 30 minutes.
+3. They paste that code into the "About me" (Summary) section of their LeetCode profile.
+4. They tap "I've added the code". The backend reads their public profile and looks for the code:
+   `POST /me/connections/leetcode/verify`. If the code is there, the username is saved to their
+   account as verified. After that they can delete the code from their profile.
+
+Codeforces is the same with `codeforces` in the path. The code goes in the first name, last name
+or organisation (Settings → Social). Joining a challenge that uses either provider is blocked until
+it's connected, and each account can be linked to only one Stake-Sync profile.
 
 ## How results are decided
 

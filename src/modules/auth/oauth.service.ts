@@ -39,13 +39,15 @@ const PROVIDERS = {
   },
 } as const;
 
+const LABELS: Record<OAuthProvider, string> = { google: 'Google', github: 'GitHub', wakatime: 'WakaTime' };
+
 @Injectable()
 export class OAuthService {
   constructor(private readonly config: ConfigService) {}
 
   private creds(p: OAuthProvider) {
     const c = this.config.get<{ clientId?: string; clientSecret?: string }>(`oauth.${p}`);
-    if (!c?.clientId || !c.clientSecret) throw new AppError('provider_not_configured', `Signing in with ${p} isn't available right now.`, 503);
+    if (!c?.clientId || !c.clientSecret) throw new AppError('provider_not_configured', `${LABELS[p]} isn't available right now. Please try again later.`, 503);
     return c as { clientId: string; clientSecret: string };
   }
 

@@ -59,6 +59,16 @@ export interface ChainChallenge {
   joinFees: BN;
 }
 
+export interface ChainConfig {
+  admin: PublicKey;
+  verifier: PublicKey;
+  treasury: PublicKey;
+  usdcMint: PublicKey;
+  feeBps: number;
+  joinFeeBps: number;
+  paused: boolean;
+}
+
 export interface ChainParticipant {
   user: PublicKey;
   stake: BN;
@@ -373,8 +383,25 @@ export class SolanaService {
 
   // ---------- reads ----------
 
+  /** True if `signature` moved at least `amount` USDC from `from`'s account to `to`'s, per the chain. */
+  async verifyUsdcTransfer(signature: string, from: PublicKey, to: PublicKey, amount: bigint) {
+    const tx = await this.connection.getParsedTransaction(signature, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
+    if (!tx?.meta || tx.meta.err) return false;
+    const mint = this.usdcMint.toBase58();
+    const change = (owner: PublicKey) => {
+      const pick = (list: typeof tx.meta.preTokenBalances) => BigInt(list?.find((b) => b.mint === mint && b.owner === owner.toBase58())?.uiTokenAmount.amount ?? '0');
+      return pick(tx.meta!.postTokenBalances) - pick(tx.meta!.preTokenBalances);
+    };
+    return change(from) <= -amount && change(to) >= amount;
+  }
+
   async fetchChallenge(pda: PublicKey) {
     return (await this.accounts.challenge.fetchNullable(pda)) as ChainChallenge | null;
+  }
+
+  /** The program's settings: who may change them, the verifier, the treasury, fees, paused. */
+  async fetchConfig() {
+    return (await this.accounts.config.fetchNullable(this.pdas.config())) as ChainConfig | null;
   }
 
   async fetchParticipant(challenge: PublicKey, user: PublicKey) {

@@ -200,6 +200,14 @@ export class Challenge extends BaseEntity {
   @Column({ type: 'int', nullable: true })
   finisherCount: number | null;
 
+  /** Paid to the treasury at settlement: joining fees plus the platform's share of forfeits (from the program). */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, nullable: true })
+  platformRevenue: bigint | null;
+
+  /** The joining-fee part of `platformRevenue`. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, nullable: true })
+  platformJoinFees: bigint | null;
+
   @Column({ type: 'timestamptz', nullable: true })
   settledAt: Date | null;
 

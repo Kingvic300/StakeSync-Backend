@@ -5,6 +5,7 @@ import type { Request } from 'express';
 import { Admin, AllowWithoutMfa, CurrentUser, OptionalAuth, Public, type AuthUser } from '../../common/auth.js';
 import { notFound } from '../../common/errors.js';
 import { AuthService, type RequestContext } from './auth.service.js';
+import { WalletTokenService } from './wallet-token.service.js';
 import type { OAuthProvider } from './oauth.service.js';
 
 class SignupDto {
@@ -120,7 +121,10 @@ export function requestContext(req: Request): RequestContext {
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    private readonly walletTokens: WalletTokenService,
+  ) {}
 
   @Public()
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
@@ -249,6 +253,23 @@ export class AuthController {
   @HttpCode(200)
   link(@CurrentUser() user: AuthUser, @Body() dto: WalletLinkDto) {
     return this.auth.linkWallet(user.id, dto.nonce, dto.address, dto.signature, dto.kind);
+  }
+
+  // ---------- embedded wallets (Privy) ----------
+
+  /** Public key Privy uses to verify wallet tokens. Register {API_URL}/api/auth/wallet-token/jwks.json in Privy. */
+  @Public()
+  @Get('wallet-token/jwks.json')
+  walletJwks() {
+    return this.walletTokens.jwks();
+  }
+
+  /** A 10-minute token proving who is signed in, for the embedded-wallet provider. */
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('wallet-token')
+  @HttpCode(200)
+  walletToken(@CurrentUser() user: AuthUser) {
+    return this.walletTokens.issue(user.id);
   }
 
   // ---------- admin app ----------

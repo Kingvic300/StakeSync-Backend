@@ -1,13 +1,14 @@
 const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const num = (v: string | undefined, d: number) => (v === undefined || v === '' ? d : Number(v));
 
+// An empty value in .env (e.g. `JWT_SECRET=`) counts as unset, so these defaults apply in development.
 export default () => ({
-  env: process.env.NODE_ENV ?? 'development',
-  port: parseInt(process.env.PORT ?? '3000', 10),
-  appUrl: process.env.APP_URL ?? 'http://localhost:5173',
-  adminUrl: process.env.ADMIN_URL ?? 'http://localhost:5174',
-  apiUrl: process.env.API_URL ?? 'http://localhost:3000',
-  corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5173,http://localhost:5174'),
+  env: process.env.NODE_ENV || 'development',
+  port: parseInt(process.env.PORT || '3000', 10),
+  appUrl: process.env.APP_URL || 'http://localhost:5173',
+  adminUrl: process.env.ADMIN_URL || 'http://localhost:5174',
+  apiUrl: process.env.API_URL || 'http://localhost:3000',
+  corsOrigins: list(process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174'),
   database: {
     url: process.env.DATABASE_URL,
     sync: process.env.DB_SYNC === 'true',
@@ -29,10 +30,12 @@ export default () => ({
     keepErrorDays: num(process.env.LOG_KEEP_ERROR_DAYS, 90),
   },
   auth: {
-    jwtSecret: process.env.JWT_SECRET ?? 'dev-only-change-me',
+    jwtSecret: process.env.JWT_SECRET || 'dev-only-change-me',
     accessTtlSecs: num(process.env.ACCESS_TTL_SECS, 15 * 60),
     refreshTtlDays: num(process.env.REFRESH_TTL_DAYS, 30),
   },
+  /** EC P-256 private key (PEM) for embedded-wallet sign-in tokens; see docs/embedded-wallets.md. */
+  walletAuth: { privateKey: process.env.WALLET_AUTH_PRIVATE_KEY },
   /** 32-byte key, base64. Encrypts OAuth tokens and admin TOTP secrets at rest. */
   encryptionKey: process.env.ENCRYPTION_KEY,
   oauth: {
@@ -41,13 +44,13 @@ export default () => ({
     wakatime: { clientId: process.env.WAKATIME_CLIENT_ID, clientSecret: process.env.WAKATIME_CLIENT_SECRET },
   },
   solana: {
-    cluster: process.env.SOLANA_CLUSTER ?? 'mainnet-beta',
-    rpcUrl: process.env.SOLANA_RPC_URL ?? 'https://api.mainnet-beta.solana.com',
+    cluster: process.env.SOLANA_CLUSTER || 'mainnet-beta',
+    rpcUrl: process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
     wsUrl: process.env.SOLANA_WS_URL,
     /** Read-only RPC used by the Solana verification adapter (devnet challenges check devnet). */
-    devnetRpcUrl: process.env.SOLANA_DEVNET_RPC_URL ?? 'https://api.devnet.solana.com',
-    programId: process.env.STAKE_SYNC_PROGRAM_ID ?? 'ANKCFRDYu45J199F1teNEeCiRUC7xYRArMtiHRYkvAcV',
-    usdcMint: process.env.USDC_MINT ?? 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    devnetRpcUrl: process.env.SOLANA_DEVNET_RPC_URL || 'https://api.devnet.solana.com',
+    programId: process.env.STAKE_SYNC_PROGRAM_ID || 'ANKCFRDYu45J199F1teNEeCiRUC7xYRArMtiHRYkvAcV',
+    usdcMint: process.env.USDC_MINT || 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
     treasury: process.env.TREASURY_WALLET,
     verifierKey: process.env.VERIFIER_SECRET_KEY,
     /** Creates challenges on-chain and pays network fees for users. */
@@ -62,27 +65,27 @@ export default () => ({
     apiKey: process.env.ONRAMPER_API_KEY,
     /** Ed25519 private key (PEM) for V2 URL signing. Its public key is registered with Onramper. */
     signingKey: process.env.ONRAMPER_SIGNING_KEY,
-    baseUrl: process.env.ONRAMPER_BASE_URL ?? 'https://buy.onramper.com',
+    baseUrl: process.env.ONRAMPER_BASE_URL || 'https://buy.onramper.com',
     /** Onramper's id for USDC on Solana. */
-    usdcId: process.env.ONRAMPER_USDC_ID ?? 'usdc_sol',
-    defaultFiat: process.env.ONRAMPER_DEFAULT_FIAT ?? 'NGN',
+    usdcId: process.env.ONRAMPER_USDC_ID || 'usdc_sol',
+    defaultFiat: process.env.ONRAMPER_DEFAULT_FIAT || 'NGN',
   },
   mail: {
     resendKey: process.env.RESEND_API_KEY,
-    from: process.env.MAIL_FROM ?? 'Stake-Sync <hello@stakesync.app>',
+    from: process.env.MAIL_FROM || 'Stake-Sync <hello@stakesync.app>',
   },
   push: {
     vapidPublic: process.env.VAPID_PUBLIC_KEY,
     vapidPrivate: process.env.VAPID_PRIVATE_KEY,
-    subject: process.env.VAPID_SUBJECT ?? 'mailto:hello@stakesync.app',
+    subject: process.env.VAPID_SUBJECT || 'mailto:hello@stakesync.app',
   },
   storage: {
-    driver: (process.env.STORAGE_DRIVER ?? 'local') as 'local' | 's3',
-    localDir: process.env.STORAGE_LOCAL_DIR ?? 'uploads',
+    driver: (process.env.STORAGE_DRIVER || 'local') as 'local' | 's3',
+    localDir: process.env.STORAGE_LOCAL_DIR || 'uploads',
     publicUrl: process.env.STORAGE_PUBLIC_URL,
     s3: {
       endpoint: process.env.S3_ENDPOINT,
-      region: process.env.S3_REGION ?? 'auto',
+      region: process.env.S3_REGION || 'auto',
       bucket: process.env.S3_BUCKET,
       accessKeyId: process.env.S3_ACCESS_KEY_ID,
       secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,

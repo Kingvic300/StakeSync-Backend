@@ -1,7 +1,7 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize } from 'node:path';
 import { randomToken } from '../common/crypto.js';
 
@@ -65,6 +65,25 @@ export class StorageService {
       return Buffer.from(await out.Body!.transformToByteArray());
     }
     return readFile(this.localPath(key));
+  }
+
+  /** Deletes a file. Already gone counts as done. */
+  async remove(key: string) {
+    if (this.s3) {
+      await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+      return;
+    }
+    await unlink(this.localPath(key)).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'ENOENT') throw e;
+    });
+  }
+
+  /** The key behind one of our own public URLs; null for anything else, like a Google profile photo. */
+  keyFromUrl(url: string) {
+    const bases = [this.publicUrl?.replace(/\/$/, ''), `${this.apiUrl}/api/files`].filter(Boolean) as string[];
+    const base = bases.find((b) => url.startsWith(`${b}/`));
+    const key = base ? url.slice(base.length + 1) : null;
+    return key?.startsWith('public/') && !key.includes('..') ? key : null;
   }
 
   /** Public files (banners, avatars). Proof and evidence are served through authorised endpoints instead. */

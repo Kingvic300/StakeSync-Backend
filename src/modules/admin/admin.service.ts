@@ -226,6 +226,81 @@ export class AdminService {
 
   // ---------- escrow (read only; nobody can move escrowed funds) ----------
 
+  /**
+   * Where the platform's money goes. The program pays joining fees and the platform share of
+   * forfeits straight to the treasury wallet when a challenge settles; nobody here can move it.
+   */
+  async treasury() {
+    const wallet = this.solana.treasury ?? null;
+    const [config, usdc] = await Promise.all([
+      this.solana.fetchConfig().catch(() => null),
+      wallet ? this.solana.tokenAccountBalance(this.solana.ata(wallet)) : Promise.resolve(null),
+    ]);
+    const settled = await this.challenges.find({ where: { status: 'ended', platformRevenue: Not(IsNull()) }, order: { settledAt: 'DESC' } });
+    const join = (c: Challenge) => c.platformJoinFees ?? 0n;
+    const total = (c: Challenge) => c.platformRevenue ?? 0n;
+    const sum = (list: Challenge[], f: (c: Challenge) => bigint) => list.reduce((s, c) => s + f(c), 0n);
+    const last30 = settled.filter((c) => c.settledAt && c.settledAt.getTime() > Date.now() - 30 * DAY);
+
+    // Joining fees already paid into running challenges: they reach the treasury at settlement,
+    // or go back to people if a challenge is cancelled.
+    const held = await this.participants
+      .createQueryBuilder('p')
+      .innerJoin('p.challenge', 'c')
+      .select('COALESCE(SUM(p.join_fee), 0)', 'sum')
+      .where('c.on_chain = true AND c.status IN (:...open)', { open: ['open', 'live', 'settling'] })
+      .andWhere('p.status = :active', { active: 'active' })
+      .getRawOne<{ sum: string }>();
+
+    const months = Array.from({ length: 12 }, (_, i) => {
+      const d = new Date();
+      d.setUTCDate(1);
+      d.setUTCMonth(d.getUTCMonth() - (11 - i));
+      return { key: d.toISOString().slice(0, 7), label: d.toLocaleString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' }) };
+    });
+    const monthly = months.map((m) => {
+      const inMonth = settled.filter((c) => c.settledAt?.toISOString().slice(0, 7) === m.key);
+      return { month: m.label, joinFees: toUsd(sum(inMonth, join)), forfeitShare: toUsd(sum(inMonth, total) - sum(inMonth, join)) };
+    });
+
+    const explorer = (a: string) => `https://explorer.solana.com/address/${a}${this.solana.cluster === 'mainnet-beta' ? '' : `?cluster=${this.solana.cluster}`}`;
+    const fees = await this.settings.fees();
+    return {
+      cluster: this.solana.cluster,
+      wallet: wallet ? { address: wallet.toBase58(), explorer: explorer(wallet.toBase58()), usdc: usdc === null ? null : toUsd(usdc) } : null,
+      // The program only pays the treasury it has on record; the API's setting must match it.
+      program: config
+        ? {
+            treasury: config.treasury.toBase58(),
+            matches: wallet ? config.treasury.equals(wallet) : false,
+            admin: config.admin.toBase58(),
+            joinPercent: config.joinFeeBps / 100,
+            platformSharePercent: config.feeBps / 100,
+            paused: config.paused,
+          }
+        : null,
+      fees: { joinPercent: fees.joinBps / 100, platformSharePercent: fees.forfeitBps / 100 },
+      totals: {
+        allTime: toUsd(sum(settled, total)),
+        last30: toUsd(sum(last30, total)),
+        joinFees: toUsd(sum(settled, join)),
+        forfeitShare: toUsd(sum(settled, total) - sum(settled, join)),
+        heldInEscrow: toUsd(BigInt(held?.sum ?? '0')),
+        challenges: settled.length,
+      },
+      monthly,
+      recent: settled.slice(0, 50).map((c) => ({
+        id: c.slug,
+        title: c.title,
+        settledAt: c.settledAt?.toISOString() ?? null,
+        total: toUsd(total(c)),
+        joinFees: toUsd(join(c)),
+        forfeitShare: toUsd(total(c) - join(c)),
+        finishers: c.finisherCount ?? 0,
+      })),
+    };
+  }
+
   async escrow() {
     const list = await this.challenges.find({ where: { onChain: true, status: In(['open', 'live', 'settling', 'ended', 'cancelled']), vaultPda: Not(IsNull()) }, order: { startsAt: 'DESC' }, take: 100 });
     const challenges = await Promise.all(

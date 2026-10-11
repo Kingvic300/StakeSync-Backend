@@ -123,7 +123,7 @@ export class AuthService {
         await this.users.update({ id: user.id }, { failedLogins: 0, lockedUntil: until });
         this.logs.security('account_locked', `Account locked after ${failed} failed sign-ins`, this.req(ctx), { userId: user.id });
         if (user.email) {
-          await this.mail.send(user.email, 'Someone tried to sign in to your account', `There were ${failed} failed attempts to sign in to your Stake-Sync account, so we paused sign-in for a few minutes. If this was you, wait a moment or reset your password. If it wasn't, reset your password now.`, { label: 'Reset password', href: '/forgot-password' });
+          await this.mail.send(user.email, 'Someone tried to sign in to your account', `There were ${failed} failed attempts to sign in to your Stake-Sync account, so we paused sign-in for a few minutes. If this was you, wait a moment or reset your password. If it wasn't, reset your password now.`, { label: 'Reset password', href: '/forgot' });
         }
       } else {
         await this.users.update({ id: user.id }, { failedLogins: failed });

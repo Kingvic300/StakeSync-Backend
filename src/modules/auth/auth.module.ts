@@ -5,6 +5,7 @@ import { UsersModule } from '../users/users.module.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { OAuthService } from './oauth.service.js';
+import { WalletTokenService } from './wallet-token.service.js';
 
 @Global()
 @Module({
@@ -21,7 +22,7 @@ import { OAuthService } from './oauth.service.js';
     UsersModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, OAuthService],
+  providers: [AuthService, OAuthService, WalletTokenService],
   exports: [AuthService, OAuthService],
 })
 export class AuthModule {}

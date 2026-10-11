@@ -422,6 +422,12 @@ export class AdminController {
     return this.admin.escrow();
   }
 
+  @Admin('view_finance')
+  @Get('treasury')
+  treasury() {
+    return this.admin.treasury();
+  }
+
   // ---------- server and error logs ----------
 
   @Admin('view_logs')

@@ -116,6 +116,11 @@ export class UsersController {
     return this.users.setAvatar(user.id, file.buffer);
   }
 
+  @Delete('me/avatar')
+  removeAvatar(@CurrentUser() user: AuthUser) {
+    return this.users.removeAvatar(user.id);
+  }
+
   /** Close the account. Explains plainly what (if anything) has to happen first. */
   @Delete('me')
   close(@CurrentUser() user: AuthUser) {

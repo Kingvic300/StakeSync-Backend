@@ -309,7 +309,18 @@ export class ChainWorkerService {
       await this.participants.update({ id: p.id }, { settled: true, completed: cp.completed, penalty: pen, claimable, status: cp.completed ? 'completed' : 'failed' });
       this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
     }
-    await this.challenges.update({ id: c.id }, { status: 'ended', settledAt: new Date(), rewardPerFinisher: reward, finisherCount: chain.finisherCount });
+    await this.challenges.update(
+      { id: c.id },
+      {
+        status: 'ended',
+        settledAt: new Date(),
+        rewardPerFinisher: reward,
+        finisherCount: chain.finisherCount,
+        // What the program sent to the treasury, for the admin Treasury page.
+        platformRevenue: BigInt(chain.treasuryAmount.toString()),
+        platformJoinFees: BigInt(chain.joinFees.toString()),
+      },
+    );
     this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
 
     // Finishers claim with one signature (notified by the finalize listener). If nobody finished,

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
+import { randomUUID } from 'node:crypto';
 import { In, IsNull, LessThan, Not, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type MoneyEvent } from '../../common/events.js';
@@ -28,6 +29,7 @@ const KIND_LABEL: Record<LedgerKind, string> = {
   sponsorship_reclaimed: 'Sponsorship returned',
   penalty: 'Penalty',
   join_fee: 'Joining fee',
+  sent: 'Sent to a wallet',
 };
 
 @Injectable()
@@ -233,6 +235,55 @@ export class PaymentsService {
    * into the person's own wallet, or to sell it back to their bank. Licensed on-ramps do the
    * conversion and identity checks; Stake-Sync never holds the money.
    */
+  // ---------- sending USDC to another wallet ----------
+
+  /**
+   * A transfer from the person's own wallet for them to sign. The platform pays the network fee;
+   * a new destination account is paid for from the person's wallet (topped up within the rent cap).
+   */
+  async sendUsdc(userId: string, toAddress: string, amountUsd: number) {
+    const user = await this.users.findOneByOrFail({ id: userId });
+    if (user.status !== 'active') throw forbidden('Your account is under review, so sending money is paused. Email support@stakesync.app.');
+    let to: PublicKey;
+    try {
+      to = new PublicKey(toAddress);
+    } catch {
+      throw new AppError('invalid_address', 'That isn’t a Solana wallet address. Check it and try again.');
+    }
+    if (!PublicKey.isOnCurve(to.toBytes())) throw new AppError('invalid_address', 'That address belongs to a program, not a wallet. Send to a wallet address instead.');
+    const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
+    if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
+    const from = new PublicKey(wallet.address);
+    if (from.equals(to)) throw new AppError('same_wallet', 'That’s the wallet the money is already in.');
+    const amount = toUnits(amountUsd);
+    const balance = await this.solana.usdcBalance(from);
+    if (balance < amount) throw new AppError('insufficient_balance', `You have $${toUsd(balance).toFixed(2)} available to send.`, HttpStatus.PAYMENT_REQUIRED);
+
+    const id = randomUUID();
+    await this.ledger.save(this.ledger.create({ userId, challengeId: null, kind: 'sent', amount: -amount, status: 'pending', ref: `send:${id}`, signature: null }));
+    await this.rent.ensure(wallet); // in case the destination needs a USDC account
+    return { status: 'needs_signature' as const, sendId: id, ...(await this.solana.buildForWallet(this.solana.usdcTransferIxs(from, to, amount, from))), to: to.toBase58() };
+  }
+
+  /** After the wallet sends it: checks the chain really moved the money before recording it. */
+  async confirmSend(userId: string, sendId: string, toAddress: string, signature: string) {
+    const row = await this.ledger.findOneBy({ userId, ref: `send:${sendId}` });
+    if (!row) throw notFound('transfer');
+    if (row.status === 'confirmed') return { status: 'sent' as const };
+    const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
+    if (!wallet) throw notFound('wallet');
+    try {
+      if (!(await this.solana.confirmExternal(signature))) return { status: 'pending' as const };
+    } catch (e) {
+      await this.ledger.update({ id: row.id }, { status: 'failed', signature });
+      throw chainFailure(e);
+    }
+    const ok = await this.solana.verifyUsdcTransfer(signature, new PublicKey(wallet.address), new PublicKey(toAddress), -row.amount);
+    if (!ok) throw new AppError('transfer_mismatch', 'We couldn’t match that transaction to this transfer. If money left your wallet, contact support with the transaction link.');
+    await this.ledger.update({ id: row.id }, { status: 'confirmed', signature });
+    return { status: 'sent' as const };
+  }
+
   async onrampLink(userId: string, mode: 'buy' | 'sell', fiat?: string, amount?: number) {
     const user = await this.users.findOneByOrFail({ id: userId });
     if (user.status !== 'active') throw forbidden('Your account is under review, so adding money is paused. Email support@stakesync.app.');
