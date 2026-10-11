@@ -303,7 +303,7 @@ export class UsersService {
     if (provider === 'leetcode') {
       const p = await leetcodeProfile(username);
       if (!p) throw notFound('LeetCode user');
-      if (!p.aboutMe.includes(code)) throw new AppError('code_not_found', `We couldn't find ${code} in your LeetCode "About me" yet. Save your profile and try again in a minute.`);
+      if (!p.aboutMe.includes(code)) throw new AppError('code_not_found', `We couldn't find ${code} on your LeetCode profile yet. Paste it into ReadMe (or Display Name) under Edit Profile, click Save, then try again. LeetCode can take a minute to update.`);
       await this.tokens.delete({ id: t.id });
       return this.saveConnection(userId, { provider, externalId: p.username.toLowerCase(), username: p.username });
     }

@@ -24,16 +24,17 @@ export interface LeetCodeProfile {
 
 export async function leetcodeProfile(username: string): Promise<LeetCodeProfile | null> {
   const d = await gql<{
-    matchedUser: null | { username: string; profile: { aboutMe: string | null }; submitStatsGlobal: { acSubmissionNum: { difficulty: string; count: number }[] } };
+    matchedUser: null | { username: string; profile: { aboutMe: string | null; realName: string | null }; submitStatsGlobal: { acSubmissionNum: { difficulty: string; count: number }[] } };
   }>(
-    `query($u:String!){ matchedUser(username:$u){ username profile{ aboutMe } submitStatsGlobal{ acSubmissionNum{ difficulty count } } } }`,
+    `query($u:String!){ matchedUser(username:$u){ username profile{ aboutMe realName } submitStatsGlobal{ acSubmissionNum{ difficulty count } } } }`,
     { u: username },
   );
   if (!d.matchedUser) return null;
   const counts = Object.fromEntries(d.matchedUser.submitStatsGlobal.acSubmissionNum.map((x) => [x.difficulty, x.count]));
   return {
     username: d.matchedUser.username,
-    aboutMe: d.matchedUser.profile.aboutMe ?? '',
+    // The profile's "ReadMe" (formerly Summary / About me), plus the display name as a fallback.
+    aboutMe: `${d.matchedUser.profile.aboutMe ?? ''}\n${d.matchedUser.profile.realName ?? ''}`,
     solved: { All: counts.All ?? 0, Easy: counts.Easy ?? 0, Medium: counts.Medium ?? 0, Hard: counts.Hard ?? 0 },
   };
 }
