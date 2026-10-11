@@ -83,6 +83,14 @@ services:
         value: "true"
 
       # Local currency (Onramper)
+      # LocalRamp (default local-currency provider once its public key is set)
+      - key: LOCALRAMP_PUBLIC_KEY
+        sync: false
+      - key: LOCALRAMP_SECRET_KEY
+        sync: false
+      - key: LOCALRAMP_WEBHOOK_TOKEN
+        sync: false
+      # Onramper (alternative; used when LocalRamp isn't set up)
       - key: ONRAMPER_API_KEY
         sync: false
       - key: ONRAMPER_SIGNING_KEY

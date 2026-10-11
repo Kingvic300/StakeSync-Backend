@@ -116,9 +116,13 @@ export class OnrampEvent extends BaseEntity {
   @Column({ type: 'varchar', length: 64, nullable: true })
   transactionId: string | null;
 
-  /** webhook: pushed and signed by Onramper. poll: fetched from Onramper's API with our secret. */
+  /**
+   * webhook / poll: Onramper (signed push / fetched with our secret).
+   * lr_hook / lr_poll: LocalRamp (token-checked push / fetched with our secret key), stored in
+   * Onramper's shape so one pipeline handles both.
+   */
   @Column({ type: 'varchar', length: 8 })
-  source: 'webhook' | 'poll';
+  source: 'webhook' | 'poll' | 'lr_hook' | 'lr_poll';
 
   @Index({ unique: true })
   @Column({ type: 'char', length: 64 })

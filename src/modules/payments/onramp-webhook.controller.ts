@@ -21,4 +21,13 @@ export class OnrampWebhookController {
   receive(@Req() req: RawBodyRequest<Request>, @Headers('x-onramper-webhook-signature') signature?: string) {
     return this.webhooks.receive(req.rawBody, signature, requestInfo(req));
   }
+
+  /** Transaction updates from LocalRamp, authenticated by the token set in its dashboard. */
+  @Public()
+  @Throttle({ default: { limit: 600, ttl: 60_000 } })
+  @Post('localramp/webhook')
+  @HttpCode(200)
+  receiveLocalRamp(@Req() req: RawBodyRequest<Request>, @Headers('localramp-webhook-token') token?: string) {
+    return this.webhooks.receiveLocalRamp(req.rawBody, token, requestInfo(req));
+  }
 }

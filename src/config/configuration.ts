@@ -63,6 +63,23 @@ export default () => ({
     rentDripsPerDay: num(process.env.RENT_DRIPS_PER_DAY, 3),
     workersEnabled: process.env.CHAIN_WORKERS !== 'false',
   },
+  /**
+   * Which on/off-ramp the apps open: LocalRamp (Nigeria-focused, no partner fee) when its public key
+   * is set, otherwise Onramper. ONRAMP_PROVIDER forces one.
+   */
+  onrampProvider: (process.env.ONRAMP_PROVIDER || (process.env.LOCALRAMP_PUBLIC_KEY ? 'localramp' : 'onramper')) as 'localramp' | 'onramper',
+  localramp: {
+    publicKey: process.env.LOCALRAMP_PUBLIC_KEY,
+    /** Server-side only: transaction status checks. */
+    secretKey: process.env.LOCALRAMP_SECRET_KEY,
+    /** Set in the LocalRamp dashboard; LocalRamp sends it in the localramp-webhook-token header. */
+    webhookToken: process.env.LOCALRAMP_WEBHOOK_TOKEN,
+    apiUrl: process.env.LOCALRAMP_API_URL || 'https://api.localramp.co',
+    /** LocalRamp's code for USDC on Solana when buying, and the coin/chain when selling. */
+    buyCurrency: process.env.LOCALRAMP_BUY_CURRENCY || 'USDC_SOL',
+    sellCurrency: process.env.LOCALRAMP_SELL_CURRENCY || 'USDC',
+    sellChain: process.env.LOCALRAMP_SELL_CHAIN || 'SOL',
+  },
   /** Local currency in and out through Onramper (routes to licensed on-ramps; no monthly fee). */
   onramp: {
     apiKey: process.env.ONRAMPER_API_KEY,

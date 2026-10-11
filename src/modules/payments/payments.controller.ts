@@ -3,6 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { IsIn, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
 import { CurrentUser, type AuthUser } from '../../common/auth.js';
 import { SignatureDto } from '../challenges/dto/challenge.dto.js';
+import { OnrampWebhookService } from './onramp-webhook.service.js';
 import { PaymentsService } from './payments.service.js';
 
 class SponsorDto {
@@ -53,7 +54,10 @@ class OnrampDto {
 
 @Controller('payments')
 export class PaymentsController {
-  constructor(private readonly payments: PaymentsService) {}
+  constructor(
+    private readonly payments: PaymentsService,
+    private readonly onrampEvents: OnrampWebhookService,
+  ) {}
 
   @Get('wallet')
   wallet(@CurrentUser() user: AuthUser) {
@@ -124,5 +128,13 @@ export class PaymentsController {
   @HttpCode(200)
   onramp(@CurrentUser() user: AuthUser, @Body() dto: OnrampDto) {
     return this.payments.onrampLink(user.id, dto.mode, dto.fiat, dto.amount);
+  }
+
+  /** After the LocalRamp pop-up closes: asks LocalRamp where that payment is and records it. */
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('onramp/:reference/check')
+  @HttpCode(200)
+  checkOnramp(@CurrentUser() user: AuthUser, @Param('reference') reference: string) {
+    return this.onrampEvents.checkLocalRamp(user.id, reference);
   }
 }

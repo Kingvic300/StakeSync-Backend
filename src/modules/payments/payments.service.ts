@@ -15,6 +15,7 @@ import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User, Wallet } from '../users/entities/user.entities.js';
 import { ChainWorkerService } from './chain-worker.service.js';
 import { OnrampSession } from './entities/onramp.entities.js';
+import { LocalRampService } from './localramp.service.js';
 import { LedgerEntry, SponsorContribution, type LedgerKind } from './entities/payment.entities.js';
 import { OnrampService } from './onramp.service.js';
 import { chainFailure } from './solana/chain-errors.js';
@@ -38,6 +39,7 @@ const KIND_LABEL: Record<LedgerKind, string> = {
 @Injectable()
 export class PaymentsService {
   private readonly appUrl: string;
+  private readonly provider: 'localramp' | 'onramper';
 
   constructor(
     @InjectRepository(Participant) private readonly participants: Repository<Participant>,
@@ -53,11 +55,13 @@ export class PaymentsService {
     private readonly worker: ChainWorkerService,
     private readonly challengesService: ChallengesService,
     private readonly onramp: OnrampService,
+    private readonly localramp: LocalRampService,
     private readonly settings: SettingsService,
     private readonly events: EventEmitter2,
     config: ConfigService,
   ) {
     this.appUrl = config.get('appUrl')!;
+    this.provider = config.get<'localramp' | 'onramper'>('onrampProvider') ?? 'onramper';
   }
 
   // ---------- wallet (PRD §16, §18) ----------
@@ -301,10 +305,14 @@ export class PaymentsService {
     // A random reference for this link. Onramper sends it back in its webhooks, which is how the
     // transaction finds this person and wallet; it reveals nothing about them on its own.
     const partnerContext = `ss_${randomBytes(18).toString('base64url')}`;
-    const link = this.onramp.widgetUrl({ mode, wallet: wallet.address, partnerContext, fiat, amount, returnUrl: `${this.appUrl}/wallet?onramp=${mode}` });
+    // LocalRamp opens as a pop-up in the app; Onramper as a signed page we redirect to.
+    const result =
+      this.provider === 'localramp'
+        ? { provider: 'localramp' as const, reference: partnerContext, widget: this.localramp.widget({ mode, reference: partnerContext, wallet: wallet.address, fiat: fiat ?? 'NGN', amount, email: user.email }) }
+        : { provider: 'onramper' as const, ...this.onramp.widgetUrl({ mode, wallet: wallet.address, partnerContext, fiat, amount, returnUrl: `${this.appUrl}/wallet?onramp=${mode}` }) };
     await this.onrampSessions.save(
       this.onrampSessions.create({ userId, walletAddress: wallet.address, mode, partnerContext, fiatCurrency: fiat?.toUpperCase() ?? null, requestedAmount: amount?.toFixed(2) ?? null }),
     );
-    return link;
+    return result;
   }
 }

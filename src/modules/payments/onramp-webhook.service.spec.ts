@@ -4,7 +4,7 @@ import { OnrampWebhookService } from './onramp-webhook.service.js';
 const service = (values: Record<string, unknown>) => {
   const config = { get: (k: string) => values[k] } as unknown as ConfigService;
   const unused = null as never;
-  return new OnrampWebhookService(unused, unused, unused, unused, unused, unused, unused, unused, unused, config);
+  return new OnrampWebhookService(unused, unused, unused, unused, unused, unused, unused, unused, unused, unused, config);
 };
 
 describe('Onramper webhook gate', () => {

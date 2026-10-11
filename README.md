@@ -7,7 +7,7 @@ program. NestJS 12, TypeORM, PostgreSQL.
 - **Solana integration:** [docs/solana-integration.md](docs/solana-integration.md).
 - **Verification providers** (all usable on free tiers): [docs/verification-providers.md](docs/verification-providers.md).
 - **Security** (what's in place, how to deploy safely): [docs/security.md](docs/security.md).
-- **Local currency in and out** (Onramper links and webhooks): [docs/onramper.md](docs/onramper.md).
+- **Local currency in and out**: LocalRamp by default ([docs/localramp.md](docs/localramp.md)), or Onramper ([docs/onramper.md](docs/onramper.md)).
 - **Download my data** (`GET /me/export`): [docs/data-export.md](docs/data-export.md).
 
 ## Run it
@@ -34,7 +34,8 @@ What works without which keys:
 | Google, GitHub, WakaTime connections | Their OAuth client id and secret |
 | Staking, sponsoring, claims, escrow | `PLATFORM_SECRET_KEY`, `VERIFIER_SECRET_KEY`, `TREASURY_WALLET`, and the program deployed and initialised |
 | Paying in local currency, cashing out to a bank | `ONRAMPER_API_KEY`, `ONRAMPER_SIGNING_KEY` |
-| Top-ups in money history and their notifications | `ONRAMPER_WEBHOOKS_ENABLED`, `ONRAMPER_WEBHOOK_SECRET` (from Onramper) |
+| Paying in local currency, cashing out to a bank (LocalRamp) | `LOCALRAMP_PUBLIC_KEY`, `LOCALRAMP_SECRET_KEY`; top-ups in money history need `LOCALRAMP_WEBHOOK_TOKEN` |
+| Top-ups in money history and their notifications (Onramper) | `ONRAMPER_WEBHOOKS_ENABLED`, `ONRAMPER_WEBHOOK_SECRET` (from Onramper) |
 | Browser push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` |
 | Photo and proof uploads in production | `CLOUDINARY_URL` (Cloudinary free plan); otherwise saved on the server's disk |
 

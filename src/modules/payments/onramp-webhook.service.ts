@@ -24,6 +24,8 @@ import {
   type OnrampAmounts,
   type OnrampEventData,
 } from './onramp-mapping.js';
+import { fromLocalRampBuyStatus, fromLocalRampWebhook, verifyLocalRampToken } from './localramp.js';
+import { LocalRampService } from './localramp.service.js';
 import { OnrampService, verifyWebhookSignature } from './onramp.service.js';
 import { SolanaService } from './solana/solana.service.js';
 
@@ -63,6 +65,7 @@ export class OnrampWebhookService {
     @InjectRepository(Wallet) private readonly wallets: Repository<Wallet>,
     private readonly db: DataSource,
     private readonly onramp: OnrampService,
+    private readonly localramp: LocalRampService,
     private readonly solana: SolanaService,
     private readonly notifications: NotificationsService,
     private readonly logs: LogsService,
@@ -93,8 +96,48 @@ export class OnrampWebhookService {
     return { received: true };
   }
 
-  /** Inbox insert, idempotent by the payload's hash. Returns null for a repeat delivery. */
-  private async store(raw: Buffer, source: OnrampEvent['source']) {
+  /** A webhook from LocalRamp, checked against the token set in its dashboard. */
+  async receiveLocalRamp(rawBody: Buffer | undefined, token: string | undefined, info: RequestInfo) {
+    const expected = this.localramp.webhookToken;
+    if (!expected) throw new AppError('onramp_webhooks_unconfigured', 'LocalRamp webhooks aren’t configured.', HttpStatus.SERVICE_UNAVAILABLE);
+    if (!rawBody?.length) throw new AppError('invalid_body', 'Expected a JSON body.');
+    if (!verifyLocalRampToken(token, expected)) {
+      this.logs.security('localramp_bad_token', 'LocalRamp webhook token did not match', info, { bytes: rawBody.length, header: Boolean(token) });
+      throw new AppError('invalid_signature', 'Token check failed.', HttpStatus.UNAUTHORIZED);
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      throw new AppError('invalid_body', 'Expected a JSON body.');
+    }
+    const event = payload && typeof payload === 'object' && !Array.isArray(payload) ? fromLocalRampWebhook(payload as Record<string, unknown>, new Date(), this.localramp.codes) : null;
+    // Swaps and sell.initiated don't describe one of our transactions; acknowledge so LocalRamp stops retrying.
+    if (!event) return { received: true };
+    // Deduplicated on the bytes LocalRamp sent, since our translation stamps the time received.
+    const id = await this.store(Buffer.from(JSON.stringify(event)), 'lr_hook', rawBody);
+    if (id) await this.processSafely(id);
+    return { received: true };
+  }
+
+  /**
+   * Asks LocalRamp where a top-up is, e.g. when the person closes the pop-up. Only for the person's
+   * own session, so nobody can probe others' transactions.
+   */
+  async checkLocalRamp(userId: string, reference: string) {
+    const session = await this.sessions.findOneBy({ partnerContext: reference, userId });
+    if (!session) throw new AppError('not_found', 'We couldn’t find that payment.', HttpStatus.NOT_FOUND);
+    if (session.mode !== 'buy') return { state: 'unknown' as const };
+    const data = await this.localramp.buyStatus(reference);
+    const event = fromLocalRampBuyStatus(data, new Date(), this.localramp.codes);
+    if (!event) return { state: 'unknown' as const };
+    const id = await this.store(Buffer.from(JSON.stringify(event)), 'lr_poll');
+    if (id) await this.processSafely(id);
+    return { state: String(event.status) };
+  }
+
+  /** Inbox insert, idempotent by the payload's hash (or `hashOf`'s). Returns null for a repeat delivery. */
+  private async store(raw: Buffer, source: OnrampEvent['source'], hashOf: Buffer = raw) {
     let payload: Record<string, unknown> | null = null;
     try {
       const parsed: unknown = JSON.parse(raw.toString('utf8'));
@@ -114,7 +157,7 @@ export class OnrampWebhookService {
       .insert()
       .values({
         source,
-        bodySha256: sha256Hex(raw),
+        bodySha256: sha256Hex(hashOf),
         payload: kept as never,
         transactionId: e?.ok ? e.event.transactionId : null,
         status: e?.ok ? e.event.rawStatus : null,
@@ -176,7 +219,8 @@ export class OnrampWebhookService {
       } else if (current && current.direction !== e.direction) {
         result = { outcome: 'review', note: `Event says ${e.direction}, stored transaction is ${current.direction}` };
       } else {
-        const evidence = chainCredit !== null || ev.source === 'poll';
+        // Our own authenticated status checks count as evidence; pushed messages need the chain.
+        const evidence = chainCredit !== null || ev.source === 'poll' || ev.source === 'lr_poll';
         const d = decideTransition(current ? { state: current.state, statusDate: current.statusDate } : null, { state: e.state!, statusDate: e.statusDate }, evidence);
         if (d.action === 'apply') {
           const tx = await this.apply(txs, current, e, owner, amounts, chainCredit);
@@ -363,7 +407,7 @@ export class OnrampWebhookService {
   /** Retries events that failed to process and notifications that failed to send. */
   @Cron(CronExpression.EVERY_MINUTE)
   async retry() {
-    if (!this.enabled || this.running) return;
+    if (!(this.enabled || this.localramp?.webhookToken) || this.running) return;
     this.running = true;
     try {
       const due = await this.events
