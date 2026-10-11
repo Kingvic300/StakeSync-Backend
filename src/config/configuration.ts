@@ -84,7 +84,10 @@ export default () => ({
     subject: process.env.VAPID_SUBJECT || 'mailto:hello@stakesync.app',
   },
   storage: {
-    driver: (process.env.STORAGE_DRIVER || 'local') as 'local' | 's3',
+    // Cloudinary as soon as CLOUDINARY_URL is set, unless STORAGE_DRIVER says otherwise.
+    driver: (process.env.STORAGE_DRIVER || (process.env.CLOUDINARY_URL ? 'cloudinary' : 'local')) as 'local' | 's3' | 'cloudinary',
+    /** cloudinary://API_KEY:API_SECRET@CLOUD_NAME (Cloudinary dashboard > API Keys). */
+    cloudinaryUrl: process.env.CLOUDINARY_URL,
     localDir: process.env.STORAGE_LOCAL_DIR || 'uploads',
     publicUrl: process.env.STORAGE_PUBLIC_URL,
     s3: {

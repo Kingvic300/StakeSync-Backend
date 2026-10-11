@@ -33,6 +33,7 @@ What works without which keys:
 | Staking, sponsoring, claims, escrow | `PLATFORM_SECRET_KEY`, `VERIFIER_SECRET_KEY`, `TREASURY_WALLET`, and the program deployed and initialised |
 | Paying in local currency, cashing out to a bank | `ONRAMPER_API_KEY`, `ONRAMPER_SIGNING_KEY` |
 | Browser push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` |
+| Photo and proof uploads in production | `CLOUDINARY_URL` (Cloudinary free plan); otherwise saved on the server's disk |
 
 ## Scripts
 
