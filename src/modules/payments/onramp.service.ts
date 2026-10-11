@@ -34,8 +34,11 @@ export class OnrampService {
     return Boolean(this.apiKey && this.key);
   }
 
-  /** A single-use, signed widget link (valid 15 minutes) for buying or selling USDC. */
-  widgetUrl(input: { mode: 'buy' | 'sell'; wallet: string; userId: string; fiat?: string; amount?: number; returnUrl: string }) {
+  /**
+   * A single-use, signed widget link (valid 15 minutes) for buying or selling USDC. `partnerContext`
+   * is signed with the rest, so the session it names can't be swapped, and Onramper echoes it back.
+   */
+  widgetUrl(input: { mode: 'buy' | 'sell'; wallet: string; partnerContext: string; fiat?: string; amount?: number; returnUrl: string }) {
     if (!this.enabled) {
       throw new AppError('onramp_unavailable', 'Paying in local currency isn’t available yet. You can top up from a Solana wallet instead.', HttpStatus.SERVICE_UNAVAILABLE);
     }
@@ -46,7 +49,7 @@ export class OnrampService {
       onlyCryptos: this.usdcId,
       defaultFiat: (input.fiat ?? this.defaultFiat).toUpperCase(),
       wallets: `${this.usdcId}:${input.wallet}`,
-      partnerContext: input.userId,
+      partnerContext: input.partnerContext,
       successRedirectUrl: input.returnUrl,
       ...(input.amount ? { defaultAmount: String(input.amount) } : {}),
     };

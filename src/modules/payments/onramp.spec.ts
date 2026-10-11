@@ -17,7 +17,7 @@ describe('Onramper V2 signed widget links', () => {
   const onramp = new OnrampService(config);
 
   it('sends USDC on Solana to the person’s own wallet and signs every core field', () => {
-    const { url } = onramp.widgetUrl({ mode: 'buy', wallet: 'So1anaWa11et', userId: 'u1', amount: 15000, returnUrl: 'https://app/wallet' });
+    const { url } = onramp.widgetUrl({ mode: 'buy', wallet: 'So1anaWa11et', partnerContext: 'ss_test', amount: 15000, returnUrl: 'https://app/wallet' });
     const u = new URL(url);
     expect(u.searchParams.get('wallets')).toBe('usdc_sol:So1anaWa11et');
     expect(u.searchParams.get('defaultFiat')).toBe('NGN');
@@ -33,9 +33,15 @@ describe('Onramper V2 signed widget links', () => {
     expect(verify(null, Buffer.from(canonical), publicKey, sig)).toBe(true);
   });
 
+  it('signs the session reference so it can’t be swapped', () => {
+    const u = new URL(onramp.widgetUrl({ mode: 'buy', wallet: 'W', partnerContext: 'ss_session', returnUrl: 'https://x' }).url);
+    expect(u.searchParams.get('partnerContext')).toBe('ss_session');
+    expect(u.searchParams.get('sigV2Fields')!.split(',')).toContain('partnerContext');
+  });
+
   it('makes a new nonce every time (links are single-use)', () => {
-    const a = new URL(onramp.widgetUrl({ mode: 'sell', wallet: 'W', userId: 'u', returnUrl: 'https://x' }).url);
-    const b = new URL(onramp.widgetUrl({ mode: 'sell', wallet: 'W', userId: 'u', returnUrl: 'https://x' }).url);
+    const a = new URL(onramp.widgetUrl({ mode: 'sell', wallet: 'W', partnerContext: 'ss_x', returnUrl: 'https://x' }).url);
+    const b = new URL(onramp.widgetUrl({ mode: 'sell', wallet: 'W', partnerContext: 'ss_x', returnUrl: 'https://x' }).url);
     expect(a.searchParams.get('sigV2Nonce')).not.toBe(b.searchParams.get('sigV2Nonce'));
   });
 });
