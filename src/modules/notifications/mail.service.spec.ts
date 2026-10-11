@@ -22,6 +22,7 @@ describe('MailService (Brevo)', () => {
     const body = JSON.parse(init.body);
     expect(body.sender).toEqual({ name: 'Stake-Sync', email: 'hello@stakesync.app' });
     expect(body.to).toEqual([{ email: 'ada@example.com' }]);
+    expect(body.replyTo).toEqual(body.sender);
     expect(body.htmlContent).toContain('https://app.test/reset-password?token=t');
     expect(body.textContent).toContain('Choose a new password: https://app.test/reset-password?token=t');
   });

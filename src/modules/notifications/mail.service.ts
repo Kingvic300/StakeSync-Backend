@@ -12,8 +12,9 @@ export function parseSender(from: string) {
 }
 
 /**
- * Email through Brevo (free plan: 300 emails a day). The sender address must be verified in Brevo.
- * Without a key, emails are logged in development.
+ * Email through Brevo (free plan: 300 emails a day). The sender must be verified in Brevo: a whole
+ * domain, or a single address (e.g. a Gmail) until there's a domain, in which case Brevo sends from
+ * its shared @brevosend.com domain. Without a key, emails are logged in development.
  */
 @Injectable()
 export class MailService {
@@ -48,6 +49,8 @@ ${link && action ? `<p><a href="${esc(link)}" style="display:inline-block;backgr
         headers: { 'api-key': this.key, 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           sender: this.sender,
+          // Without an authenticated domain Brevo sends from @brevosend.com; replies still reach us.
+          replyTo: this.sender,
           to: [{ email: to }],
           subject,
           htmlContent: html,
