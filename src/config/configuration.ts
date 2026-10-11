@@ -103,12 +103,12 @@ export default () => ({
   mail: {
     /** Brevo v3 API key (not an SMTP key). */
     brevoKey: process.env.BREVO_API_KEY,
-    from: process.env.MAIL_FROM || 'Stake-Sync <hello@stakesync.app>',
+    from: process.env.MAIL_FROM || 'Stake-Sync <stakesync2@gmail.com>',
   },
   push: {
     vapidPublic: process.env.VAPID_PUBLIC_KEY,
     vapidPrivate: process.env.VAPID_PRIVATE_KEY,
-    subject: process.env.VAPID_SUBJECT || 'mailto:hello@stakesync.app',
+    subject: process.env.VAPID_SUBJECT || 'mailto:stakesync2@gmail.com',
   },
   storage: {
     // Cloudinary as soon as CLOUDINARY_URL is set, unless STORAGE_DRIVER says otherwise.

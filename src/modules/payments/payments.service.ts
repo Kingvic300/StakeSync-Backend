@@ -256,7 +256,7 @@ export class PaymentsService {
    */
   async sendUsdc(userId: string, toAddress: string, amountUsd: number) {
     const user = await this.users.findOneByOrFail({ id: userId });
-    if (user.status !== 'active') throw forbidden('Your account is under review, so sending money is paused. Email support@stakesync.app.');
+    if (user.status !== 'active') throw forbidden('Your account is under review, so sending money is paused. Email stakesync2@gmail.com.');
     let to: PublicKey;
     try {
       to = new PublicKey(toAddress);
@@ -299,7 +299,7 @@ export class PaymentsService {
 
   async onrampLink(userId: string, mode: 'buy' | 'sell', fiat?: string, amount?: number) {
     const user = await this.users.findOneByOrFail({ id: userId });
-    if (user.status !== 'active') throw forbidden('Your account is under review, so adding money is paused. Email support@stakesync.app.');
+    if (user.status !== 'active') throw forbidden('Your account is under review, so adding money is paused. Email stakesync2@gmail.com.');
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
     // A random reference for this link. Onramper sends it back in its webhooks, which is how the

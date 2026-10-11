@@ -305,9 +305,9 @@ export class AuthService {
 
   async issue(user: User, ctx: RequestContext, admin = false, mfa = false) {
     if (user.status === 'suspended') {
-      throw new AppError('account_suspended', 'This account is suspended. Email support@stakesync.app and we’ll explain what happens next. Any money in active challenges stays safe in escrow.', HttpStatus.FORBIDDEN);
+      throw new AppError('account_suspended', 'This account is suspended. Email stakesync2@gmail.com and we’ll explain what happens next. Any money in active challenges stays safe in escrow.', HttpStatus.FORBIDDEN);
     }
-    if (user.status === 'closed') throw new AppError('account_closed', 'This account was closed. Email support@stakesync.app to reopen it.', HttpStatus.FORBIDDEN);
+    if (user.status === 'closed') throw new AppError('account_closed', 'This account was closed. Email stakesync2@gmail.com to reopen it.', HttpStatus.FORBIDDEN);
 
     const refresh = randomToken(48);
     const ttlDays = admin ? 1 : this.config.get<number>('auth.refreshTtlDays')!;

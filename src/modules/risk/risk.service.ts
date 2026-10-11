@@ -76,7 +76,7 @@ export class RiskService {
   async assertCanJoin(userId: string, required: VerificationLevel) {
     const user = await this.users.findOneByOrFail({ id: userId });
     if (user.status === 'restricted') {
-      throw new AppError('account_restricted', "Your account is under review, so you can't join new challenges right now. Your existing stakes and payouts aren't affected. Email support@stakesync.app if you have questions.", HttpStatus.FORBIDDEN);
+      throw new AppError('account_restricted', "Your account is under review, so you can't join new challenges right now. Your existing stakes and payouts aren't affected. Email stakesync2@gmail.com if you have questions.", HttpStatus.FORBIDDEN);
     }
     const t = await this.trust(userId);
     if (LEVELS.indexOf(t.level) < LEVELS.indexOf(required)) {

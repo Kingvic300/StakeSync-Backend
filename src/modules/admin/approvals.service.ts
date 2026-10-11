@@ -83,7 +83,7 @@ export class ApprovalsService {
           body:
             status === 'restricted'
               ? "While we review some activity, you can't join new challenges or post in chat. Your stakes and payouts are unaffected. Reply to our email if you think this is a mistake."
-              : 'Email support@stakesync.app to understand what happens next. Money in active challenges stays safe in escrow and is paid out under the rules.',
+              : 'Email stakesync2@gmail.com to understand what happens next. Money in active challenges stays safe in escrow and is paid out under the rules.',
           href: '/profile',
           email: true,
         });

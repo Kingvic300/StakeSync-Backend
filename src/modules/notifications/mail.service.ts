@@ -4,7 +4,7 @@ import { errMsg } from '../../common/errors.js';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-/** "Stake-Sync <hello@stakesync.app>" or a bare address, as Brevo's sender object. */
+/** "Stake-Sync <stakesync2@gmail.com>" or a bare address, as Brevo's sender object. */
 export function parseSender(from: string) {
   const m = from.match(/^\s*(.*?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
   if (m) return { name: m[1].replace(/^"|"$/g, '') || 'Stake-Sync', email: m[2] };
@@ -25,7 +25,7 @@ export class MailService {
 
   constructor(config: ConfigService) {
     this.key = config.get('mail.brevoKey');
-    this.sender = parseSender(config.get('mail.from') ?? 'Stake-Sync <hello@stakesync.app>');
+    this.sender = parseSender(config.get('mail.from') ?? 'Stake-Sync <stakesync2@gmail.com>');
     this.appUrl = config.get('appUrl') ?? '';
   }
 
