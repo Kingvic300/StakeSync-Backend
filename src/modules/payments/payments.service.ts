@@ -75,11 +75,13 @@ export class PaymentsService {
     const claimable = parts.filter((p) => !p.claimed && p.claimable > 0n).reduce((s, p) => s + p.claimable, 0n);
     const forfeited = parts.filter((p) => p.settled).reduce((s, p) => s + (p.completed ? p.penalty : p.stake), 0n);
     const rewards = await this.ledger.createQueryBuilder('l').select('COALESCE(SUM(l.amount), 0)', 'sum').where("l.user_id = :userId AND l.kind = 'reward_claimed'", { userId }).getRawOne<{ sum: string }>();
-    const available = balances.reduce((s, b) => s + (b.usdc ?? 0n), 0n);
     const primary = wallets.find((w) => w.primary) ?? wallets[0];
+    // Stakes and transfers are paid from the main wallet, so that's what's available. null when
+    // the chain couldn't be read, so the app says so instead of showing $0.
+    const main = primary ? balances.find((b) => b.w.id === primary.id)!.usdc : 0n;
     return {
       address: primary ? `${primary.address.slice(0, 4)}…${primary.address.slice(-4)}` : null,
-      available: toUsd(available),
+      available: main === null ? null : toUsd(main),
       locked: toUsd(locked),
       claimable: toUsd(claimable),
       forfeited: toUsd(forfeited),
@@ -102,7 +104,7 @@ export class PaymentsService {
       where: { userId, ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
       order: { createdAt: 'DESC' },
       take: 100,
-    });
+    }).then((list) => list.filter((r) => !(r.status === 'pending' && !r.signature && r.ref?.startsWith('send:')))); // never signed: nothing was sent
     const cs = rows.length ? await this.challenges.findBy({ id: In(rows.map((r) => r.challengeId).filter((x): x is string => Boolean(x))) }) : [];
     return rows.map((r) => ({
       id: r.id,
@@ -286,7 +288,10 @@ export class PaymentsService {
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw notFound('wallet');
     try {
-      if (!(await this.solana.confirmExternal(signature))) return { status: 'pending' as const };
+      if (!(await this.solana.confirmExternal(signature))) {
+        await this.ledger.update({ id: row.id }, { signature }); // shows in history as pending, not lost
+        return { status: 'pending' as const };
+      }
     } catch (e) {
       await this.ledger.update({ id: row.id }, { status: 'failed', signature });
       throw chainFailure(e);
