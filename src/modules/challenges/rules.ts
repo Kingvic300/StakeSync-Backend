@@ -70,7 +70,12 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
       countUnit: c.countUnit,
     },
     stake: { mode: c.stakeMode, minUsdc: toUsd(c.stakeMin), maxUsdc: toUsd(c.stakeMax) },
-    strikes: { structure: c.penaltyPreset, free: c.freeStrikes, penaltyStepsPercent: c.penaltiesBps.map((b) => b / 100) },
+    strikes: {
+      structure: c.penaltyPreset,
+      free: c.freeStrikes,
+      penaltyStepsPercent: c.penaltiesBps.map((b) => b / 100),
+      ...(c.stakeMode === 'none' && c.mode === 'days' ? { afterLastStrike: 'The next miss after your free strikes takes you out of the challenge.' } : {}),
+    },
     freeze: { allowed: c.freezePeriods > 0, periods: c.freezePeriods },
     rewards: { sponsorPledgeUsdc: toUsd(c.sponsorPledge), distribution: distributionText(c), forfeitsToFinishers: c.forfeitsToFinishers },
     fees: { joinPercent: c.joinFeeBps / 100, platformSharePercent: c.feeBps / 100, summary: feesText(c) },

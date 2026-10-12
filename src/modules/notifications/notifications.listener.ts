@@ -98,6 +98,17 @@ export class NotificationsListener {
       .createQueryBuilder('v')
       .where("v.participant_id = :pid AND v.state IN ('failed', 'disputed') AND v.period <= :period", { pid: p.id, period: e.period })
       .getCount();
+    if (c.mode === 'days' && c.stakeMode === 'none' && nth > allowed) {
+      if (nth > allowed + 1) return; // already told them
+      return this.notifications.notify(p.userId, {
+        kind: 'penalty',
+        title: `You're out of ${c.title}`,
+        body: `${c.title}. You missed day ${e.period + 1} with no strikes left, so you're out and we've stopped checking your days. If our check was wrong, dispute it and you'll be back in.`,
+        href: '/disputes',
+        dedupeKey: `out:${p.id}`,
+        email: true,
+      });
+    }
     if (c.mode === 'count' || nth > allowed) {
       if (c.mode === 'days' && nth > allowed + 1) return; // already told them
       return this.notifications.notify(p.userId, {
@@ -114,7 +125,7 @@ export class NotificationsListener {
       return this.notifications.notify(p.userId, {
         kind: 'strike',
         title: `You used a strike on day ${e.period + 1}`,
-        body: `${c.title}. ${left ? `${left} strike${left === 1 ? '' : 's'} left before penalties start.` : 'No strikes left: the next miss costs part of your stake.'} Wrong? Dispute it.`,
+        body: `${c.title}. ${left ? `${left} strike${left === 1 ? '' : 's'} left${c.stakeMode === 'none' ? '' : ' before penalties start'}.` : c.stakeMode === 'none' ? 'No strikes left: the next miss takes you out.' : 'No strikes left: the next miss costs part of your stake.'} Wrong? Dispute it.`,
         href,
         dedupeKey: key,
       });

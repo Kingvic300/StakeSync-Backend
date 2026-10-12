@@ -69,7 +69,7 @@ export class DisputesService {
   async open(userId: string, slug: string, day: number, reason: string, links: string[], images: Buffer[]) {
     const c = await this.challengesService.bySlug(slug);
     const p = await this.participants.findOneBy({ challengeId: c.id, userId });
-    if (!p || !['active'].includes(p.status)) throw notFound('participation');
+    if (!p || p.settled || !['active', 'failed'].includes(p.status)) throw notFound('participation');
     const period = day - 1;
     const v = await this.verifications.findOneBy({ participantId: p.id, period });
     if (!v || v.state !== 'failed') throw new AppError('not_disputable', 'Only a day marked missed can be disputed.');

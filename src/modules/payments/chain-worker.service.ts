@@ -283,7 +283,7 @@ export class ChainWorkerService {
     if (!chain) return;
     if (chain.openDisputes > 0) return;
     if (chain.status.open) {
-      const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+      const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'failed']), settled: false });
       const unsettled: Participant[] = [];
       for (const p of ps) {
         const cp = await this.solana.fetchParticipant(pda, new PublicKey(p.wallet!));
@@ -312,7 +312,7 @@ export class ChainWorkerService {
     const chain = (await this.solana.fetchChallenge(pda))!;
     if (!chain.status.settled) return;
     const reward = BigInt(chain.rewardPerFinisher.toString());
-    const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+    const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'failed']), settled: false });
     for (const p of ps) {
       const cp = await this.solana.fetchParticipant(pda, new PublicKey(p.wallet!));
       if (!cp) continue;

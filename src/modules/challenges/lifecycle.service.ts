@@ -94,7 +94,8 @@ export class LifecycleService {
       if (new Date() < settleAfter(c)) continue;
       const open = await this.verifications.countBy({ challengeId: c.id, state: In(['pending', 'unavailable', 'disputed']) });
       if (open || !(await this.verification.isComplete(c))) continue;
-      const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+      // 'failed' and unsettled: struck out of a no-stake challenge before the end.
+      const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'failed']), settled: false });
       let finishers = 0;
       let forfeited = 0n;
       for (const p of ps) {

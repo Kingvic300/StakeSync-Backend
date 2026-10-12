@@ -343,7 +343,22 @@ export class VerificationService {
       .groupBy('v.state')
       .getRawMany();
     const n = (s: ProofState) => Number(rows.find((r) => r.state === s)?.n ?? 0);
-    await this.participants.update({ id: participantId }, { verifiedCount: n('verified'), missedCount: n('failed') + n('disputed'), excusedCount: n('excused') });
+    const missed = n('failed') + n('disputed');
+    await this.participants.update({ id: participantId }, { verifiedCount: n('verified'), missedCount: missed, excusedCount: n('excused') });
+    await this.strikeOut(participantId, missed);
+  }
+
+  /**
+   * No-stake day-by-day challenges have no penalty to pay, so a miss past the allowed ones takes
+   * you out: checks stop and you settle as not completed. A won dispute brings you back.
+   */
+  private async strikeOut(participantId: string, missed: number) {
+    const p = await this.participants.findOne({ where: { id: participantId }, relations: { challenge: true } });
+    const c = p?.challenge;
+    if (!p || !c || p.settled || c.stakeMode !== 'none' || c.mode !== 'days') return;
+    const out = missed > c.periodCount - c.requiredPeriods;
+    if (out && p.status === 'active') await this.participants.update({ id: p.id, status: 'active' }, { status: 'failed' });
+    else if (!out && p.status === 'failed') await this.participants.update({ id: p.id, status: 'failed', settled: false }, { status: 'active' });
   }
 
   /** The same commit, transaction, program or photo used as proof by two accounts (PRD §11). */

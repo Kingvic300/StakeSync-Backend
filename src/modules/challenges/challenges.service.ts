@@ -136,8 +136,11 @@ export class ChallengesService {
 
     // Count mode maps onto the escrow as daily periods where only the final result is recorded,
     // and reaching the target is required. Strikes and freezes apply to day-by-day challenges.
-    const required = days ? dto.required! : dto.duration;
-    const freeStrikes = days ? Math.min(preset.freeStrikes, dto.duration - required) : 0;
+    const asked = days ? dto.required! : dto.duration;
+    const freeStrikes = days ? Math.min(preset.freeStrikes, dto.duration - asked) : 0;
+    // With no stake there is no penalty to pay, so a miss past the free strikes puts you out.
+    // Raising the required days keeps the program's completion rule in step with that.
+    const required = days && dto.stakeMode === 'none' ? dto.duration - freeStrikes : asked;
     const ladder = days ? ladderBps(preset.penalties) : [0, 0, 0];
     const freezePeriods = days && dto.freeze ? (dto.freezeDays ?? 2) : 0;
     const onChain = dto.stakeMode !== 'none' || pledge > 0n;
