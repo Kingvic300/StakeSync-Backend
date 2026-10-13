@@ -1,8 +1,10 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { randomCode } from '../../common/crypto.js';
 import { openImage } from '../../common/images.js';
+import { PERMISSIONS } from '../../common/auth.js';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { toUsd } from '../../common/money.js';
 import { AuditService } from '../../core/audit.service.js';
@@ -42,7 +44,13 @@ export class OrganizationsService {
     private readonly notifications: NotificationsService,
     private readonly mail: MailService,
     private readonly audit: AuditService,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.adminUrl = (config.get<string>('adminUrl') ?? '').replace(/\/$/, '');
+  }
+
+  private readonly adminUrl: string;
+  private readonly log = new Logger('Organizations');
 
   private async bySlug(slug: string) {
     const o = await this.orgs.findOneBy({ slug });
@@ -95,7 +103,26 @@ export class OrganizationsService {
       }),
     );
     await this.members.save(this.members.create({ orgId: o.id, userId, role: 'Owner' }));
+    await this.alertReviewers(o, user.name).catch((e) => this.log.warn(`Org review alert failed: ${e instanceof Error ? e.message : e}`));
     return this.view(o, userId);
+  }
+
+  /** Tell the admins who can approve organizations that one is waiting, in-app and by email. */
+  private async alertReviewers(o: Organization, applicant: string) {
+    const reviewers = await this.users.findBy({ adminRole: In([...PERMISSIONS.approve_orgs]) });
+    if (!reviewers.length) return;
+    await this.notifications.notifyMany(
+      reviewers.map((u) => u.id),
+      {
+        kind: 'problem',
+        title: `New organization to verify: ${o.name}`,
+        body: `${applicant} applied for ${o.name} (${o.kind}). It can’t host challenges until it’s approved.`,
+        href: `${this.adminUrl}/organizations`,
+        dedupeKey: `org-review:${o.id}`,
+        email: true,
+        emailAction: 'Review in admin',
+      },
+    );
   }
 
   /** `knownRole`: the viewer's role when the caller already has it, to skip looking it up. */
