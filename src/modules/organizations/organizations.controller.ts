@@ -170,6 +170,11 @@ export class OrganizationsController {
     return this.orgs.dashboard(user.id, slug);
   }
 
+  @Get('orgs/:slug/sponsorships')
+  sponsorships(@CurrentUser() user: AuthUser, @Param('slug') slug: string) {
+    return this.orgs.sponsorships(user.id, slug);
+  }
+
   @Get('orgs/:slug/announcements')
   announcements(@CurrentUser() user: AuthUser, @Param('slug') slug: string) {
     return this.orgs.listAnnouncements(user.id, slug);

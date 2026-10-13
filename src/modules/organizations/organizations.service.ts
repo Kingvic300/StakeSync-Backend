@@ -312,6 +312,30 @@ export class OrganizationsService {
     return rows.map((r) => ({ id: r.id, challengeId: cs.find((c) => c.id === r.challengeId)?.slug ?? null, body: r.body, at: r.createdAt.toISOString(), pinned: r.pinned, reach: r.reach }));
   }
 
+  /** Confirmed contributions made on the organization's behalf, newest first. */
+  async sponsorships(userId: string, slug: string) {
+    const { o } = await this.require(slug, userId, MANAGE);
+    const rows = await this.sponsors.find({ where: { orgId: o.id, status: 'confirmed' }, order: { createdAt: 'DESC' }, take: 200 });
+    if (!rows.length) return [];
+    const [cs, us] = await Promise.all([
+      this.challenges.findBy({ id: In([...new Set(rows.map((r) => r.challengeId))]) }),
+      this.users.findBy({ id: In([...new Set(rows.map((r) => r.sponsorUserId))]) }),
+    ]);
+    return rows.map((r) => {
+      const c = cs.find((x) => x.id === r.challengeId)!;
+      return {
+        id: r.id,
+        challengeId: c.slug,
+        title: c.title,
+        status: c.status,
+        amount: toUsd(r.amount),
+        by: person(us.find((u) => u.id === r.sponsorUserId)!),
+        at: r.createdAt.toISOString(),
+        reclaimed: r.reclaimed,
+      };
+    });
+  }
+
   /** Results export (PRD §14): one row per participant. */
   async exportResults(userId: string, slug: string, challengeSlug: string) {
     const { o } = await this.require(slug, userId, MANAGE);
