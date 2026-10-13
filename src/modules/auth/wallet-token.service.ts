@@ -5,6 +5,21 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 const b64url = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 
 /**
+ * Hosting dashboards mangle multi-line PEMs: quotes kept, newlines as literal "\n" or squashed to
+ * spaces. Rebuilds a valid PEM from any of those, or from the PEM base64-encoded as one line.
+ */
+export function normalizePem(raw: string): string {
+  let s = raw.trim().replace(/^["']|["']$/g, '').replace(/\\n/g, '\n').trim();
+  if (!s.includes('-----BEGIN') && /^[A-Za-z0-9+/=\s]+$/.test(s)) {
+    s = Buffer.from(s.replace(/\s/g, ''), 'base64').toString('utf8').trim();
+  }
+  const m = s.match(/-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/);
+  if (!m) return s;
+  const body = m[2].replace(/\s/g, '').match(/.{1,64}/g)?.join('\n') ?? '';
+  return `-----BEGIN ${m[1]}-----\n${body}\n-----END ${m[1]}-----\n`;
+}
+
+/**
  * Short-lived ES256 tokens that let the embedded-wallet provider (Privy) trust our sign-in, so
  * people get a wallet without logging in twice. Privy checks them against our public key (JWKS).
  * They can't be used with our own API, which only accepts its HS256 session tokens.
@@ -18,8 +33,11 @@ export class WalletTokenService {
   constructor(config: ConfigService) {
     const pem = config.get<string>('walletAuth.privateKey');
     if (pem) {
-      // Accepts the PEM as-is or with literal "\n" (handy in .env files).
-      this.key = createPrivateKey(pem.replace(/\\n/g, '\n'));
+      try {
+        this.key = createPrivateKey(normalizePem(pem));
+      } catch {
+        throw new Error('WALLET_AUTH_PRIVATE_KEY is not a readable PEM private key (check it was pasted in full)');
+      }
     } else {
       new Logger('WalletToken').warn('WALLET_AUTH_PRIVATE_KEY missing: using a temporary key, so embedded-wallet sign-in breaks after every restart.');
       this.key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
