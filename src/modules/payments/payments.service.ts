@@ -68,13 +68,19 @@ export class PaymentsService {
 
   /** Separate buckets, as PRD §18 requires: available, locked stakes, claimable, forfeited. */
   async summary(userId: string) {
-    const wallets = await this.wallets.find({ where: { userId }, order: { primary: 'DESC', createdAt: 'ASC' } });
-    const balances = await Promise.all(wallets.map(async (w) => ({ w, usdc: await this.solana.usdcBalance(new PublicKey(w.address)).catch(() => null) })));
-    const parts = await this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true } });
+    // On-chain balances need the wallets first; the stake and reward totals don't, so they load meanwhile.
+    const onChain = this.wallets
+      .find({ where: { userId }, order: { primary: 'DESC', createdAt: 'ASC' } })
+      .then((ws) => Promise.all(ws.map(async (w) => ({ w, usdc: await this.solana.usdcBalance(new PublicKey(w.address)).catch(() => null) }))));
+    const [balances, parts, rewards] = await Promise.all([
+      onChain,
+      this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true } }),
+      this.ledger.createQueryBuilder('l').select('COALESCE(SUM(l.amount), 0)', 'sum').where("l.user_id = :userId AND l.kind = 'reward_claimed'", { userId }).getRawOne<{ sum: string }>(),
+    ]);
+    const wallets = balances.map((b) => b.w);
     const locked = parts.filter((p) => p.status === 'active' && !p.settled).reduce((s, p) => s + p.stake, 0n);
     const claimable = parts.filter((p) => !p.claimed && p.claimable > 0n).reduce((s, p) => s + p.claimable, 0n);
     const forfeited = parts.filter((p) => p.settled).reduce((s, p) => s + (p.completed ? p.penalty : p.stake), 0n);
-    const rewards = await this.ledger.createQueryBuilder('l').select('COALESCE(SUM(l.amount), 0)', 'sum').where("l.user_id = :userId AND l.kind = 'reward_claimed'", { userId }).getRawOne<{ sum: string }>();
     const primary = wallets.find((w) => w.primary) ?? wallets[0];
     // Stakes and transfers are paid from the main wallet, so that's what's available. null when
     // the chain couldn't be read, so the app says so instead of showing $0.

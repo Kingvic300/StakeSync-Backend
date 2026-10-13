@@ -109,6 +109,8 @@ export class OrganizationsController {
     return this.orgs.mine(user.id);
   }
 
+  // Join codes are guessable by brute force.
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
   @Post('orgs/join')
   join(@CurrentUser() user: AuthUser, @Body() dto: CodeDto) {
     return this.orgs.join(user.id, dto.code);
@@ -125,6 +127,7 @@ export class OrganizationsController {
     return this.orgs.update(user.id, slug, dto);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
   @Post('orgs/:slug/avatar')
   @UseInterceptors(FileInterceptor('file'))
   avatar(@CurrentUser() user: AuthUser, @Param('slug') slug: string, @UploadedFile(image) file: Express.Multer.File) {
@@ -154,6 +157,7 @@ export class OrganizationsController {
     return this.orgs.removeMember(user.id, slug, handle);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 3600_000 } })
   @Post('orgs/:slug/invite-code')
   rotate(@CurrentUser() user: AuthUser, @Param('slug') slug: string) {
     return this.orgs.rotateInvite(user.id, slug);

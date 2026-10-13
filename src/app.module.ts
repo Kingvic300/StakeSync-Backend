@@ -29,8 +29,12 @@ import { VerificationModule } from './modules/verification/verification.module.j
     ConfigModule.forRoot({ isGlobal: true, load: [configuration] }),
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
-    // Default: 120 requests a minute per client; sensitive routes set tighter limits (PRD §30).
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+    // Per signed-in person (or IP): 120 requests a minute, and no more than 40 in any 10 seconds so a
+    // script can't spend the whole minute at once. Sensitive routes set tighter "default" limits (PRD §30).
+    ThrottlerModule.forRoot([
+      { name: 'burst', ttl: 10_000, limit: 40 },
+      { name: 'default', ttl: 60_000, limit: 120 },
+    ]),
     DatabaseModule,
     CoreModule,
     SolanaModule,

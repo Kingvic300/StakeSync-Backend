@@ -259,11 +259,11 @@ export class AdminController {
 
   @Admin('review_proof')
   @Get('reviews/:id/file')
-  async reviewFile(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
-    const data = await this.proofs.file(id, { id: user.id, admin: true });
-    res.setHeader('Content-Type', 'image/jpeg');
+  async reviewFile(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('part') part: string | undefined, @Res() res: Response) {
+    const f = await this.proofs.file(id, { id: user.id, admin: true }, part === 'clip' ? 'clip' : 'main');
+    res.setHeader('Content-Type', f.mime);
     res.setHeader('Cache-Control', 'private, no-store');
-    res.send(data);
+    res.send(f.data);
   }
 
   @Admin('review_proof')

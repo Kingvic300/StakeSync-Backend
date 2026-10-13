@@ -74,6 +74,8 @@ export class PaymentsController {
     return this.payments.claim(user.id, id);
   }
 
+  // Each confirmation reads the transaction from Solana.
+  @Throttle({ default: { limit: 30, ttl: 600_000 } })
   @Post('claims/:challengeId/confirm')
   confirmClaim(@CurrentUser() user: AuthUser, @Param('challengeId') id: string, @Body() dto: SignatureDto) {
     return this.payments.confirmClaim(user.id, id, dto.signature);
@@ -85,6 +87,7 @@ export class PaymentsController {
     return this.payments.sponsor(user.id, id, dto.amount, dto.org);
   }
 
+  @Throttle({ default: { limit: 30, ttl: 600_000 } })
   @Post('sponsorships/:id/confirm')
   confirmSponsor(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SignatureDto) {
     return this.payments.confirmSponsor(id, dto.signature, user.id);
@@ -100,6 +103,7 @@ export class PaymentsController {
     return this.payments.reclaimSponsorship(user.id, id);
   }
 
+  @Throttle({ default: { limit: 30, ttl: 600_000 } })
   @Post('sponsorships/:id/reclaim/confirm')
   confirmReclaim(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SignatureDto) {
     return this.payments.confirmReclaim(user.id, id, dto.signature);
@@ -114,6 +118,7 @@ export class PaymentsController {
     return this.payments.sendUsdc(user.id, dto.to, dto.amount);
   }
 
+  @Throttle({ default: { limit: 30, ttl: 600_000 } })
   @Post('send/confirm')
   @HttpCode(200)
   confirmSend(@CurrentUser() user: AuthUser, @Body() dto: SendConfirmDto) {

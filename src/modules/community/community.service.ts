@@ -57,20 +57,24 @@ export class CommunityService {
 
   async list(slug: string, userId: string, before?: string) {
     const { c } = await this.access(slug, userId);
-    const rows = await this.messages.find({
-      where: { challengeId: c.id, hiddenAt: IsNull(), ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
-      order: { createdAt: 'DESC' },
-      take: 50,
-    });
-    const pinned = before ? [] : await this.messages.find({ where: { challengeId: c.id, pinned: true, hiddenAt: IsNull() }, order: { createdAt: 'DESC' }, take: 5 });
+    const [rows, pinned] = await Promise.all([
+      this.messages.find({
+        where: { challengeId: c.id, hiddenAt: IsNull(), ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
+        order: { createdAt: 'DESC' },
+        take: 50,
+      }),
+      before ? [] : this.messages.find({ where: { challengeId: c.id, pinned: true, hiddenAt: IsNull() }, order: { createdAt: 'DESC' }, take: 5 }),
+    ]);
     const all = [...new Map([...pinned, ...rows].map((m) => [m.id, m])).values()];
     return { items: await this.views(all, userId), hasMore: rows.length === 50 };
   }
 
   async views(list: Message[], viewerId: string) {
     if (!list.length) return [];
-    const users = await this.users.findBy({ id: In([...new Set(list.map((m) => m.authorId))]) });
-    const reacts = await this.reactions.findBy({ messageId: In(list.map((m) => m.id)) });
+    const [users, reacts] = await Promise.all([
+      this.users.findBy({ id: In([...new Set(list.map((m) => m.authorId))]) }),
+      this.reactions.findBy({ messageId: In(list.map((m) => m.id)) }),
+    ]);
     return list.map((m) => {
       const mine = reacts.filter((r) => r.messageId === m.id);
       const grouped = new Map<string, { emoji: string; count: number; mine?: boolean }>();

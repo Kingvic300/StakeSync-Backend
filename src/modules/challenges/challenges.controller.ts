@@ -104,6 +104,8 @@ export class ChallengesController {
     return this.challenges.update(user.id, id, dto);
   }
 
+  // Images are resized on the server.
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
   @Post('challenges/:id/banner')
   @UseInterceptors(FileInterceptor('file'))
   banner(@Param('id') id: string, @CurrentUser() user: AuthUser, @UploadedFile(image) file: Express.Multer.File) {
@@ -154,6 +156,8 @@ export class ChallengesController {
   }
 
   @OptionalAuth()
+  // Invite codes are guessable by brute force: a person needs a handful, not thousands.
+  @Throttle({ default: { limit: 30, ttl: 600_000 } })
   @Get('invites/:code')
   invite(@Param('code') code: string) {
     return this.challenges.resolveInvite(code);

@@ -15,7 +15,7 @@ export class OnrampWebhookController {
    * we don't use. Onramper sends from shared addresses, hence the higher per-IP limit.
    */
   @Public()
-  @Throttle({ default: { limit: 600, ttl: 60_000 } })
+  @Throttle({ default: { limit: 600, ttl: 60_000 }, burst: { limit: 200, ttl: 10_000 } })
   @Post('webhook')
   @HttpCode(200)
   receive(@Req() req: RawBodyRequest<Request>, @Headers('x-onramper-webhook-signature') signature?: string) {
@@ -24,7 +24,7 @@ export class OnrampWebhookController {
 
   /** Transaction updates from LocalRamp, authenticated by the token set in its dashboard. */
   @Public()
-  @Throttle({ default: { limit: 600, ttl: 60_000 } })
+  @Throttle({ default: { limit: 600, ttl: 60_000 }, burst: { limit: 200, ttl: 10_000 } })
   @Post('localramp/webhook')
   @HttpCode(200)
   receiveLocalRamp(@Req() req: RawBodyRequest<Request>, @Headers('localramp-webhook-token') token?: string) {

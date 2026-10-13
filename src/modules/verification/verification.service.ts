@@ -80,6 +80,7 @@ export class VerificationService {
     this.running = true;
     try {
       await this.proofService.approveOverdue();
+      await this.proofService.purgeOldVideos();
       await this.runDays();
       await this.runCounts();
     } catch (e) {

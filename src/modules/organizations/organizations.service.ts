@@ -55,9 +55,21 @@ export class OrganizationsService {
     return (await this.members.findOneBy({ orgId, userId }))?.role ?? null;
   }
 
+  /** The organization and your role in it, in one query. */
+  private async withRole(slug: string, userId: string) {
+    const { entities, raw } = await this.orgs
+      .createQueryBuilder('o')
+      .leftJoin(OrgMember, 'm', 'm.org_id = o.id AND m.user_id = :userId', { userId })
+      .addSelect('m.role', 'member_role')
+      .where('o.slug = :slug', { slug })
+      .getRawAndEntities<{ member_role: OrgRole | null }>();
+    const o = entities[0];
+    if (!o || o.verification === 'rejected') throw notFound('organization');
+    return { o, role: raw[0]?.member_role ?? null };
+  }
+
   private async require(slug: string, userId: string, allowed: OrgRole[]) {
-    const o = await this.bySlug(slug);
-    const role = await this.role(o.id, userId);
+    const { o, role } = await this.withRole(slug, userId);
     if (!role || !allowed.includes(role)) throw forbidden(`Only ${allowed.join(', ').toLowerCase()}s can do this.`);
     return { o, role };
   }
@@ -86,9 +98,10 @@ export class OrganizationsService {
     return this.view(o, userId);
   }
 
-  async view(o: Organization, viewerId?: string) {
-    const role = await this.role(o.id, viewerId);
-    const [members, challenges, sponsored] = await Promise.all([
+  /** `knownRole`: the viewer's role when the caller already has it, to skip looking it up. */
+  async view(o: Organization, viewerId?: string, knownRole?: OrgRole | null) {
+    const [role, members, challenges, sponsored] = await Promise.all([
+      knownRole !== undefined ? knownRole : this.role(o.id, viewerId),
       this.members.countBy({ orgId: o.id }),
       this.challenges.find({ where: { orgId: o.id }, order: { startsAt: 'DESC' } }),
       this.sponsors.createQueryBuilder('s').select('COALESCE(SUM(s.amount), 0)', 'sum').where("s.org_id = :id AND s.status = 'confirmed'", { id: o.id }).getRawOne<{ sum: string }>(),
@@ -114,14 +127,17 @@ export class OrganizationsService {
   }
 
   async get(slug: string, viewerId?: string) {
-    return this.view(await this.bySlug(slug), viewerId);
+    if (!viewerId) return this.view(await this.bySlug(slug));
+    const { o, role } = await this.withRole(slug, viewerId);
+    return this.view(o, viewerId, role);
   }
 
   async mine(userId: string) {
     const ms = await this.members.findBy({ userId });
     if (!ms.length) return [];
     const os = await this.orgs.findBy({ id: In(ms.map((m) => m.orgId)) });
-    return Promise.all(os.filter((o) => o.verification !== 'rejected').map((o) => this.view(o, userId)));
+    // Your role is already known from the membership, so each view skips that lookup.
+    return Promise.all(os.filter((o) => o.verification !== 'rejected').map((o) => this.view(o, userId, ms.find((m) => m.orgId === o.id)!.role)));
   }
 
   async directory() {
@@ -166,12 +182,17 @@ export class OrganizationsService {
   }
 
   async listMembers(userId: string, slug: string) {
-    const o = await this.bySlug(slug);
-    if (!(await this.role(o.id, userId))) throw forbidden('Only members can see the member list.');
-    const ms = await this.members.find({ where: { orgId: o.id }, order: { createdAt: 'ASC' } });
-    const users = ms.length ? await this.users.findBy({ id: In(ms.map((m) => m.userId)) }) : [];
-    const orgChallenges = await this.challenges.findBy({ orgId: o.id });
-    const parts = orgChallenges.length && ms.length ? await this.participants.findBy({ challengeId: In(orgChallenges.map((c) => c.id)), userId: In(ms.map((m) => m.userId)) }) : [];
+    const { o, role } = await this.withRole(slug, userId);
+    const [ms, orgChallenges] = await Promise.all([
+      this.members.find({ where: { orgId: o.id }, order: { createdAt: 'ASC' } }),
+      this.challenges.find({ where: { orgId: o.id }, select: { id: true } }),
+    ]);
+    if (!role) throw forbidden('Only members can see the member list.');
+    const ids = ms.map((m) => m.userId);
+    const [users, parts] = await Promise.all([
+      ids.length ? this.users.findBy({ id: In(ids) }) : [],
+      orgChallenges.length && ids.length ? this.participants.findBy({ challengeId: In(orgChallenges.map((c) => c.id)), userId: In(ids) }) : [],
+    ]);
     return ms.map((m) => {
       const mine = parts.filter((p) => p.userId === m.userId && p.status !== 'pending');
       const finished = mine.filter((p) => p.completed !== null);
@@ -240,27 +261,65 @@ export class OrganizationsService {
   // ---------- dashboard (PRD §14) ----------
 
   async dashboard(userId: string, slug: string) {
-    const { o } = await this.require(slug, userId, MODERATE);
+    const { o, role } = await this.require(slug, userId, MODERATE);
     const challenges = await this.challenges.find({ where: { orgId: o.id }, order: { startsAt: 'DESC' } });
     const live = challenges.filter((c) => c.status === 'live' || c.status === 'settling');
-    const parts = live.length ? await this.participants.findBy({ challengeId: In(live.map((c) => c.id)), status: In(['active', 'completed', 'failed']) }) : [];
+    const liveIds = live.map((c) => c.id);
+    // Everything below depends only on the challenge list, so it loads in one round trip.
+    const [parts, org, views, verifiedDays] = await Promise.all([
+      liveIds.length ? this.participants.findBy({ challengeId: In(liveIds), status: In(['active', 'completed', 'failed']) }) : [],
+      this.view(o, userId, role),
+      this.challengesService.views(challenges),
+      // Verified results per challenge and day, for the last six days (one grouped query, not one per day).
+      liveIds.length
+        ? this.verifications
+            .createQueryBuilder('v')
+            .select('v.challenge_id', 'challengeId')
+            .addSelect('v.period', 'period')
+            .addSelect('COUNT(*)::int', 'n')
+            .where("v.challenge_id IN (:...ids) AND v.state = 'verified'", { ids: liveIds })
+            .groupBy('v.challenge_id')
+            .addGroupBy('v.period')
+            .getRawMany<{ challengeId: string; period: number; n: number }>()
+        : [],
+    ]);
     let onTrack = 0;
     let atRisk = 0;
     let out = 0;
-    const risky: { person: ReturnType<typeof person>; challengeId: string; strikesUsed: number; lastVerified: string | null }[] = [];
-    const users = parts.length ? await this.users.findBy({ id: In([...new Set(parts.map((p) => p.userId))]) }) : [];
+    const riskyParts: { p: (typeof parts)[number]; c: Challenge }[] = [];
     for (const p of parts) {
       const c = live.find((x) => x.id === p.challengeId)!;
       const allowed = c.periodCount - c.requiredPeriods;
       if (p.status === 'failed' || p.missedCount > allowed) out++;
       else if (allowed - p.missedCount <= 1 || (c.freeStrikes > 0 && p.missedCount >= c.freeStrikes)) {
         atRisk++;
-        if (risky.length < 50) {
-          const last = await this.verifications.findOne({ where: { participantId: p.id, state: 'verified' }, order: { period: 'DESC' } });
-          risky.push({ person: person(users.find((u) => u.id === p.userId)!), challengeId: c.slug, strikesUsed: Math.min(p.missedCount, c.freeStrikes), lastVerified: last?.decidedAt?.toISOString().slice(0, 10) ?? null });
-        }
+        if (riskyParts.length < 50) riskyParts.push({ p, c });
       } else onTrack++;
     }
+    // People and their last verified day for the at-risk list, both in one round trip.
+    const ids = riskyParts.map((r) => r.p.id);
+    const [users, lastRows] = await Promise.all([
+      riskyParts.length ? this.users.findBy({ id: In([...new Set(riskyParts.map((r) => r.p.userId))]) }) : [],
+      ids.length
+        ? this.verifications
+            .createQueryBuilder('v')
+            .select('DISTINCT ON (v.participant_id) v.participant_id', 'participantId')
+            .addSelect('v.decided_at', 'decidedAt')
+            .where("v.participant_id IN (:...ids) AND v.state = 'verified'", { ids })
+            .orderBy('v.participant_id')
+            .addOrderBy('v.period', 'DESC')
+            .getRawMany<{ participantId: string; decidedAt: Date | null }>()
+        : [],
+    ]);
+    const risky = riskyParts.map(({ p, c }) => {
+      const last = lastRows.find((r) => r.participantId === p.id)?.decidedAt ?? null;
+      return {
+        person: person(users.find((u) => u.id === p.userId)!),
+        challengeId: c.slug,
+        strikesUsed: Math.min(p.missedCount, c.freeStrikes),
+        lastVerified: last ? new Date(last).toISOString().slice(0, 10) : null,
+      };
+    });
     // Share of active participants verified on each of the last six days.
     const daily: number[] = [];
     for (let back = 6; back >= 1; back--) {
@@ -271,16 +330,15 @@ export class OrganizationsService {
         if (cur === null) continue;
         const period = cur - back;
         if (period < 0) continue;
-        const n = parts.filter((p) => p.challengeId === c.id && p.status === 'active').length;
-        total += n;
-        done += await this.verifications.countBy({ challengeId: c.id, period, state: 'verified' });
+        total += parts.filter((p) => p.challengeId === c.id && p.status === 'active').length;
+        done += verifiedDays.find((r) => r.challengeId === c.id && Number(r.period) === period)?.n ?? 0;
       }
       daily.push(total ? Math.round((done / total) * 100) : 0);
     }
     return {
-      org: await this.view(o, userId),
+      org,
       stats: { active: parts.filter((p) => p.status === 'active').length, onTrack, atRisk, out, dailyCompletion: daily },
-      challenges: await this.challengesService.views(challenges),
+      challenges: views,
       atRisk: risky,
     };
   }

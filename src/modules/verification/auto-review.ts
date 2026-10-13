@@ -53,7 +53,16 @@ export function reviewAgainstRules(p: ProofSubmission, c: Challenge, image?: Ima
     detail: `Sent ${fmt(p.createdAt)}; day ${day} runs ${fmt(from)} to ${fmt(to)}`,
   });
 
-  if (p.kind === 'photo') {
+  if (p.kind === 'photo' && p.payload?.media === 'video') {
+    const secs = p.durationSec ?? 0;
+    checks.push({ rule: 'Includes a video', ok: Boolean(p.fileKey), detail: p.fileKey ? 'Video stored' : 'No video was stored' });
+    checks.push({ rule: 'Between 2 and 60 seconds long', ok: secs >= 2 && secs <= 60, detail: `${secs} seconds` });
+    checks.push(
+      p.takenAt
+        ? { rule: `Recorded during day ${day}`, ok: inDay(p.takenAt, NO_ZONE_SLACK, NO_ZONE_SLACK), detail: `Recorded ${fmt(p.takenAt)} according to the video` }
+        : { rule: `Recorded during day ${day}`, ok: true, detail: 'The video has no recording time, so the upload time is used' },
+    );
+  } else if (p.kind === 'photo') {
     checks.push({ rule: 'Includes a photo', ok: Boolean(p.fileKey), detail: p.fileKey ? 'Photo stored' : 'No photo was stored' });
     checks.push(
       p.takenAt

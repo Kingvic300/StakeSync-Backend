@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseFilePipeBuilder, ParseUUIDPipe, Post, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseFilePipeBuilder, ParseUUIDPipe, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { Type } from 'class-transformer';
@@ -93,6 +93,32 @@ class ReportDto {
   reason: string;
 }
 
+const VIDEO_MAX_BYTES = 30 * 1024 * 1024;
+/** Photo-challenge clips are capped at 60 seconds in the app; camera sets record up to 3 minutes. */
+const VIDEO_MAX_SECONDS = 180;
+
+class VideoDto {
+  @IsString()
+  challengeId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+
+  /** Measured by the app before upload. */
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(VIDEO_MAX_SECONDS)
+  durationSec: number;
+}
+
+const video = new ParseFilePipeBuilder()
+  .addFileTypeValidator({ fileType: /^video\/(mp4|webm|quicktime)$/ })
+  .addMaxSizeValidator({ maxSize: VIDEO_MAX_BYTES })
+  .build();
+
 const image = new ParseFilePipeBuilder()
   .addFileTypeValidator({ fileType: /^image\/(jpeg|png|webp|heic)$/ })
   .addMaxSizeValidator({ maxSize: 12 * 1024 * 1024 })
@@ -145,11 +171,27 @@ export class VerificationController {
     return this.proofs.hostReport(user.id, id, dto.reason.trim());
   }
 
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
+  @Post('proofs/video')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: VIDEO_MAX_BYTES } }))
+  video(@CurrentUser() user: AuthUser, @Body() dto: VideoDto, @UploadedFile(video) file: Express.Multer.File) {
+    return this.proofs.submitVideo(user.id, dto.challengeId, file.buffer, dto.note ?? '', dto.durationSec);
+  }
+
+  /** The app records a camera set and attaches the clip right after sending the set. */
+  @Throttle({ default: { limit: 60, ttl: 3600_000 } })
+  @Post('proofs/:id/clip')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: VIDEO_MAX_BYTES } }))
+  clip(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @UploadedFile(video) file: Express.Multer.File) {
+    return this.proofs.attachClip(user.id, id, file.buffer);
+  }
+
+  /** The proof's photo or video; ?part=clip for the video attached to a camera set. */
   @Get('proofs/file/:id')
-  async file(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
-    const data = await this.proofs.file(id, { id: user.id, admin: Boolean(user.adminRole) });
-    res.setHeader('Content-Type', 'image/jpeg');
+  async file(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('part') part: string | undefined, @Res() res: Response) {
+    const f = await this.proofs.file(id, { id: user.id, admin: Boolean(user.adminRole) }, part === 'clip' ? 'clip' : 'main');
+    res.setHeader('Content-Type', f.mime);
     res.setHeader('Cache-Control', 'private, max-age=300');
-    res.send(data);
+    res.send(f.data);
   }
 }

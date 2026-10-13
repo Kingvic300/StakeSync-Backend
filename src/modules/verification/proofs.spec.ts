@@ -1,4 +1,5 @@
 import { photoMetadataFlags, reviewAgainstRules } from './auto-review.js';
+import { videoRecordedAt, videoType } from './video-meta.js';
 import { countReps, ProofsService } from './proofs.service.js';
 
 const cycle = (low: number, high: number) => [high, (high + low) / 2, low, (high + low) / 2, high];
@@ -175,6 +176,13 @@ describe('rule check for unreviewed proofs', () => {
     expect(reviewAgainstRules(photo(), c, null).passed).toBe(false);
   });
 
+  it('checks a video’s length and recording day instead of its pixels', () => {
+    const clip = (over: object = {}) => photo({ payload: { media: 'video' }, durationSec: 20, ...over })
+    expect(reviewAgainstRules(clip(), c, null).passed).toBe(true)
+    expect(reviewAgainstRules(clip({ durationSec: 90 }), c, null).checks.find((x) => !x.ok)?.rule).toBe('Between 2 and 60 seconds long')
+    expect(reviewAgainstRules(clip({ takenAt: new Date('2026-09-28T10:00:00Z') }), c, null).passed).toBe(false)
+  });
+
   it('accepts a photo without a capture time, using when it was sent', () => {
     expect(reviewAgainstRules(photo({ takenAt: null }), c, sharp).passed).toBe(true);
   });
@@ -202,5 +210,35 @@ describe('photo metadata', () => {
     expect(photoMetadataFlags(m({ modifiedAt: new Date('2026-10-05T23:30:00Z') }), w).join()).toMatch(/Edited 5 hours after/)
     expect(photoMetadataFlags(m({ software: 'Adobe Photoshop 25.0' }), w).join()).toMatch(/editing app/)
     expect(photoMetadataFlags(m({ software: 'iOS 18.1' }), w)).toEqual([])
+  })
+})
+
+describe('video metadata', () => {
+  /** A minimal MP4: an ftyp box, then an mvhd box holding the recording time. */
+  const mp4 = (when: Date, brand = 'isom') => {
+    const ftyp = Buffer.alloc(16)
+    ftyp.writeUInt32BE(16, 0)
+    ftyp.write('ftyp', 4, 'latin1')
+    ftyp.write(brand, 8, 'latin1')
+    const mvhd = Buffer.alloc(20)
+    mvhd.writeUInt32BE(20, 0)
+    mvhd.write('mvhd', 4, 'latin1')
+    mvhd.writeUInt32BE(Math.floor(when.getTime() / 1000) + 2_082_844_800, 12)
+    return Buffer.concat([ftyp, mvhd])
+  }
+
+  it('reads when an MP4 was recorded', () => {
+    expect(videoRecordedAt(mp4(new Date('2026-10-05T08:30:00Z')))?.toISOString()).toBe('2026-10-05T08:30:00.000Z')
+  })
+
+  it('recognises clips by their bytes, not their claimed type', () => {
+    expect(videoType(mp4(new Date()))).toBe('video/mp4')
+    expect(videoType(mp4(new Date(), 'qt  '))).toBe('video/quicktime')
+    expect(videoType(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe('video/webm')
+    expect(videoType(Buffer.from('not a video at all'))).toBeNull()
+  })
+
+  it('has no date for clips without a clock', () => {
+    expect(videoRecordedAt(mp4(new Date('1904-01-01T00:00:00Z')))).toBeNull()
   })
 })

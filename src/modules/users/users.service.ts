@@ -15,7 +15,7 @@ import { CATEGORIES, Challenge, Participant, type ProviderKey } from '../challen
 import { PushSubscription } from '../notifications/entities/notification.entities.js';
 import { Organization, OrgMember } from '../organizations/entities/organization.entities.js';
 import { Achievement } from '../reputation/entities/reputation.entities.js';
-import { RiskService } from '../risk/risk.service.js';
+import { RiskService, trustLevel } from '../risk/risk.service.js';
 import { codeforcesUser } from '../verification/clients/codeforces.js';
 import { leetcodeProfile } from '../verification/clients/leetcode.js';
 import { ConnectedAccount, User, Wallet, type ConnectionProvider, type NotificationPrefs, type PrivacySettings } from './entities/user.entities.js';
@@ -79,14 +79,21 @@ export class UsersService {
 
   /** The signed-in person's own view. */
   async me(userId: string) {
-    const u = await this.users.findOneByOrFail({ id: userId });
-    const [connections, wallets, memberships, trust] = await Promise.all([
+    // One round trip: everything here is independent.
+    const [u, connections, wallets, orgs, risk] = await Promise.all([
+      this.users.findOneByOrFail({ id: userId }),
       this.connections.findBy({ userId }),
       this.wallets.find({ where: { userId }, order: { primary: 'DESC', createdAt: 'ASC' } }),
-      this.members.findBy({ userId }),
-      this.risk.trust(userId),
+      this.members
+        .createQueryBuilder('m')
+        .innerJoin(Organization, 'o', 'o.id = m.org_id')
+        .select(['o.slug AS slug', 'o.name AS name', 'm.role AS role'])
+        .where('m.user_id = :userId', { userId })
+        .getRawMany<{ slug: string; name: string; role: string }>(),
+      this.risk.score(userId),
     ]);
-    const orgs = memberships.length ? await this.orgs.findBy({ id: In(memberships.map((m) => m.orgId)) }) : [];
+    const identities = connections.filter((c) => c.status === 'active').length + wallets.filter((w) => w.verifiedAt).length;
+    const trust = trustLevel(u, risk, identities);
     return {
       id: u.id,
       name: u.name,
@@ -113,10 +120,7 @@ export class UsersService {
       joined: MONTH.format(u.createdAt),
       connected: connections.map((c) => ({ provider: PROVIDER_LABELS[c.provider], account: c.username, status: c.status, since: c.createdAt.toISOString() })),
       wallets: wallets.map((w) => ({ address: w.address, kind: w.kind, primary: w.primary, verified: Boolean(w.verifiedAt) })),
-      orgs: memberships.map((m) => {
-        const o = orgs.find((x) => x.id === m.orgId)!;
-        return { slug: o.slug, name: o.name, role: m.role };
-      }),
+      orgs,
     };
   }
 
@@ -183,17 +187,21 @@ export class UsersService {
     if (!self && (u.privacy.profile === 'private' || (u.privacy.profile === 'members' && !viewerId))) {
       return { person: this.person(u), private: true };
     }
-    const [parts, achievements, connections, memberships] = await Promise.all([
+    const [parts, achievements, connections, orgs] = await Promise.all([
       this.participants.find({ where: { userId: u.id, status: Not('pending') }, relations: { challenge: true }, order: { createdAt: 'DESC' } }),
       this.achievements.find({ where: { userId: u.id }, order: { earnedAt: 'DESC' } }),
       u.privacy.showConnectedAccounts || self ? this.connections.findBy({ userId: u.id, status: 'active' }) : Promise.resolve([]),
-      this.members.findBy({ userId: u.id }),
+      // Verified organizations they belong to, in the same round trip.
+      this.orgs
+        .createQueryBuilder('o')
+        .innerJoin(OrgMember, 'm', 'm.org_id = o.id AND m.user_id = :userId', { userId: u.id })
+        .where("o.verification = 'verified'")
+        .getMany(),
     ]);
     // Private challenges aren't shown to other people.
     const visible = parts.filter((p) => self || p.challenge!.privacy === 'public');
     const finished = parts.filter((p) => p.completed !== null);
     const completed = finished.filter((p) => p.completed).length;
-    const orgs = memberships.length ? await this.orgs.findBy({ id: In(memberships.map((m) => m.orgId)), verification: 'verified' }) : [];
     return {
       person: this.person(u),
       private: false,

@@ -12,6 +12,24 @@ import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.
 import { RiskFlag, RiskSignal, type SignalKind } from './entities/risk.entities.js';
 
 const DAY = 86_400_000;
+
+/** The level from facts already loaded: the account, its risk score and how many identities it has linked. */
+export function trustLevel(user: Pick<User, 'createdAt' | 'emailVerifiedAt' | 'status'>, score: number, identities: number): Trust {
+  const ageDays = (Date.now() - user.createdAt.getTime()) / DAY;
+  const verifiedEmail = Boolean(user.emailVerifiedAt);
+  const restricted = user.status !== 'active';
+  const next: string[] = [];
+
+  const verified = verifiedEmail && identities >= 1 && ageDays >= 1 && score < FLAG_AT && !restricted;
+  const enhanced = verified && identities >= 2 && ageDays >= 7 && score < 30;
+
+  if (!verifiedEmail) next.push('Confirm your email');
+  if (identities < 1) next.push('Connect GitHub, another account or your wallet');
+  else if (identities < 2) next.push('Connect a second account or wallet');
+  if (ageDays < 7) next.push(ageDays < 1 ? 'Accounts unlock paid challenges after 24 hours' : 'Enhanced challenges need an account at least 7 days old');
+
+  return { level: enhanced ? 'Enhanced' : verified ? 'Verified user' : 'Basic', score, next: enhanced ? [] : next };
+}
 /** Score at which an account is raised to the risk team. */
 const FLAG_AT = 60;
 const LEVELS: VerificationLevel[] = ['Basic', 'Verified user', 'Enhanced'];
@@ -49,27 +67,13 @@ export class RiskService {
 
   /** PRD §11 levels. Higher-value challenges require stronger verification. */
   async trust(userId: string): Promise<Trust> {
-    const user = await this.users.findOneByOrFail({ id: userId });
-    const [score, linked, wallets] = await Promise.all([
+    const [user, score, linked, wallets] = await Promise.all([
+      this.users.findOneByOrFail({ id: userId }),
       this.score(userId),
       this.connections.countBy({ userId, status: 'active' }),
       this.wallets.countBy({ userId, verifiedAt: Not(IsNull()) }),
     ]);
-    const identities = linked + wallets;
-    const ageDays = (Date.now() - user.createdAt.getTime()) / DAY;
-    const verifiedEmail = Boolean(user.emailVerifiedAt);
-    const restricted = user.status !== 'active';
-    const next: string[] = [];
-
-    const verified = verifiedEmail && identities >= 1 && ageDays >= 1 && score < FLAG_AT && !restricted;
-    const enhanced = verified && identities >= 2 && ageDays >= 7 && score < 30;
-
-    if (!verifiedEmail) next.push('Confirm your email');
-    if (identities < 1) next.push('Connect GitHub, another account or your wallet');
-    else if (identities < 2) next.push('Connect a second account or wallet');
-    if (ageDays < 7) next.push(ageDays < 1 ? 'Accounts unlock paid challenges after 24 hours' : 'Enhanced challenges need an account at least 7 days old');
-
-    return { level: enhanced ? 'Enhanced' : verified ? 'Verified user' : 'Basic', score, next: enhanced ? [] : next };
+    return trustLevel(user, score, linked + wallets);
   }
 
   /** Throws a plain explanation if this person can't join a challenge at this level. */

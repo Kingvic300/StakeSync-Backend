@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Param, ParseFilePipeBuilder, Patch, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, Length, MaxLength, ValidateNested } from 'class-validator';
@@ -128,6 +129,8 @@ export class UsersController {
     return this.users.update(user.id, dto);
   }
 
+  // Images are resized on the server.
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
   @Post('me/avatar')
   @UseInterceptors(FileInterceptor('file'))
   avatar(@CurrentUser() user: AuthUser, @UploadedFile(image) file: Express.Multer.File) {
@@ -159,6 +162,7 @@ export class UsersController {
     return this.users.profileCode(user.id, this.codeProvider(provider), dto.username);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
   @Post('me/connections/:provider/verify')
   @HttpCode(200)
   verify(@CurrentUser() user: AuthUser, @Param('provider') provider: string) {

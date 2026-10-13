@@ -67,12 +67,14 @@ export class NotificationsService {
   }
 
   async list(userId: string, before?: string, limit = 30) {
-    const rows = await this.repo.find({
-      where: { userId, ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
-      order: { createdAt: 'DESC' },
-      take: Math.min(limit, 100),
-    });
-    const unread = await this.repo.countBy({ userId, readAt: IsNull() });
+    const [rows, unread] = await Promise.all([
+      this.repo.find({
+        where: { userId, ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
+        order: { createdAt: 'DESC' },
+        take: Math.min(limit, 100),
+      }),
+      this.repo.countBy({ userId, readAt: IsNull() }),
+    ]);
     return { items: rows.map((r) => this.view(r)), unread };
   }
 

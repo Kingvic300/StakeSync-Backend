@@ -11,7 +11,22 @@ const ALLOWED = new Map([
   ['image/png', 'png'],
   ['image/webp', 'webp'],
   ['image/heic', 'heic'],
+  // Proof clips (photo challenges and camera sets).
+  ['video/mp4', 'mp4'],
+  ['video/webm', 'webm'],
+  ['video/quicktime', 'mov'],
 ]);
+
+const VIDEO = new Set(['mp4', 'webm', 'mov']);
+/** Cloudinary keeps videos under a different resource type. */
+const resourceType = (key: string) => (VIDEO.has(key.slice(key.lastIndexOf('.') + 1)) ? 'video' : 'image');
+
+/** The content type to serve a stored file with, from its extension. */
+export function mimeOf(key: string) {
+  const ext = key.slice(key.lastIndexOf('.') + 1);
+  for (const [mime, e] of ALLOWED) if (e === ext) return mime;
+  return 'application/octet-stream';
+}
 
 /** cloudinary://API_KEY:API_SECRET@CLOUD_NAME, as shown on the Cloudinary dashboard. */
 export function parseCloudinaryUrl(url: string) {
@@ -69,7 +84,7 @@ export class StorageService {
       const { publicId, type } = this.cloudRef(key);
       await new Promise<UploadApiResponse>((resolve, reject) =>
         cloudinary.uploader
-          .upload_stream({ public_id: publicId, type, resource_type: 'image', overwrite: false }, (err, res) => (err || !res ? reject(err ?? new Error('Upload failed')) : resolve(res)))
+          .upload_stream({ public_id: publicId, type, resource_type: resourceType(key), overwrite: false }, (err, res) => (err || !res ? reject(err ?? new Error('Upload failed')) : resolve(res)))
           .end(data),
       );
     } else if (this.s3) {
@@ -84,7 +99,7 @@ export class StorageService {
 
   async get(key: string): Promise<Buffer> {
     if (this.cloudName) {
-      const res = await fetch(this.cloudUrl(key), { signal: AbortSignal.timeout(15_000) });
+      const res = await fetch(this.cloudUrl(key), { signal: AbortSignal.timeout(resourceType(key) === 'video' ? 60_000 : 15_000) });
       if (!res.ok) throw new Error(`Cloudinary ${res.status} for ${key}`);
       return Buffer.from(await res.arrayBuffer());
     }
@@ -99,7 +114,7 @@ export class StorageService {
   async remove(key: string) {
     if (this.cloudName) {
       const { publicId, type } = this.cloudRef(key);
-      await cloudinary.uploader.destroy(publicId, { type, resource_type: 'image', invalidate: true }); // "not found" is fine
+      await cloudinary.uploader.destroy(publicId, { type, resource_type: resourceType(key), invalidate: true }); // "not found" is fine
       return;
     }
     if (this.s3) {
@@ -138,7 +153,7 @@ export class StorageService {
 
   private cloudUrl(key: string) {
     const { publicId, format, type } = this.cloudRef(key);
-    return cloudinary.url(publicId, { type, format, resource_type: 'image', secure: true, sign_url: type === 'authenticated' });
+    return cloudinary.url(publicId, { type, format, resource_type: resourceType(key), secure: true, sign_url: type === 'authenticated' });
   }
 
   private localPath(key: string) {

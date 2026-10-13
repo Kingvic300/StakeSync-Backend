@@ -172,6 +172,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: 10, ttl: 900_000 } })
   @Post('verify-email')
   @HttpCode(204)
   verifyEmail(@Body() dto: TokenDto) {
@@ -194,12 +195,15 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: 10, ttl: 900_000 } })
   @Post('reset-password')
   @HttpCode(204)
   reset(@Body() dto: ResetDto) {
     return this.auth.resetPassword(dto.token, dto.password);
   }
 
+  // Password hashing is slow on purpose; also stops guessing the current password.
+  @Throttle({ default: { limit: 5, ttl: 900_000 } })
   @Post('change-password')
   @HttpCode(204)
   change(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {

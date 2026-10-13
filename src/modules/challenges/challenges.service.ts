@@ -280,16 +280,22 @@ export class ChallengesService {
   }
 
   async view(c: Challenge, viewerId?: string) {
-    const [creator, org] = await Promise.all([this.users.findOneByOrFail({ id: c.creatorId }), c.orgId ? this.orgs.findOneBy({ id: c.orgId }) : null]);
-    const manage = viewerId ? await this.canManage(c, viewerId) : false;
-    const member = viewerId ? await this.participants.existsBy({ challengeId: c.id, userId: viewerId }) : false;
+    const [creator, org, manage, member] = await Promise.all([
+      this.users.findOneByOrFail({ id: c.creatorId }),
+      c.orgId ? this.orgs.findOneBy({ id: c.orgId }) : null,
+      viewerId ? this.canManage(c, viewerId) : false,
+      viewerId ? this.participants.existsBy({ challengeId: c.id, userId: viewerId }) : false,
+    ]);
     return challengeView(c, creator, org, { showInvite: manage || (member && c.privacy !== 'public') || c.privacy === 'public' });
   }
 
   async views(list: Challenge[]) {
-    const users = await this.users.findBy({ id: In([...new Set(list.map((c) => c.creatorId))]) });
+    if (!list.length) return [];
     const orgIds = [...new Set(list.map((c) => c.orgId).filter((x): x is string => Boolean(x)))];
-    const orgs = orgIds.length ? await this.orgs.findBy({ id: In(orgIds) }) : [];
+    const [users, orgs] = await Promise.all([
+      this.users.findBy({ id: In([...new Set(list.map((c) => c.creatorId))]) }),
+      orgIds.length ? this.orgs.findBy({ id: In(orgIds) }) : [],
+    ]);
     return list.map((c) =>
       challengeView(
         c,
@@ -302,9 +308,15 @@ export class ChallengesService {
 
   async detail(slug: string, viewerId?: string, code?: string) {
     const c = await this.visible(slug, viewerId, code);
-    const view = await this.view(c, viewerId);
-    const me = viewerId ? await this.participants.findOneBy({ challengeId: c.id, userId: viewerId }) : null;
-    return { ...view, joined: Boolean(me && me.status !== 'pending'), joinPending: me?.status === 'pending', canManage: viewerId ? await this.canManage(c, viewerId) : false };
+    // Everything else about the page is independent, so it loads in one round trip.
+    const [creator, org, me, manage] = await Promise.all([
+      this.users.findOneByOrFail({ id: c.creatorId }),
+      c.orgId ? this.orgs.findOneBy({ id: c.orgId }) : null,
+      viewerId ? this.participants.findOneBy({ challengeId: c.id, userId: viewerId }) : null,
+      viewerId ? this.canManage(c, viewerId) : false,
+    ]);
+    const view = challengeView(c, creator, org, { showInvite: manage || (Boolean(me) && c.privacy !== 'public') || c.privacy === 'public' });
+    return { ...view, joined: Boolean(me && me.status !== 'pending'), joinPending: me?.status === 'pending', canManage: manage };
   }
 
   async rulesFor(slug: string, viewerId?: string, code?: string) {
@@ -316,11 +328,11 @@ export class ChallengesService {
   /** Marketplace search and filters (PRD §6). Shows public challenges plus your organizations'. */
   async list(q: ListChallengesQuery, viewerId?: string) {
     const qb = this.challenges.createQueryBuilder('c').where('c.moderation_hold IS NULL');
-    const orgIds = viewerId ? (await this.members.findBy({ userId: viewerId })).map((m) => m.orgId) : [];
     qb.andWhere(
       new Brackets((w) => {
         w.where("c.privacy = 'public'");
-        if (orgIds.length) w.orWhere("(c.privacy = 'org' AND c.org_id IN (:...orgIds))", { orgIds });
+        // Your organizations' challenges, checked in the same query.
+        if (viewerId) w.orWhere("(c.privacy = 'org' AND c.org_id IN (SELECT m.org_id FROM org_members m WHERE m.user_id = :viewer))", { viewer: viewerId });
         // Creators always see their own challenges, private ones included; nobody else finds those here.
         if (viewerId) w.orWhere('c.creator_id = :viewer', { viewer: viewerId });
       }),
@@ -364,7 +376,8 @@ export class ChallengesService {
         ).orderBy('recent_joins', 'DESC').addOrderBy('c.participant_count', 'DESC');
     }
     const limit = q.limit ?? 24;
-    const [rows, total] = await qb.take(limit).skip(q.offset ?? 0).getManyAndCount();
+    // The page and the total in parallel (getManyAndCount runs them one after the other).
+    const [rows, total] = await Promise.all([qb.clone().take(limit).skip(q.offset ?? 0).getMany(), qb.clone().getCount()]);
     return { items: await this.views(rows), total, limit, offset: q.offset ?? 0 };
   }
 

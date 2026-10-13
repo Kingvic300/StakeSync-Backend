@@ -9,13 +9,14 @@ import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ProofSubmittedEvent } from '../../common/events.js';
 import { AuditService } from '../../core/audit.service.js';
-import { StorageService } from '../../core/storage.service.js';
+import { mimeOf, StorageService } from '../../core/storage.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { currentPeriod, periodEnd, periodStart, settleAfter, zonedMidnight } from '../challenges/schedule.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { RiskService } from '../risk/risk.service.js';
 import { User } from '../users/entities/user.entities.js';
+import { videoRecordedAt, videoType } from './video-meta.js';
 import { photoMetadataFlags, reviewAgainstRules, summarize, type AutoReview as AutoReviewView, type ImageFacts } from './auto-review.js';
 import { ProofSubmission, Verification, type ProofKind } from './entities/verification.entities.js';
 
@@ -65,6 +66,9 @@ export const REVIEW_HOURS = 24;
 
 /** The spot-check flag: a person looks, but nothing about the proof itself looked wrong. */
 const RANDOM_CHECK = 'Random quality check';
+
+/** Days a proof video is kept after it's decided. */
+export const VIDEO_KEEP_DAYS = 14;
 
 /** A proof our checks found something wrong with (impossible pace, reused photo…). It only counts once a person approves it. */
 export const suspicious = (flags: string[]) => flags.some((f) => f !== RANDOM_CHECK);
@@ -213,14 +217,84 @@ export class ProofsService {
   }
 
   /** Proof images are private: only the person and reviewers can see them. */
-  async file(id: string, viewer: { id: string; admin: boolean }) {
+  /** A proof's photo or video, or ("clip") the video attached to a camera set. */
+  async file(id: string, viewer: { id: string; admin: boolean }, part: 'main' | 'clip' = 'main') {
     const p = await this.proofs.findOneBy({ id });
-    if (!p?.fileKey) throw notFound('file');
+    const key = part === 'clip' ? (p?.payload.clipKey as string | undefined) : p?.fileKey;
+    if (!p || !key) throw notFound('file');
     if (p.userId !== viewer.id && !viewer.admin) {
       const c = await this.challenges.findOneBy({ id: p.challengeId });
       if (!c || !(await this.hosts(c, viewer.id))) throw forbidden();
     }
-    return this.storage.get(p.fileKey);
+    return { data: await this.storage.get(key), mime: mimeOf(key) };
+  }
+
+  // ---------- video ----------
+
+  /**
+   * A short clip as proof for a photo challenge. The host watches it, so it always waits for
+   * review; MP4/MOV clips carry a recording date that's checked like a photo's.
+   */
+  async submitVideo(userId: string, slug: string, file: Buffer, note: string, durationSec: number) {
+    const { c, p, period } = await this.target(userId, slug, 'photo');
+    const mime = videoType(file);
+    if (!mime) throw new AppError('invalid_file', 'Upload an MP4, MOV or WebM video.');
+    const recordedAt = videoRecordedAt(file);
+    const window = { start: periodStart(c, period), end: periodEnd(c, period), day: period + 1, now: new Date() };
+    const metadata = photoMetadataFlags({ takenAt: recordedAt, modifiedAt: null, zoned: true, software: null }, window).map((f) => f.replace(/^Photo taken/, 'Video recorded'));
+    const key = await this.storage.put('proofs', file, mime);
+    const saved = await this.proofs.save(
+      this.proofs.create({
+        userId,
+        participantId: p.id,
+        challengeId: c.id,
+        period,
+        kind: 'photo',
+        fileKey: key,
+        note: note.slice(0, 500),
+        takenAt: recordedAt,
+        durationSec: Math.round(durationSec),
+        payload: { media: 'video', bytes: file.length },
+        flags: metadata,
+        status: 'pending_review',
+      }),
+    );
+    if (metadata.length) await this.reportFakePhoto(c, userId, saved.id, period + 1, metadata);
+    this.events.emit(Events.ProofSubmitted, { proofId: saved.id, userId, challengeId: c.id } satisfies ProofSubmittedEvent);
+    return this.view(saved);
+  }
+
+  /** The recording of a camera set, attached by the app right after the set is sent. */
+  async attachClip(userId: string, proofId: string, file: Buffer) {
+    const p = await this.proofs.findOneBy({ id: proofId });
+    if (!p || p.userId !== userId || p.kind !== 'camera') throw notFound('set');
+    if (p.payload.clipKey) throw new AppError('already_attached', 'This set already has a video.', HttpStatus.CONFLICT);
+    if (Date.now() - p.createdAt.getTime() > 30 * 60_000) throw new AppError('too_late', 'Attach the video within 30 minutes of the set.');
+    const mime = videoType(file);
+    if (!mime) throw new AppError('invalid_file', 'Upload an MP4, MOV or WebM video.');
+    const clipKey = await this.storage.put('proofs', file, mime);
+    const payload = { ...p.payload, clipKey };
+    await this.proofs.update({ id: p.id }, { payload: payload as never });
+    return this.view({ ...p, payload } as ProofSubmission);
+  }
+
+  /** Clips are large: delete them two weeks after a decision. The decision itself is kept. */
+  async purgeOldVideos(now = new Date()) {
+    const before = new Date(now.getTime() - VIDEO_KEEP_DAYS * 86_400_000);
+    const rows = await this.proofs
+      .createQueryBuilder('p')
+      .where("p.status IN ('approved', 'rejected', 'auto_approved')")
+      .andWhere('COALESCE(p.reviewed_at, p.created_at) < :before', { before })
+      .andWhere("(p.payload->>'clipKey' IS NOT NULL OR p.payload->>'media' = 'video') AND p.payload->>'videoDeleted' IS NULL")
+      .take(100)
+      .getMany();
+    for (const r of rows) {
+      const whole = r.payload.media === 'video';
+      const key = whole ? r.fileKey : (r.payload.clipKey as string);
+      if (key) await this.storage.remove(key).catch(() => undefined);
+      await this.proofs.update({ id: r.id }, { payload: { ...r.payload, videoDeleted: now.toISOString() } as never, ...(whole ? { fileKey: null } : {}) });
+    }
+    return rows.length;
   }
 
   // ---------- review (challenge host) ----------
@@ -332,7 +406,7 @@ export class ProofsService {
       if (!suspicious(p.flags)) {
         if (this.reviewDeadline(c, p.period) > now) continue;
         // The host didn't look: check it against the challenge's rules instead of waving it through.
-        const review = reviewAgainstRules(p, c, p.kind === 'photo' && p.fileKey ? await this.imageFacts(p.fileKey) : null);
+        const review = reviewAgainstRules(p, c, p.kind === 'photo' && p.fileKey && p.payload.media !== 'video' ? await this.imageFacts(p.fileKey) : null);
         approve = review.passed;
         reason = summarize(review);
         payload = { ...p.payload, autoReview: review };
@@ -440,6 +514,8 @@ export class ProofsService {
       status: r.status,
       reviewReason: r.reviewReason,
       hasFile: Boolean(r.fileKey),
+      media: r.payload?.media === 'video' ? ('video' as const) : r.kind === 'photo' ? ('photo' as const) : null,
+      hasClip: Boolean(r.payload?.clipKey),
       autoReview: (r.payload?.autoReview as AutoReviewView | undefined) ?? null,
     };
   }
