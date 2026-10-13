@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import helmet from 'helmet';
+import { clientIp } from './common/client-ip.js';
 import { AppModule } from './app.module.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { assertSafeEnv } from './config/validate-env.js';
@@ -36,6 +37,7 @@ async function bootstrap() {
 
   // Only trust X-Forwarded-For from known proxies, or rate limits and logs could be spoofed.
   app.set('trust proxy', config.get<number>('security.trustProxy') ?? 0);
+  app.use(clientIp(config.get<string>('security.clientIpHeader')));
   app.disable('x-powered-by');
   app.use(
     helmet({

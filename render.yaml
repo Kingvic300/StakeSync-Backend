@@ -21,6 +21,9 @@ services:
         value: production
       - key: TRUST_PROXY
         value: "1"
+      # Render sits behind Cloudflare: the visitor's real IP is in this header (rate limits, logs, risk).
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
       # Migrations run on boot; never sync the schema in production.
       - key: DB_SYNC
         value: "false"

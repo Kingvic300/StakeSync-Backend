@@ -28,7 +28,9 @@ import { VerificationModule } from './modules/verification/verification.module.j
   imports: [
     ConfigModule.forRoot({ isGlobal: true, load: [configuration] }),
     EventEmitterModule.forRoot(),
-    ScheduleModule.forRoot(),
+    // SCHEDULED_JOBS=false turns off every cron job (sweeps, settlement, chain workers' timers), e.g. for
+    // a local server that shares the production database: only one copy of the app should run them.
+    ...(process.env.SCHEDULED_JOBS === 'false' ? [] : [ScheduleModule.forRoot()]),
     // Per signed-in person (or IP): 120 requests a minute, and no more than 40 in any 10 seconds so a
     // script can't spend the whole minute at once. Sensitive routes set tighter "default" limits (PRD §30).
     ThrottlerModule.forRoot([

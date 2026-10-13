@@ -16,6 +16,8 @@ export default () => ({
   security: {
     /** Hops of trusted proxies in front of the API (1 behind one load balancer). 0 when exposed directly. */
     trustProxy: num(process.env.TRUST_PROXY, 0),
+    /** Header holding the visitor's IP, e.g. cf-connecting-ip behind Cloudflare. */
+    clientIpHeader: process.env.CLIENT_IP_HEADER || undefined,
     /** Admins must use an authenticator app. Defaults to on in production. */
     adminRequire2fa: process.env.ADMIN_REQUIRE_2FA ? process.env.ADMIN_REQUIRE_2FA === 'true' : process.env.NODE_ENV === 'production',
     /** Optional: only these IPs (or prefixes ending in '.') can use admin endpoints. */
