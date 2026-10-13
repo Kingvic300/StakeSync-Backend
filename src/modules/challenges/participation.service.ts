@@ -16,7 +16,7 @@ import { RentService } from '../payments/solana/rent.service.js';
 import { bitSet, SolanaService } from '../payments/solana/solana.service.js';
 import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, Wallet } from '../users/entities/user.entities.js';
-import { Verification } from '../verification/entities/verification.entities.js';
+import { ProofSubmission, Verification } from '../verification/entities/verification.entities.js';
 import { ChallengesService } from './challenges.service.js';
 import type { JoinDto } from './dto/challenge.dto.js';
 import { Challenge, Participant } from './entities/challenge.entities.js';
@@ -35,6 +35,7 @@ export class ParticipationService {
     @InjectRepository(Wallet) private readonly wallets: Repository<Wallet>,
     @InjectRepository(OrgMember) private readonly members: Repository<OrgMember>,
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
+    @InjectRepository(ProofSubmission) private readonly proofs: Repository<ProofSubmission>,
     private readonly challengesService: ChallengesService,
     private readonly risk: RiskService,
     private readonly solana: SolanaService,
@@ -201,6 +202,38 @@ export class ParticipationService {
     return ps.map((p, i) => ({
       challenge: views[i],
       participation: participationView(p.challenge!, p, vs.filter((v) => v.participantId === p.id)),
+    }));
+  }
+
+  /**
+   * Challenges you run: ones you created, and ones run by organizations you own or administer.
+   * Includes how many proofs are waiting for your review and whether you're also taking part.
+   */
+  async hosting(userId: string) {
+    const orgIds = (await this.members.findBy({ userId, role: In(['Owner', 'Admin']) })).map((m) => m.orgId);
+    const cs = await this.challenges.find({
+      where: [{ creatorId: userId }, ...(orgIds.length ? [{ orgId: In(orgIds) }] : [])],
+      order: { startsAt: 'DESC' },
+      take: 100,
+    });
+    if (!cs.length) return [];
+    const ids = cs.map((c) => c.id);
+    const [views, waiting, mine] = await Promise.all([
+      this.challengesService.views(cs),
+      this.proofs
+        .createQueryBuilder('p')
+        .select('p.challenge_id', 'challengeId')
+        .addSelect('COUNT(*)::int', 'n')
+        .where("p.challenge_id IN (:...ids) AND p.status = 'pending_review' AND p.user_id <> :userId", { ids, userId })
+        .groupBy('p.challenge_id')
+        .getRawMany<{ challengeId: string; n: number }>(),
+      this.participants.find({ where: { userId, challengeId: In(ids), status: Not('pending') }, select: { challengeId: true } }),
+    ]);
+    return cs.map((c, i) => ({
+      challenge: views[i],
+      waiting: waiting.find((w) => w.challengeId === c.id)?.n ?? 0,
+      joined: mine.some((p) => p.challengeId === c.id),
+      createdByYou: c.creatorId === userId,
     }));
   }
 

@@ -155,6 +155,11 @@ export class ChallengesController {
     return this.participation.mine(user.id);
   }
 
+  @Get('me/hosting')
+  hosting(@CurrentUser() user: AuthUser) {
+    return this.participation.hosting(user.id);
+  }
+
   @OptionalAuth()
   // Invite codes are guessable by brute force: a person needs a handful, not thousands.
   @Throttle({ default: { limit: 30, ttl: 600_000 } })
