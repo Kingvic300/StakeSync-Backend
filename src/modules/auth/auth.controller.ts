@@ -36,10 +36,19 @@ class LoginDto {
   password: string;
 }
 
-class AdminLoginDto extends LoginDto {
+class AdminLoginDto {
+  @IsEmail()
+  email: string;
+
+  /** From the authenticator app */
   @IsOptional()
   @Matches(/^\d{6}$/)
   code?: string;
+
+  /** First sign-in only: the setup code we emailed */
+  @IsOptional()
+  @Matches(/^\d{6}$/)
+  emailCode?: string;
 }
 
 class TokenDto {
@@ -284,6 +293,14 @@ export class AuthController {
   @HttpCode(200)
   adminLogin(@Body() dto: AdminLoginDto, @Req() req: Request) {
     return this.auth.adminLogin(dto, requestContext(req));
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 3, ttl: 900_000 } })
+  @Post('admin/setup-code')
+  @HttpCode(200)
+  adminSetupCode(@Body() dto: EmailDto, @Req() req: Request) {
+    return this.auth.adminSetupCode(dto.email, requestContext(req));
   }
 
   @Admin()

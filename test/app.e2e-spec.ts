@@ -8,6 +8,7 @@ import { AppModule } from '../src/app.module.js';
 import { totpCode } from '../src/common/crypto.js';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter.js';
 import { LogsService } from '../src/core/logs/logs.service.js';
+import { MailService } from '../src/modules/notifications/mail.service.js';
 import { requestLogger } from '../src/core/logs/request-logger.js';
 
 // Needs a throwaway Postgres: DATABASE_URL=postgresql://... npm run test:e2e
@@ -115,17 +116,31 @@ run('API (e2e)', () => {
   it('keeps admin endpoints away from member tokens', () => request(http).get('/api/admin/overview').set('Authorization', `Bearer ${token}`).expect(403));
 
   it('requires two-step verification for admins, then shows the server and error logs', async () => {
-    await app.get(DataSource).query(`UPDATE users SET admin_role = 'Super admin' WHERE email = $1`, [email]);
-    const login = await request(http).post('/api/auth/admin/login').send({ email, password }).expect(200);
+    await app.get(DataSource).query(`UPDATE users SET admin_role = 'Super admin', locked_until = NULL, failed_logins = 0 WHERE email = $1`, [email]);
+    // No passwords: an admin without an authenticator app signs in once with an emailed setup code.
+    const sent = vi.spyOn(app.get(MailService), 'send').mockResolvedValue(undefined as never);
+    await request(http).post('/api/auth/admin/setup-code').send({ email }).expect(200);
+    const emailCode = /(\d{6})/.exec(String(sent.mock.calls.at(-1)?.[1]))![1];
+    // Unknown emails get the same answer and no email.
+    const calls = sent.mock.calls.length;
+    await request(http).post('/api/auth/admin/setup-code').send({ email: `nobody${stamp}@example.com` }).expect(200);
+    expect(sent.mock.calls.length).toBe(calls);
+    const login = await request(http).post('/api/auth/admin/login').send({ email, emailCode }).expect(200);
     expect(login.body.twoFactorRequired).toBe(true);
+    // The setup code works once.
+    await request(http).post('/api/auth/admin/login').send({ email, emailCode }).expect(401);
     const blocked = await request(http).get('/api/admin/logs').set('Authorization', `Bearer ${login.body.accessToken}`).expect(403);
     expect(blocked.body.code).toBe('two_factor_setup_required');
 
     const setup = await request(http).post('/api/auth/admin/2fa/setup').set('Authorization', `Bearer ${login.body.accessToken}`).expect(200);
     const enabled = await request(http).post('/api/auth/admin/2fa/enable').set('Authorization', `Bearer ${login.body.accessToken}`).send({ code: totpCode(setup.body.secret) }).expect(200);
     const admin = enabled.body.accessToken;
-    // The same code can't be used twice.
-    await request(http).post('/api/auth/admin/login').send({ email, password, code: totpCode(setup.body.secret) }).expect(401);
+    // The same code can't be used twice; a code is required; a wrong email looks like a wrong code.
+    await request(http).post('/api/auth/admin/login').send({ email, code: totpCode(setup.body.secret) }).expect(401);
+    await request(http).post('/api/auth/admin/login').send({ email }).expect(400);
+    const unknown = await request(http).post('/api/auth/admin/login').send({ email: `nobody${stamp}@example.com`, code: '123456' }).expect(401);
+    expect(unknown.body.message).toBe("That email and code don't match an admin account.");
+    sent.mockRestore();
 
     await logs.flush();
     const list = await request(http).get('/api/admin/logs?kind=security').set('Authorization', `Bearer ${admin}`).expect(200);
