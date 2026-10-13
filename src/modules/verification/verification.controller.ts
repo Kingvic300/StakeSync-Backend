@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, ParseFilePipeBuilder, ParseUUIDPipe, Post
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import type { Response } from 'express';
 import { CurrentUser, type AuthUser } from '../../common/auth.js';
 import { ProofsService } from './proofs.service.js';
@@ -78,6 +78,21 @@ class HealthDto {
   samples?: HealthSample[];
 }
 
+class HostDecisionDto {
+  @IsBoolean()
+  approve: boolean;
+
+  @IsString()
+  @Length(3, 500, { message: 'Add a short reason. The participant sees it.' })
+  reason: string;
+}
+
+class ReportDto {
+  @IsString()
+  @Length(10, 500, { message: 'Tell us what looks wrong in at least a sentence.' })
+  reason: string;
+}
+
 const image = new ParseFilePipeBuilder()
   .addFileTypeValidator({ fileType: /^image\/(jpeg|png|webp|heic)$/ })
   .addMaxSizeValidator({ maxSize: 12 * 1024 * 1024 })
@@ -110,6 +125,24 @@ export class VerificationController {
   @Get('proofs/:challengeId')
   mine(@CurrentUser() user: AuthUser, @Param('challengeId') challengeId: string) {
     return this.proofs.mine(user.id, challengeId);
+  }
+
+  /** Host review: every submission to a challenge you created or your organization runs. */
+  @Get('challenges/:challengeId/submissions')
+  submissions(@CurrentUser() user: AuthUser, @Param('challengeId') challengeId: string) {
+    return this.proofs.hostSubmissions(user.id, challengeId);
+  }
+
+  @Throttle({ default: { limit: 300, ttl: 3600_000 } })
+  @Post('submissions/:id/review')
+  reviewSubmission(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HostDecisionDto) {
+    return this.proofs.hostReview(user.id, id, dto.approve, dto.reason.trim());
+  }
+
+  @Throttle({ default: { limit: 50, ttl: 3600_000 } })
+  @Post('checks/:id/report')
+  reportCheck(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReportDto) {
+    return this.proofs.hostReport(user.id, id, dto.reason.trim());
   }
 
   @Get('proofs/file/:id')

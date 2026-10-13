@@ -14,6 +14,7 @@ import { endedPeriods, periodEnd, periodStart, settleAfter } from '../challenges
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, Wallet } from '../users/entities/user.entities.js';
+import { ProofsService } from './proofs.service.js';
 import type { AdapterContext, DayResult, VerificationAdapter } from './adapters/adapter.js';
 import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
@@ -48,6 +49,7 @@ export class VerificationService {
     @InjectRepository(Participant) private readonly participants: Repository<Participant>,
     @InjectRepository(Verification) private readonly verifications: Repository<Verification>,
     @InjectRepository(ProofSubmission) private readonly proofs: Repository<ProofSubmission>,
+    private readonly proofService: ProofsService,
     @InjectRepository(ConnectedAccount) private readonly connections: Repository<ConnectedAccount>,
     @InjectRepository(Wallet) private readonly wallets: Repository<Wallet>,
     private readonly health: ProviderHealthService,
@@ -77,6 +79,7 @@ export class VerificationService {
     if (this.running) return;
     this.running = true;
     try {
+      await this.proofService.approveOverdue();
       await this.runDays();
       await this.runCounts();
     } catch (e) {

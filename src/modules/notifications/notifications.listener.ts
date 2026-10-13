@@ -98,13 +98,15 @@ export class NotificationsListener {
       .createQueryBuilder('v')
       .where("v.participant_id = :pid AND v.state IN ('failed', 'disputed') AND v.period <= :period", { pid: p.id, period: e.period })
       .getCount();
+    // Opens the dispute form on this day.
+    const dispute = `/disputes?challenge=${encodeURIComponent(c.slug)}&day=${e.period + 1}`;
     if (c.mode === 'days' && c.stakeMode === 'none' && nth > allowed) {
       if (nth > allowed + 1) return; // already told them
       return this.notifications.notify(p.userId, {
         kind: 'penalty',
         title: `You're out of ${c.title}`,
         body: `${c.title}. You missed day ${e.period + 1} with no strikes left, so you're out and we've stopped checking your days. If our check was wrong, dispute it and you'll be back in.`,
-        href: '/disputes',
+        href: dispute,
         dedupeKey: `out:${p.id}`,
         email: true,
       });
@@ -115,7 +117,7 @@ export class NotificationsListener {
         kind: 'penalty',
         title: c.mode === 'count' ? `You didn't reach the target in ${c.title}` : `Too many missed days in ${c.title}`,
         body: `${v?.detail ?? ''}. If our check was wrong, you can dispute it before the challenge settles.`.replace(/^\. /, ''),
-        href: '/disputes',
+        href: c.mode === 'days' ? dispute : '/disputes',
         dedupeKey: `out:${p.id}`,
         email: true,
       });
@@ -126,7 +128,7 @@ export class NotificationsListener {
         kind: 'strike',
         title: `You used a strike on day ${e.period + 1}`,
         body: `${c.title}. ${left ? `${left} strike${left === 1 ? '' : 's'} left${c.stakeMode === 'none' ? '' : ' before penalties start'}.` : c.stakeMode === 'none' ? 'No strikes left: the next miss takes you out.' : 'No strikes left: the next miss costs part of your stake.'} Wrong? Dispute it.`,
-        href,
+        href: dispute,
         dedupeKey: key,
       });
     }
@@ -255,14 +257,15 @@ export class NotificationsListener {
   }
 
   @OnEvent('verification.proof_reviewed', { async: true })
-  async proofReviewed(e: { proofId: string; userId: string; challengeId: string; approved: boolean; reason: string }) {
+  async proofReviewed(e: { proofId: string; userId: string; challengeId: string; day?: number; approved: boolean; reason: string }) {
     if (e.approved) return; // the verified-day notification follows
     const c = await this.challenges.findOneBy({ id: e.challengeId });
     await this.notifications.notify(e.userId, {
       kind: 'problem',
       title: 'Your proof wasn’t approved',
       body: `${c?.title ?? ''}. ${e.reason} You can submit another today, or dispute the day if you think this is wrong.`,
-      href: c ? `/c/${c.slug}` : '/dashboard',
+      // Straight to the dispute form for that day.
+      href: c ? (e.day ? `/disputes?challenge=${encodeURIComponent(c.slug)}&day=${e.day}` : `/c/${c.slug}`) : '/dashboard',
       dedupeKey: `proof:${e.proofId}`,
     });
   }
