@@ -6,7 +6,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Not, Repository } from 'typeorm';
 import { Events, type ChallengeEvent, type PeriodDecidedEvent } from '../../common/events.js';
 import { ProviderAuthError, ProviderUnavailable } from '../../common/http.js';
-import { PROVIDER_LABELS } from '../../common/providers.js';
+import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
 import { CryptoService } from '../../core/crypto.service.js';
 import { OAuthService } from '../auth/oauth.service.js';
 import { Challenge, Participant, type ProviderKey } from '../challenges/entities/challenge.entities.js';
@@ -16,7 +16,9 @@ import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, Wallet } from '../users/entities/user.entities.js';
 import { ProofsService } from './proofs.service.js';
 import type { AdapterContext, DayResult, VerificationAdapter } from './adapters/adapter.js';
+import { ChesscomAdapter, LichessAdapter } from './adapters/chess.adapter.js';
 import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
+import { DuolingoAdapter } from './adapters/duolingo.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
 import { LeetcodeAdapter } from './adapters/leetcode.adapter.js';
 import { CameraAdapter, HealthAdapter, PhotoAdapter } from './adapters/proof.adapters.js';
@@ -64,12 +66,15 @@ export class VerificationService {
     leetcode: LeetcodeAdapter,
     codeforces: CodeforcesAdapter,
     wakatime: WakatimeAdapter,
+    duolingo: DuolingoAdapter,
+    chesscom: ChesscomAdapter,
+    lichess: LichessAdapter,
     camera: CameraAdapter,
     healthAdapter: HealthAdapter,
     photo: PhotoAdapter,
   ) {
     this.adapters = new Map<ProviderKey, VerificationAdapter>(
-      [github, solana, leetcode, codeforces, wakatime, camera, healthAdapter, photo].map((a) => [a.key, a]),
+      [github, solana, leetcode, codeforces, wakatime, duolingo, chesscom, lichess, camera, healthAdapter, photo].map((a) => [a.key, a]),
     );
     this.graceMs = (config.get<number>('verification.unavailableGraceHours') ?? 24) * 3600_000;
   }
@@ -219,7 +224,7 @@ export class VerificationService {
 
   private async context(c: Challenge, p: Participant, key: ProviderKey, from: Date, to: Date, period: number | null): Promise<AdapterContext> {
     const ctx: AdapterContext = { challenge: c, participant: p, from, to, proofs: [], now: new Date() };
-    if (['github', 'leetcode', 'codeforces', 'wakatime'].includes(key)) {
+    if (isAccountProvider(key)) {
       const conn = await this.connections.findOneBy({ userId: p.userId, provider: key as ConnectedAccount['provider'] });
       if (!conn) throw new MissingConnection(key);
       ctx.account = conn.username;

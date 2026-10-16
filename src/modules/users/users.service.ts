@@ -7,7 +7,7 @@ import { openImage } from '../../common/images.js';
 import { AppError, conflict, errMsg, notFound } from '../../common/errors.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
-import { PROVIDER_LABELS } from '../../common/providers.js';
+import { PROVIDER_LABELS, type ProfileCodeProvider } from '../../common/providers.js';
 import { TERMS_VERSION } from '../../common/terms.js';
 import { StorageService } from '../../core/storage.service.js';
 import { AuthToken, Session } from '../auth/entities/auth.entities.js';
@@ -16,7 +16,9 @@ import { PushSubscription } from '../notifications/entities/notification.entitie
 import { Organization, OrgMember } from '../organizations/entities/organization.entities.js';
 import { Achievement } from '../reputation/entities/reputation.entities.js';
 import { RiskService, trustLevel } from '../risk/risk.service.js';
+import { chesscomPlayer, lichessUser } from '../verification/clients/chess.js';
 import { codeforcesUser } from '../verification/clients/codeforces.js';
+import { duolingoProfile } from '../verification/clients/duolingo.js';
 import { leetcodeProfile } from '../verification/clients/leetcode.js';
 import { ConnectedAccount, User, Wallet, type ConnectionProvider, type NotificationPrefs, type PrivacySettings } from './entities/user.entities.js';
 
@@ -290,21 +292,27 @@ export class UsersService {
   }
 
   /**
-   * LeetCode and Codeforces have no OAuth. Ownership is proven by putting a one-time code in the
-   * public profile (LeetCode: "About me"; Codeforces: first name, last name or organisation).
+   * LeetCode, Codeforces, Duolingo, Chess.com and Lichess have no OAuth for us to use. Ownership is
+   * proven by putting a one-time code in a public profile field the person can edit.
    */
-  async profileCode(userId: string, provider: 'leetcode' | 'codeforces', username: string) {
+  async profileCode(userId: string, provider: ProfileCodeProvider, username: string) {
     const code = `SS-${randomCode(6)}`;
     const tokenHash = sha256Hex(`profile:${userId}:${provider}`);
     await this.tokens.delete({ tokenHash });
     await this.tokens.save(
       this.tokens.create({ kind: 'oauth_state', tokenHash, userId, data: { provider, username: username.trim(), code }, expiresAt: new Date(Date.now() + 30 * 60_000) }),
     );
-    const where = provider === 'leetcode' ? 'the "About me" (Summary) section of your LeetCode profile' : 'your Codeforces first name, last name or organisation (Settings → Social)';
+    const where = {
+      leetcode: 'the "About me" (Summary) section of your LeetCode profile',
+      codeforces: 'your Codeforces first name, last name or organisation (Settings → Social)',
+      duolingo: 'your Duolingo bio (Profile → Edit profile, on the website)',
+      chesscom: 'your Chess.com name or location (Settings → Profile)',
+      lichess: 'your Lichess bio (Preferences → Edit profile)',
+    }[provider];
     return { code, instructions: `Add ${code} to ${where}, save, then tap Verify. You can remove it afterwards.`, expiresInMinutes: 30 };
   }
 
-  async verifyProfileCode(userId: string, provider: 'leetcode' | 'codeforces') {
+  async verifyProfileCode(userId: string, provider: ProfileCodeProvider) {
     const t = await this.tokens.findOneBy({ tokenHash: sha256Hex(`profile:${userId}:${provider}`) });
     if (!t || t.expiresAt < new Date()) throw new AppError('code_expired', 'That code expired. Get a new one and try again.', HttpStatus.GONE);
     const { username, code } = t.data as { username: string; code: string };
@@ -314,6 +322,29 @@ export class UsersService {
       if (!p.aboutMe.includes(code)) throw new AppError('code_not_found', `We couldn't find ${code} on your LeetCode profile yet. Paste it into ReadMe (or Display Name) under Edit Profile, click Save, then try again. LeetCode can take a minute to update.`);
       await this.tokens.delete({ id: t.id });
       return this.saveConnection(userId, { provider, externalId: p.username.toLowerCase(), username: p.username });
+    }
+    const missing = (site: string) =>
+      new AppError('code_not_found', `We couldn't find ${code} on your ${site} profile yet. Save it, wait a minute, then try again.`);
+    if (provider === 'duolingo') {
+      const d = await duolingoProfile(username);
+      if (!d) throw notFound('Duolingo user');
+      if (!d.bio.includes(code)) throw missing('Duolingo');
+      await this.tokens.delete({ id: t.id });
+      return this.saveConnection(userId, { provider, externalId: String(d.id), username: d.username });
+    }
+    if (provider === 'chesscom') {
+      const c = await chesscomPlayer(username);
+      if (!c) throw notFound('Chess.com user');
+      if (![c.name, c.location].some((f) => f.includes(code))) throw missing('Chess.com');
+      await this.tokens.delete({ id: t.id });
+      return this.saveConnection(userId, { provider, externalId: c.username.toLowerCase(), username: c.username, externalCreatedAt: new Date(c.joined * 1000) });
+    }
+    if (provider === 'lichess') {
+      const l = await lichessUser(username);
+      if (!l) throw notFound('Lichess user');
+      if (!l.bio.includes(code)) throw missing('Lichess');
+      await this.tokens.delete({ id: t.id });
+      return this.saveConnection(userId, { provider, externalId: l.username.toLowerCase(), username: l.username, externalCreatedAt: new Date(l.createdAt) });
     }
     const u = await codeforcesUser(username);
     if (!u) throw notFound('Codeforces user');

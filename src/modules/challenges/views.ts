@@ -4,7 +4,7 @@ import { joinFee, penalty } from '../../common/settlement-math.js';
 import type { User } from '../users/entities/user.entities.js';
 import type { Organization } from '../organizations/entities/organization.entities.js';
 import type { Verification } from '../verification/entities/verification.entities.js';
-import type { Challenge, Participant, ProviderKey, VerificationConfig } from './entities/challenge.entities.js';
+import type { Challenge, ChessConfig, Participant, ProviderKey, VerificationConfig } from './entities/challenge.entities.js';
 import { distributionText, disputeText, feesText } from './rules.js';
 import { currentPeriod, localDate, periodEnd } from './schedule.js';
 
@@ -22,6 +22,9 @@ export function requirementText(provider: ProviderKey, cfg: VerificationConfig, 
     leetcode: { days: 'A new accepted LeetCode submission', count: 'new LeetCode problems solved' },
     codeforces: { days: 'An accepted Codeforces solution', count: 'new Codeforces problems solved' },
     wakatime: { days: `${cfg.wakatime?.minMinutes ?? 30} minutes of tracked coding`, count: 'hours of tracked coding' },
+    duolingo: { days: `A Duolingo lesson (${cfg.duolingo?.minXp ?? 10}+ XP)`, count: 'Duolingo XP' },
+    chesscom: { days: chessDay(cfg.chesscom, 'Chess.com'), count: chessCount(cfg.chesscom, 'Chess.com') },
+    lichess: { days: chessDay(cfg.lichess, 'Lichess'), count: chessCount(cfg.lichess, 'Lichess') },
     camera: { days: `${cfg.camera?.reps ?? 100} camera-counted ${exName}`, count: `camera-counted ${exName}` },
     health: {
       days: cfg.health?.metric === 'distance' ? `${(cfg.health.threshold / 1000).toFixed(1)} km walked or run` : `${(cfg.health?.threshold ?? 10_000).toLocaleString('en')} steps`,
@@ -39,11 +42,27 @@ export function defaultUnit(provider: ProviderKey, cfg: VerificationConfig) {
     leetcode: 'problems',
     codeforces: 'problems',
     wakatime: 'hours',
+    duolingo: 'XP',
+    chesscom: cfg.chesscom?.winsOnly ? 'wins' : 'games',
+    lichess: cfg.lichess?.winsOnly ? 'wins' : 'games',
     camera: { pushups: 'push-ups', situps: 'sit-ups', squats: 'squats' }[cfg.camera?.exercise ?? 'pushups'],
     health: cfg.health?.metric === 'steps' ? 'steps' : 'km',
     photo: 'photos',
   };
   return map[provider];
+}
+
+function chessNoun(cfg: ChessConfig | undefined) {
+  return `${cfg?.ratedOnly ? 'rated ' : ''}${cfg?.winsOnly ? 'win' : 'game'}`;
+}
+
+function chessDay(cfg: ChessConfig | undefined, site: string) {
+  const n = cfg?.minGames ?? 1;
+  return `${n} ${chessNoun(cfg)}${n === 1 ? '' : 's'} on ${site}`;
+}
+
+function chessCount(cfg: ChessConfig | undefined, site: string) {
+  return `${chessNoun(cfg)}s on ${site}`;
 }
 
 /** Public status the apps understand. */

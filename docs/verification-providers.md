@@ -9,6 +9,9 @@ Every integration here can be built and run on a free tier. Paid upgrades only m
 | **LeetCode** | New accepted problems, difficulty floors, "previously unsolved only" | Free, no key. Uses LeetCode's public GraphQL, which is unofficial | Put a one-time code in the profile's "About me" |
 | **Codeforces** | New accepted problems, minimum rating | Free official API, about one call every two seconds (queued) | Put a one-time code in first name, last name or organisation |
 | **WakaTime** | Minutes of tracked coding per day; hard to fake, pairs well with GitHub | Free plan, which keeps recent history (enough for daily checks) | OAuth (`/auth/oauth/wakatime/start?mode=connect`) |
+| **Duolingo** | A lesson on the day (the streak moved and total XP grew by the minimum, 10 XP by default), or total XP earned | Free, no key. Uses Duolingo's public profile endpoint, which is unofficial | Put a one-time code in the Duolingo bio |
+| **Chess.com** | Finished games per day, optionally rated games or wins only; total games or wins | Free official published-data API, no key | Put a one-time code in the profile name or location |
+| **Lichess** | Same as Chess.com | Free official API, no key | Put a one-time code in the Lichess bio |
 | **Camera** | Push-ups, sit-ups, squats counted on the phone (MediaPipe), re-counted on the server from the joint-angle trace | Free: runs on the device | Nothing to connect |
 | **Health** | Steps or distance from Apple Health / Health Connect | Free: read on the device | Needs the mobile app to read and upload (`POST /verification/health/sync`) |
 | **Photo** | Anything without an integration. EXIF date check, duplicate detection across accounts, then human review | Free (storage: local disk or Cloudflare R2's free 10 GB) | Upload in the app |
@@ -18,9 +21,16 @@ new Strava API apps are limited to one athlete until Strava reviews them, and St
 terms restrict showing a person's Strava data to other users, which conflicts with leaderboards.
 Fitness is covered by Camera and Health instead, and both apps list Codeforces and WakaTime in its place.
 
-## Connecting LeetCode and Codeforces
+**Social apps (TikTok, Instagram, X, Snapchat) have no integration.** None has a free API that
+can read a person's own posts without paid access or a long app review. Challenges about
+posting, talking to people or anything else without an API use Photo proof (a screenshot or
+photo, reviewed) plus the creator's written rules. **Letterboxd** was also tried: its RSS feed is
+public, but its profile pages are behind a bot check, so there's no way to prove who owns an
+account.
 
-Neither has OAuth, so we never need anyone's username in advance. Each person gives theirs once
+## Connecting username accounts (LeetCode, Codeforces, Duolingo, Chess.com, Lichess)
+
+None of these has OAuth we can use, so we never need anyone's username in advance. Each person gives theirs once
 and proves the account is theirs. Without the proof, someone could claim a top player's account
 and win with that player's work.
 
@@ -33,7 +43,9 @@ and win with that player's work.
    account as verified. After that they can delete the code from their profile.
 
 Codeforces is the same with `codeforces` in the path. The code goes in the first name, last name
-or organisation (Settings → Social). Joining a challenge that uses either provider is blocked until
+or organisation (Settings → Social). Duolingo (`duolingo`) and Lichess (`lichess`) read the
+profile bio. Chess.com (`chesscom`) reads the name or location, because its API doesn't return
+the bio. Joining a challenge that uses either provider is blocked until
 it's connected, and each account can be linked to only one Stake-Sync profile.
 
 ## How results are decided

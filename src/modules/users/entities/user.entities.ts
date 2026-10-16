@@ -126,7 +126,7 @@ export class User extends BaseEntity {
  * Verification-provider and sign-in accounts. One external account can only ever belong to one
  * Stake-Sync identity (PRD §11).
  */
-export type ConnectionProvider = 'github' | 'google' | 'leetcode' | 'codeforces' | 'wakatime';
+export type ConnectionProvider = 'github' | 'google' | 'leetcode' | 'codeforces' | 'wakatime' | 'duolingo' | 'chesscom' | 'lichess';
 
 @Entity('connected_accounts')
 @Unique(['provider', 'externalId'])

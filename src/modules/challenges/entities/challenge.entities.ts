@@ -2,10 +2,10 @@ import { Column, Entity, Index, JoinColumn, ManyToOne, type Relation, Unique } f
 import { BaseEntity } from '../../../common/base.entity.js';
 import { bigintColumn } from '../../../common/money.js';
 
-export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'camera', 'health', 'photo'] as const;
+export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'camera', 'health', 'photo'] as const;
 export type ProviderKey = (typeof PROVIDERS)[number];
 
-export const CATEGORIES = ['Coding', 'Web3', 'Fitness', 'Learning', 'Building', 'Writing', 'Content Creation', 'Productivity'] as const;
+export const CATEGORIES = ['Coding', 'Web3', 'Fitness', 'Learning', 'Building', 'Writing', 'Content Creation', 'Productivity', 'Gaming', 'Languages', 'Social', 'Lifestyle'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 export type Privacy = 'public' | 'private' | 'org';
@@ -45,11 +45,23 @@ export interface VerificationConfig {
   };
   codeforces?: { minRating?: number };
   wakatime?: { minMinutes: number };
+  /** XP needed on a day (days mode); count mode counts XP earned */
+  duolingo?: { minXp: number };
+  chesscom?: ChessConfig;
+  lichess?: ChessConfig;
   camera?: { exercise: 'pushups' | 'situps' | 'squats'; reps: number };
   health?: { metric: 'steps' | 'distance'; threshold: number };
   photo?: { instructions: string };
   /** Extra rules the creator wrote, shown to everyone before they join (the verification matrix). */
   criteria?: Criterion[];
+}
+
+export interface ChessConfig {
+  /** Games needed on a day (days mode) */
+  minGames: number;
+  ratedOnly?: boolean;
+  /** Only won games count */
+  winsOnly?: boolean;
 }
 
 /**

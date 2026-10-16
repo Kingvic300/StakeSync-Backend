@@ -82,6 +82,17 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
   if (cf) out.codeforces = strip({ minRating: int(cf.minRating, 0, 4000, 'Minimum rating') });
   const wk = obj(c.wakatime);
   if (wk) out.wakatime = { minMinutes: int(wk.minMinutes, 5, 720, 'Minutes a day') ?? 30 };
+  const duo = obj(c.duolingo);
+  if (duo) out.duolingo = { minXp: int(duo.minXp, 1, 2000, 'XP a day') ?? 10 };
+  for (const site of ['chesscom', 'lichess'] as const) {
+    const ch = obj(c[site]);
+    if (!ch) continue;
+    out[site] = strip({
+      minGames: int(ch.minGames, 1, 50, 'Games a day') ?? 1,
+      ratedOnly: bool(ch.ratedOnly, 'Rated games only'),
+      winsOnly: bool(ch.winsOnly, 'Wins only'),
+    });
+  }
   const cam = obj(c.camera);
   if (cam) {
     out.camera = {

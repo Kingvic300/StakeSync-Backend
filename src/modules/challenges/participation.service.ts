@@ -7,7 +7,7 @@ import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type ParticipantEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
 import { joinFee } from '../../common/settlement-math.js';
-import { PROVIDER_LABELS } from '../../common/providers.js';
+import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { LedgerEntry } from '../payments/entities/payment.entities.js';
@@ -50,7 +50,7 @@ export class ParticipationService {
     const conns = await this.connections.findBy({ userId, status: 'active' });
     const has = (p: string) => conns.some((c) => c.provider === p);
     for (const p of c.providers) {
-      if (['github', 'leetcode', 'codeforces', 'wakatime'].includes(p) && !has(p)) missing.push({ provider: PROVIDER_LABELS[p], how: `Connect your ${PROVIDER_LABELS[p]} account` });
+      if (isAccountProvider(p) && !has(p)) missing.push({ provider: PROVIDER_LABELS[p], how: `Connect your ${PROVIDER_LABELS[p]} account` });
       if (p === 'solana' && !(await this.wallets.existsBy({ userId, kind: 'external', verifiedAt: Not(IsNull()) }))) {
         missing.push({ provider: 'Solana', how: 'Link the wallet you build with' });
       }

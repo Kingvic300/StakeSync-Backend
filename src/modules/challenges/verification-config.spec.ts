@@ -55,4 +55,14 @@ describe('verification matrix settings', () => {
     expect(c.leetcode?.assigned).toBe('daily');
     expect(c.leetcode?.schedule).toBeUndefined();
   });
+
+  it('keeps Duolingo and chess settings within limits', () => {
+    const c = sanitizeVerificationConfig({ duolingo: { minXp: 30 }, chesscom: { minGames: 3, winsOnly: true }, lichess: {} });
+    expect(c.duolingo).toEqual({ minXp: 30 });
+    expect(c.chesscom).toEqual({ minGames: 3, winsOnly: true });
+    expect(c.lichess).toEqual({ minGames: 1 });
+    expect(() => sanitizeVerificationConfig({ duolingo: { minXp: 0 } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ chesscom: { minGames: 51 } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ lichess: { ratedOnly: 'yes' } })).toThrow();
+  });
 });

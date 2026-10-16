@@ -7,6 +7,7 @@ import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, Length, M
 import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
 import { AppError, notFound } from '../../common/errors.js';
 import { DataExportService } from './data-export.service.js';
+import { isAccountProvider, isProfileCodeProvider } from '../../common/providers.js';
 import type { ConnectionProvider } from './entities/user.entities.js';
 import { UsersService } from './users.service.js';
 
@@ -151,11 +152,11 @@ export class UsersController {
   @Delete('me/connections/:provider')
   @HttpCode(204)
   disconnect(@CurrentUser() user: AuthUser, @Param('provider') provider: string) {
-    if (!['github', 'google', 'leetcode', 'codeforces', 'wakatime'].includes(provider)) throw notFound('connection');
+    if (provider !== 'google' && !isAccountProvider(provider)) throw notFound('connection');
     return this.users.disconnect(user.id, provider as ConnectionProvider);
   }
 
-  /** LeetCode/Codeforces: get a code to put on the public profile. */
+  /** Username providers (LeetCode, Codeforces, Duolingo, Chess.com, Lichess): get a code to put on the public profile. */
   @Post('me/connections/:provider/code')
   @HttpCode(200)
   code(@CurrentUser() user: AuthUser, @Param('provider') provider: string, @Body() dto: UsernameDto) {
@@ -193,7 +194,7 @@ export class UsersController {
   }
 
   private codeProvider(p: string) {
-    if (p !== 'leetcode' && p !== 'codeforces') throw notFound('connection');
+    if (!isProfileCodeProvider(p)) throw notFound('connection');
     return p;
   }
 }

@@ -17,7 +17,7 @@ import { Achievement, ReputationRecord } from './entities/reputation.entities.js
 
 const DIFFICULTY = { Starter: 1, Steady: 1.5, Hard: 2 } as const;
 /** How hard the proof is to fake. API data beats self-submitted photos. */
-const STRENGTH: Record<ProviderKey, number> = { github: 1, solana: 1, leetcode: 1, codeforces: 1, wakatime: 1, camera: 0.8, health: 0.8, photo: 0.7 };
+const STRENGTH: Record<ProviderKey, number> = { github: 1, solana: 1, leetcode: 1, codeforces: 1, wakatime: 1, duolingo: 0.9, chesscom: 1, lichess: 1, camera: 0.8, health: 0.8, photo: 0.7 };
 const BASE_SCORE = 300;
 const MONTH = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 

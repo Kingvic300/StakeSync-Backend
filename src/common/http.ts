@@ -24,6 +24,15 @@ export interface FetchOpts extends RequestInit {
 }
 
 export async function fetchJson<T>(url: string, opts: FetchOpts = {}): Promise<T> {
+  return (await request(url, opts)).json() as Promise<T>;
+}
+
+/** Same classification as fetchJson, for feeds and line-delimited JSON. */
+export async function fetchText(url: string, opts: FetchOpts = {}): Promise<string> {
+  return (await request(url, opts)).text();
+}
+
+async function request(url: string, opts: FetchOpts): Promise<Response> {
   const provider = opts.provider ?? new URL(url).host;
   let res: Response;
   try {
@@ -38,5 +47,5 @@ export async function fetchJson<T>(url: string, opts: FetchOpts = {}): Promise<T
   }
   if (res.status === 429 || res.status >= 500) throw new ProviderUnavailable(provider, `HTTP ${res.status}`);
   if (!res.ok) throw new Error(`${provider} HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  return (await res.json()) as T;
+  return res;
 }

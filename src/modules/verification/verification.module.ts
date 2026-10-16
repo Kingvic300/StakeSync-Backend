@@ -1,5 +1,7 @@
 import { Global, Module } from '@nestjs/common';
+import { ChesscomAdapter, LichessAdapter } from './adapters/chess.adapter.js';
 import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
+import { DuolingoAdapter } from './adapters/duolingo.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
 import { LeetcodeAdapter } from './adapters/leetcode.adapter.js';
 import { CameraAdapter, HealthAdapter, PhotoAdapter } from './adapters/proof.adapters.js';
@@ -22,6 +24,9 @@ import { VerificationService } from './verification.service.js';
     LeetcodeAdapter,
     CodeforcesAdapter,
     WakatimeAdapter,
+    DuolingoAdapter,
+    ChesscomAdapter,
+    LichessAdapter,
     CameraAdapter,
     HealthAdapter,
     PhotoAdapter,
