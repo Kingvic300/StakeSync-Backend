@@ -25,6 +25,7 @@ export function requirementText(provider: ProviderKey, cfg: VerificationConfig, 
     duolingo: { days: `A Duolingo lesson (${cfg.duolingo?.minXp ?? 10}+ XP)`, count: 'Duolingo XP' },
     chesscom: { days: chessDay(cfg.chesscom, 'Chess.com'), count: chessCount(cfg.chesscom, 'Chess.com') },
     lichess: { days: chessDay(cfg.lichess, 'Lichess'), count: chessCount(cfg.lichess, 'Lichess') },
+    post: { days: postDay(cfg.post), count: 'public posts' },
     camera: { days: `${cfg.camera?.reps ?? 100} camera-counted ${exName}`, count: `camera-counted ${exName}` },
     health: {
       days: cfg.health?.metric === 'distance' ? `${(cfg.health.threshold / 1000).toFixed(1)} km walked or run` : `${(cfg.health?.threshold ?? 10_000).toLocaleString('en')} steps`,
@@ -45,11 +46,17 @@ export function defaultUnit(provider: ProviderKey, cfg: VerificationConfig) {
     duolingo: 'XP',
     chesscom: cfg.chesscom?.winsOnly ? 'wins' : 'games',
     lichess: cfg.lichess?.winsOnly ? 'wins' : 'games',
+    post: 'posts',
     camera: { pushups: 'push-ups', situps: 'sit-ups', squats: 'squats' }[cfg.camera?.exercise ?? 'pushups'],
     health: cfg.health?.metric === 'steps' ? 'steps' : 'km',
     photo: 'photos',
   };
   return map[provider];
+}
+
+function postDay(cfg: VerificationConfig['post']) {
+  const where = (cfg?.platforms ?? ['x', 'linkedin', 'bluesky', 'tiktok']).map((p) => PROVIDER_LABELS[p]).join(', ').replace(/, ([^,]*)$/, ' or $1');
+  return `A public post on ${where}${cfg?.tag ? ` with ${cfg.tag}` : ''}${cfg?.dayNumber ? ' saying the day number' : ''}`;
 }
 
 function chessNoun(cfg: ChessConfig | undefined) {

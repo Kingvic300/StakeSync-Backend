@@ -12,6 +12,7 @@ Every integration here can be built and run on a free tier. Paid upgrades only m
 | **Duolingo** | A lesson on the day (the streak moved and total XP grew by the minimum, 10 XP by default), or total XP earned | Free, no key. Uses Duolingo's public profile endpoint, which is unofficial | Put a one-time code in the Duolingo bio |
 | **Chess.com** | Finished games per day, optionally rated games or wins only; total games or wins | Free official published-data API, no key | Put a one-time code in the profile name or location |
 | **Lichess** | Same as Chess.com | Free official API, no key | Put a one-time code in the Lichess bio |
+| **Post** | A public post each day on X, LinkedIn, Bluesky or TikTok, from the person's connected account, posted that day, optionally with the host's hashtag and "Day N". Checked the moment the link is shared; one post counts once, for one person | Free, no keys. X: the syndication endpoint its embeds use (unofficial). LinkedIn: the public embed page (unofficial, parsed from HTML). Bluesky: the official public API. TikTok: official oEmbed. Post time comes from the post ID (X, LinkedIn, TikTok) or Bluesky's index time, so it can't be backdated | Publish a public post containing a one-time code, then paste its link |
 | **Camera** | Push-ups, sit-ups, squats counted on the phone (MediaPipe), re-counted on the server from the joint-angle trace | Free: runs on the device | Nothing to connect |
 | **Health** | Steps or distance from Apple Health / Health Connect | Free: read on the device | Needs the mobile app to read and upload (`POST /verification/health/sync`) |
 | **Photo** | Anything without an integration. EXIF date check, duplicate detection across accounts, then human review | Free (storage: local disk or Cloudflare R2's free 10 GB) | Upload in the app |
@@ -21,10 +22,15 @@ new Strava API apps are limited to one athlete until Strava reviews them, and St
 terms restrict showing a person's Strava data to other users, which conflicts with leaderboards.
 Fitness is covered by Camera and Health instead, and both apps list Codeforces and WakaTime in its place.
 
-**Social apps (TikTok, Instagram, X, Snapchat) have no integration.** None has a free API that
-can read a person's own posts without paid access or a long app review. Challenges about
-posting, talking to people or anything else without an API use Photo proof (a screenshot or
-photo, reviewed) plus the creator's written rules. **Letterboxd** was also tried: its RSS feed is
+**Instagram, Threads, YouTube and Snapchat aren't supported for posts.** Instagram and Threads
+need a Meta app token for oEmbed, YouTube's oEmbed has no post date, and Snapchat has no public
+post links. Challenges on those use Photo proof (a screenshot, reviewed). X, LinkedIn, Bluesky and
+TikTok posts are checked from a link (see **Post** above); none of them can list a person's posts
+for free, so people paste each day's link rather than us searching for it.
+
+**App requests.** When someone searches Create for an app we don't check, they can run the
+challenge on screenshot proof and tap "Request <app>" (`POST /integrations/requests`). Admins see
+the most-requested apps at `GET /admin/integration-requests` (admin console → App requests). **Letterboxd** was also tried: its RSS feed is
 public, but its profile pages are behind a bot check, so there's no way to prove who owns an
 account.
 

@@ -21,7 +21,7 @@ import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
 import { DuolingoAdapter } from './adapters/duolingo.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
 import { LeetcodeAdapter } from './adapters/leetcode.adapter.js';
-import { CameraAdapter, HealthAdapter, PhotoAdapter } from './adapters/proof.adapters.js';
+import { CameraAdapter, HealthAdapter, PhotoAdapter, PostAdapter } from './adapters/proof.adapters.js';
 import { SolanaAdapter } from './adapters/solana.adapter.js';
 import { WakatimeAdapter } from './adapters/wakatime.adapter.js';
 import { ProofSubmission, Verification, type ProofState } from './entities/verification.entities.js';
@@ -72,9 +72,10 @@ export class VerificationService {
     camera: CameraAdapter,
     healthAdapter: HealthAdapter,
     photo: PhotoAdapter,
+    post: PostAdapter,
   ) {
     this.adapters = new Map<ProviderKey, VerificationAdapter>(
-      [github, solana, leetcode, codeforces, wakatime, duolingo, chesscom, lichess, camera, healthAdapter, photo].map((a) => [a.key, a]),
+      [github, solana, leetcode, codeforces, wakatime, duolingo, chesscom, lichess, camera, healthAdapter, photo, post].map((a) => [a.key, a]),
     );
     this.graceMs = (config.get<number>('verification.unavailableGraceHours') ?? 24) * 3600_000;
   }
@@ -244,7 +245,7 @@ export class VerificationService {
       if (!w) throw new MissingConnection(key);
       ctx.wallet = w.address;
     }
-    if (['photo', 'camera', 'health'].includes(key)) {
+    if (['photo', 'camera', 'health', 'post'].includes(key)) {
       ctx.proofs = await this.proofs.findBy({ participantId: p.id, kind: key as ProofSubmission['kind'], ...(period !== null ? { period } : {}) });
     }
     return ctx;

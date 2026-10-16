@@ -17,6 +17,15 @@ class PhotoDto {
   note?: string;
 }
 
+class PostDto {
+  @IsString()
+  challengeId: string;
+
+  @IsString()
+  @MaxLength(500)
+  url: string;
+}
+
 class CameraDto {
   @IsString()
   challengeId: string;
@@ -133,6 +142,12 @@ export class VerificationController {
   @UseInterceptors(FileInterceptor('file'))
   photo(@CurrentUser() user: AuthUser, @Body() dto: PhotoDto, @UploadedFile(image) file: Express.Multer.File) {
     return this.proofs.submitPhoto(user.id, dto.challengeId, file.buffer, dto.note ?? '');
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 3600_000 } })
+  @Post('proofs/post')
+  post(@CurrentUser() user: AuthUser, @Body() dto: PostDto) {
+    return this.proofs.submitPost(user.id, dto.challengeId, dto.url);
   }
 
   @Throttle({ default: { limit: 60, ttl: 3600_000 } })

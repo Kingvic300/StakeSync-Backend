@@ -32,7 +32,7 @@ abstract class ChessAdapter implements VerificationAdapter {
       const wins = games.filter((g) => g.result === 'win').length;
       return {
         outcome: 'verified',
-        detail: `${plural(games.length, noun)} on ${this.site} (${wins} won)`,
+        detail: `${plural(games.length, noun)} on ${this.site}${this.config(ctx).winsOnly ? '' : ` (${wins} won)`}`,
         evidence: { games: games.map((g) => ({ id: g.id, result: g.result, rated: g.rated, endedAt: g.endedAt })) },
         fingerprints: games.map((g) => `${this.key}:${g.id}`),
         units: games.length,

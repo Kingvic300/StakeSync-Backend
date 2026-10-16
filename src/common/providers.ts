@@ -1,6 +1,7 @@
 import type { ProviderKey } from '../modules/challenges/entities/challenge.entities.js';
+import { POST_PLATFORMS, type PostPlatform } from '../modules/verification/clients/posts.js';
 
-export const PROVIDER_LABELS: Record<ProviderKey | 'google', string> = {
+export const PROVIDER_LABELS: Record<ProviderKey | 'google' | PostPlatform, string> = {
   github: 'GitHub',
   solana: 'Solana',
   leetcode: 'LeetCode',
@@ -9,6 +10,11 @@ export const PROVIDER_LABELS: Record<ProviderKey | 'google', string> = {
   duolingo: 'Duolingo',
   chesscom: 'Chess.com',
   lichess: 'Lichess',
+  post: 'Post',
+  x: 'X',
+  linkedin: 'LinkedIn',
+  bluesky: 'Bluesky',
+  tiktok: 'TikTok',
   camera: 'Camera',
   health: 'Health',
   photo: 'Photo',
@@ -27,3 +33,5 @@ export type ProfileCodeProvider = (typeof PROFILE_CODE_PROVIDERS)[number];
 
 export const isAccountProvider = (p: string): p is (typeof ACCOUNT_PROVIDERS)[number] => (ACCOUNT_PROVIDERS as readonly string[]).includes(p);
 export const isProfileCodeProvider = (p: string): p is ProfileCodeProvider => (PROFILE_CODE_PROVIDERS as readonly string[]).includes(p);
+
+export const isPostPlatform = (p: string): p is PostPlatform => (POST_PLATFORMS as readonly string[]).includes(p);

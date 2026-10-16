@@ -4,9 +4,10 @@ import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
 import { DuolingoAdapter } from './adapters/duolingo.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
 import { LeetcodeAdapter } from './adapters/leetcode.adapter.js';
-import { CameraAdapter, HealthAdapter, PhotoAdapter } from './adapters/proof.adapters.js';
+import { CameraAdapter, HealthAdapter, PhotoAdapter, PostAdapter } from './adapters/proof.adapters.js';
 import { SolanaAdapter } from './adapters/solana.adapter.js';
 import { WakatimeAdapter } from './adapters/wakatime.adapter.js';
+import { IntegrationRequestsController, IntegrationRequestsService } from './integration-requests.js';
 import { ProofsService } from './proofs.service.js';
 import { ProviderHealthService } from './provider-health.service.js';
 import { VerificationController } from './verification.controller.js';
@@ -14,10 +15,11 @@ import { VerificationService } from './verification.service.js';
 
 @Global()
 @Module({
-  controllers: [VerificationController],
+  controllers: [VerificationController, IntegrationRequestsController],
   providers: [
     VerificationService,
     ProofsService,
+    IntegrationRequestsService,
     ProviderHealthService,
     GithubAdapter,
     SolanaAdapter,
@@ -30,7 +32,8 @@ import { VerificationService } from './verification.service.js';
     CameraAdapter,
     HealthAdapter,
     PhotoAdapter,
+    PostAdapter,
   ],
-  exports: [VerificationService, ProofsService, ProviderHealthService],
+  exports: [VerificationService, ProofsService, ProviderHealthService, IntegrationRequestsService],
 })
 export class VerificationModule {}

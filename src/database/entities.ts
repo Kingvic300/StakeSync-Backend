@@ -16,6 +16,7 @@ import { OnrampEvent, OnrampSession, OnrampTransaction } from '../modules/paymen
 import { Achievement, ReputationRecord } from '../modules/reputation/entities/reputation.entities.js';
 import { RiskFlag, RiskSignal } from '../modules/risk/entities/risk.entities.js';
 import { ConnectedAccount, User, Wallet } from '../modules/users/entities/user.entities.js';
+import { IntegrationRequest } from '../modules/verification/entities/integration-request.entity.js';
 import { ProofSubmission, ProviderIncident, Verification } from '../modules/verification/entities/verification.entities.js';
 
 export const ENTITIES = [
@@ -56,4 +57,5 @@ export const ENTITIES = [
   Approval,
   ServerLog,
   ErrorGroup,
+  IntegrationRequest,
 ];

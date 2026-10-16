@@ -2,7 +2,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne, type Relation, Unique } f
 import { BaseEntity } from '../../../common/base.entity.js';
 import { bigintColumn } from '../../../common/money.js';
 
-export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'camera', 'health', 'photo'] as const;
+export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'post', 'camera', 'health', 'photo'] as const;
 export type ProviderKey = (typeof PROVIDERS)[number];
 
 export const CATEGORIES = ['Coding', 'Web3', 'Fitness', 'Learning', 'Building', 'Writing', 'Content Creation', 'Productivity', 'Gaming', 'Languages', 'Social', 'Lifestyle'] as const;
@@ -49,6 +49,15 @@ export interface VerificationConfig {
   duolingo?: { minXp: number };
   chesscom?: ChessConfig;
   lichess?: ChessConfig;
+  /** A public post each day, checked from its link */
+  post?: {
+    /** Platforms that count (default: all) */
+    platforms: ('x' | 'linkedin' | 'bluesky' | 'tiktok')[];
+    /** A hashtag or phrase the post must contain, e.g. "#100DaysOfCode" */
+    tag?: string;
+    /** The post has to say which day it is ("Day 12") */
+    dayNumber?: boolean;
+  };
   camera?: { exercise: 'pushups' | 'situps' | 'squats'; reps: number };
   health?: { metric: 'steps' | 'distance'; threshold: number };
   photo?: { instructions: string };

@@ -27,6 +27,7 @@ import { ChallengesService } from '../challenges/challenges.service.js';
 import { CommunityService } from '../community/community.service.js';
 import { DisputesService } from '../disputes/disputes.service.js';
 import { OrganizationsService } from '../organizations/organizations.service.js';
+import { IntegrationRequestsService } from '../verification/integration-requests.js';
 import { ProofsService } from '../verification/proofs.service.js';
 import { ProviderHealthService } from '../verification/provider-health.service.js';
 import { VerificationService } from '../verification/verification.service.js';
@@ -192,6 +193,7 @@ class LimitsDto extends ReasonDto {
 @Controller('admin')
 export class AdminController {
   constructor(
+    private readonly requests: IntegrationRequestsService,
     private readonly admin: AdminService,
     private readonly approvals: ApprovalsService,
     private readonly disputes: DisputesService,
@@ -247,6 +249,15 @@ export class AdminController {
       return this.approvals.request(user.id, 'confirm_dispute_failure', `Dispute D-${id.slice(0, 4).toUpperCase()}`, { disputeId: id }, dto.reason);
     }
     return this.disputes.decide(user.id, id, dto.upheld, dto.reason);
+  }
+
+  // ---------- app requests ----------
+
+  /** Apps people searched for and asked us to support, most wanted first. */
+  @Admin('view')
+  @Get('integration-requests')
+  integrationRequests() {
+    return this.requests.top();
   }
 
   // ---------- proof reviews ----------

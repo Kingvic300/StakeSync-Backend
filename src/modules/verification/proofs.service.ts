@@ -15,7 +15,10 @@ import { currentPeriod, periodEnd, periodStart, settleAfter, zonedMidnight } fro
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { RiskService } from '../risk/risk.service.js';
-import { User } from '../users/entities/user.entities.js';
+import { ConnectedAccount, User } from '../users/entities/user.entities.js';
+import { PROVIDER_LABELS } from '../../common/providers.js';
+import { sha256Hex } from '../../common/crypto.js';
+import { fetchPost, hasTag, saysDay } from './clients/posts.js';
 import { videoRecordedAt, videoType } from './video-meta.js';
 import { photoMetadataFlags, reviewAgainstRules, summarize, type AutoReview as AutoReviewView, type ImageFacts } from './auto-review.js';
 import { ProofSubmission, Verification, type ProofKind } from './entities/verification.entities.js';
@@ -87,6 +90,8 @@ export class ProofsService {
     private readonly audit: AuditService,
     private readonly events: EventEmitter2,
     private readonly notifications: NotificationsService,
+    // Last, so tests that build the service by position keep working.
+    @InjectRepository(ConnectedAccount) private readonly connections: Repository<ConnectedAccount>,
   ) {}
 
   /** The active participation and the period proof is for: today, or yesterday within the grace window. */
@@ -134,6 +139,55 @@ export class ProofsService {
     );
     if (metadata.length) await this.reportFakePhoto(c, userId, saved.id, period + 1, metadata);
     this.events.emit(Events.ProofSubmitted, { proofId: saved.id, userId, challengeId: c.id } satisfies ProofSubmittedEvent);
+    return this.view(saved);
+  }
+
+  /**
+   * A public post, checked from its link the moment it's sent: right platform, the person's own
+   * connected account, posted during a challenge day, the host's tag and day number, and never
+   * used before by anyone. Nothing is saved when a check fails; the person sees why and can fix it.
+   */
+  async submitPost(userId: string, slug: string, url: string) {
+    const { c, p, period: current } = await this.target(userId, slug, 'post');
+    const cfg = c.verificationConfig.post ?? { platforms: ['x', 'linkedin', 'bluesky', 'tiktok'] };
+    const post = await fetchPost(url);
+    const site = PROVIDER_LABELS[post.platform];
+    if (!cfg.platforms.includes(post.platform)) {
+      throw new AppError('wrong_platform', `This challenge counts posts on ${cfg.platforms.map((x) => PROVIDER_LABELS[x]).join(' or ')}, not ${site}.`);
+    }
+    const conn = await this.connections.findOneBy({ userId, provider: post.platform, status: 'active' });
+    if (!conn) throw new AppError('connect_first', `Connect your ${site} account first, so we know this post is yours.`);
+    if (conn.externalId !== post.authorId) throw new AppError('wrong_account', `That post is from ${post.author}, but your connected ${site} account is ${conn.username}.`);
+    // The day the post went up, in the challenge's own days. Yesterday's post still counts during the grace window.
+    const period = currentPeriod(c, post.postedAt);
+    const now = new Date();
+    if (period === null || period > current || now.getTime() > periodEnd(c, period).getTime() + 2 * HOUR) {
+      throw new AppError('wrong_day', `That post went up ${post.postedAt.toISOString().slice(0, 16).replace('T', ' ')} UTC, which isn’t today in this challenge. Share the post you made today.`);
+    }
+    if (cfg.tag && !hasTag(post.text, cfg.tag)) throw new AppError('missing_tag', `The post needs to include ${cfg.tag}. Edit it or post again with the tag.`);
+    if (cfg.dayNumber && !saysDay(post.text, period + 1)) throw new AppError('missing_day', `The post needs to say which day it is, like “Day ${period + 1}”.`);
+    // One post counts once, for one person. The hash of the post ID goes in the indexed duplicate column.
+    const phash = sha256Hex(`post:${post.platform}:${post.id}`).slice(0, 16);
+    const used = await this.proofs.findOneBy({ kind: 'post', phash });
+    if (used) {
+      if (used.userId !== userId) await this.risk.addSignal(userId, 'duplicate_proof', 'Shared a post another member already used', 35, `post:${userId}:${used.id}`, used.userId);
+      throw new AppError('post_used', used.userId === userId ? 'You’ve already shared this post. Make a new one for today.' : 'That post has already been used. Share a post of your own.');
+    }
+    const saved = await this.proofs.save(
+      this.proofs.create({
+        userId,
+        participantId: p.id,
+        challengeId: c.id,
+        period,
+        kind: 'post',
+        note: post.text.slice(0, 500),
+        phash,
+        takenAt: post.postedAt,
+        payload: { platform: post.platform, url: post.url, postId: post.id, author: post.author },
+        flags: [],
+        status: 'auto_approved',
+      }),
+    );
     return this.view(saved);
   }
 

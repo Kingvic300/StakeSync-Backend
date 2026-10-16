@@ -51,6 +51,10 @@ export class ParticipationService {
     const has = (p: string) => conns.some((c) => c.provider === p);
     for (const p of c.providers) {
       if (isAccountProvider(p) && !has(p)) missing.push({ provider: PROVIDER_LABELS[p], how: `Connect your ${PROVIDER_LABELS[p]} account` });
+      if (p === 'post') {
+        const platforms = c.verificationConfig.post?.platforms ?? ['x', 'linkedin', 'bluesky', 'tiktok'];
+        if (!platforms.some(has)) missing.push({ provider: 'Post', how: `Connect your ${platforms.map((x) => PROVIDER_LABELS[x]).join(', ').replace(/, ([^,]*)$/, ' or $1')} account` });
+      }
       if (p === 'solana' && !(await this.wallets.existsBy({ userId, kind: 'external', verifiedAt: Not(IsNull()) }))) {
         missing.push({ provider: 'Solana', how: 'Link the wallet you build with' });
       }

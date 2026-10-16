@@ -1,5 +1,6 @@
 import { PublicKey } from '@solana/web3.js';
 import { AppError } from '../../common/errors.js';
+import { POST_PLATFORMS, type PostPlatform } from '../verification/clients/posts.js';
 import type { VerificationConfig } from './entities/challenge.entities.js';
 
 type Raw = Record<string, unknown>;
@@ -91,6 +92,20 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
       minGames: int(ch.minGames, 1, 50, 'Games a day') ?? 1,
       ratedOnly: bool(ch.ratedOnly, 'Rated games only'),
       winsOnly: bool(ch.winsOnly, 'Wins only'),
+    });
+  }
+  const po = obj(c.post);
+  if (po) {
+    const platforms = po.platforms === undefined ? [...POST_PLATFORMS] : po.platforms;
+    if (!Array.isArray(platforms) || !platforms.length || !platforms.every((x) => (POST_PLATFORMS as readonly string[]).includes(x as string))) {
+      throw bad(`platforms must be some of ${POST_PLATFORMS.join(', ')}`);
+    }
+    const tag = po.tag;
+    if (tag !== undefined && (typeof tag !== 'string' || tag.trim().length < 2 || tag.trim().length > 60)) throw bad('the tag needs 2 to 60 characters');
+    out.post = strip({
+      platforms: [...new Set(platforms as PostPlatform[])],
+      tag: (tag as string | undefined)?.trim() || undefined,
+      dayNumber: bool(po.dayNumber, 'Say the day number'),
     });
   }
   const cam = obj(c.camera);

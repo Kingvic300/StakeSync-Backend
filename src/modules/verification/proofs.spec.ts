@@ -44,6 +44,7 @@ describe('host review', () => {
       { log: async () => undefined } as never,
       { emit: () => true } as never,
       {} as never,
+      {} as never,
     );
     return { svc, updated };
   };
@@ -106,6 +107,7 @@ describe('unreviewed proofs', () => {
       {} as never,
       {} as never,
       { emit: (...a: unknown[]) => emitted.push(a) } as never,
+      {} as never,
       {} as never,
     );
     return { n: await svc.approveOverdue(at), updates, emitted };

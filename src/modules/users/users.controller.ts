@@ -7,7 +7,7 @@ import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, Length, M
 import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
 import { AppError, notFound } from '../../common/errors.js';
 import { DataExportService } from './data-export.service.js';
-import { isAccountProvider, isProfileCodeProvider } from '../../common/providers.js';
+import { isAccountProvider, isPostPlatform, isProfileCodeProvider } from '../../common/providers.js';
 import type { ConnectionProvider } from './entities/user.entities.js';
 import { UsersService } from './users.service.js';
 
@@ -91,8 +91,16 @@ class UpdateMeDto {
 
 class UsernameDto {
   @IsString()
-  @Length(2, 40)
+  @Length(2, 100)
   username: string;
+}
+
+class VerifyCodeDto {
+  /** X, LinkedIn, Bluesky, TikTok: the link to the post with the code */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  url?: string;
 }
 
 const image = new ParseFilePipeBuilder()
@@ -152,7 +160,7 @@ export class UsersController {
   @Delete('me/connections/:provider')
   @HttpCode(204)
   disconnect(@CurrentUser() user: AuthUser, @Param('provider') provider: string) {
-    if (provider !== 'google' && !isAccountProvider(provider)) throw notFound('connection');
+    if (provider !== 'google' && !isAccountProvider(provider) && !isPostPlatform(provider)) throw notFound('connection');
     return this.users.disconnect(user.id, provider as ConnectionProvider);
   }
 
@@ -166,8 +174,13 @@ export class UsersController {
   @Throttle({ default: { limit: 20, ttl: 3600_000 } })
   @Post('me/connections/:provider/verify')
   @HttpCode(200)
-  verify(@CurrentUser() user: AuthUser, @Param('provider') provider: string) {
-    return this.users.verifyProfileCode(user.id, this.codeProvider(provider));
+  verify(@CurrentUser() user: AuthUser, @Param('provider') provider: string, @Body() dto: VerifyCodeDto) {
+    const p = this.codeProvider(provider);
+    if (isPostPlatform(p)) {
+      if (!dto.url) throw new AppError('post_link_needed', 'Paste the link to the post with your code.');
+      return this.users.verifyPostCode(user.id, p, dto.url);
+    }
+    return this.users.verifyProfileCode(user.id, p);
   }
 
   @Post('me/wallets/:address/primary')
@@ -194,7 +207,7 @@ export class UsersController {
   }
 
   private codeProvider(p: string) {
-    if (!isProfileCodeProvider(p)) throw notFound('connection');
+    if (!isProfileCodeProvider(p) && !isPostPlatform(p)) throw notFound('connection');
     return p;
   }
 }

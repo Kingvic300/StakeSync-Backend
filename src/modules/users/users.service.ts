@@ -7,7 +7,7 @@ import { openImage } from '../../common/images.js';
 import { AppError, conflict, errMsg, notFound } from '../../common/errors.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
-import { PROVIDER_LABELS, type ProfileCodeProvider } from '../../common/providers.js';
+import { isPostPlatform, PROVIDER_LABELS, type ProfileCodeProvider } from '../../common/providers.js';
 import { TERMS_VERSION } from '../../common/terms.js';
 import { StorageService } from '../../core/storage.service.js';
 import { AuthToken, Session } from '../auth/entities/auth.entities.js';
@@ -19,6 +19,7 @@ import { RiskService, trustLevel } from '../risk/risk.service.js';
 import { chesscomPlayer, lichessUser } from '../verification/clients/chess.js';
 import { codeforcesUser } from '../verification/clients/codeforces.js';
 import { duolingoProfile } from '../verification/clients/duolingo.js';
+import { fetchPost, type PostPlatform } from '../verification/clients/posts.js';
 import { leetcodeProfile } from '../verification/clients/leetcode.js';
 import { ConnectedAccount, User, Wallet, type ConnectionProvider, type NotificationPrefs, type PrivacySettings } from './entities/user.entities.js';
 
@@ -295,13 +296,21 @@ export class UsersService {
    * LeetCode, Codeforces, Duolingo, Chess.com and Lichess have no OAuth for us to use. Ownership is
    * proven by putting a one-time code in a public profile field the person can edit.
    */
-  async profileCode(userId: string, provider: ProfileCodeProvider, username: string) {
+  async profileCode(userId: string, provider: ProfileCodeProvider | PostPlatform, username: string) {
     const code = `SS-${randomCode(6)}`;
     const tokenHash = sha256Hex(`profile:${userId}:${provider}`);
     await this.tokens.delete({ tokenHash });
     await this.tokens.save(
       this.tokens.create({ kind: 'oauth_state', tokenHash, userId, data: { provider, username: username.trim(), code }, expiresAt: new Date(Date.now() + 30 * 60_000) }),
     );
+    if (isPostPlatform(provider)) {
+      const site = PROVIDER_LABELS[provider];
+      return {
+        code,
+        instructions: `Publish a public ${site} post that includes ${code}, then paste the post’s link here. You can delete the post once you’re connected.`,
+        expiresInMinutes: 30,
+      };
+    }
     const where = {
       leetcode: 'the "About me" (Summary) section of your LeetCode profile',
       codeforces: 'your Codeforces first name, last name or organisation (Settings → Social)',
@@ -310,6 +319,24 @@ export class UsersService {
       lichess: 'your Lichess bio (Preferences → Edit profile)',
     }[provider];
     return { code, instructions: `Add ${code} to ${where}, save, then tap Verify. You can remove it afterwards.`, expiresInMinutes: 30 };
+  }
+
+  /**
+   * X, LinkedIn, Bluesky and TikTok: ownership is proven by a public post that contains the
+   * one-time code, read from the link the person pastes.
+   */
+  async verifyPostCode(userId: string, platform: PostPlatform, url: string) {
+    const t = await this.tokens.findOneBy({ tokenHash: sha256Hex(`profile:${userId}:${platform}`) });
+    if (!t || t.expiresAt < new Date()) throw new AppError('code_expired', 'That code expired. Get a new one and try again.', HttpStatus.GONE);
+    const { username, code } = t.data as { username: string; code: string };
+    const site = PROVIDER_LABELS[platform];
+    const post = await fetchPost(url);
+    if (post.platform !== platform) throw new AppError('wrong_platform', `That link is to ${PROVIDER_LABELS[post.platform]}, not ${site}. Paste the link to your ${site} post.`);
+    const wanted = username.replace(/^@/, '').toLowerCase();
+    if (post.author !== wanted) throw new AppError('wrong_account', `That post is from ${post.author}, not ${wanted}. Post the code from your own account, or go back and change the username.`);
+    if (!post.text.includes(code)) throw new AppError('code_not_found', `We couldn't find ${code} in that post. Check you pasted the link to the post with the code in it.`);
+    await this.tokens.delete({ id: t.id });
+    return this.saveConnection(userId, { provider: platform, externalId: post.authorId, username: post.author });
   }
 
   async verifyProfileCode(userId: string, provider: ProfileCodeProvider) {

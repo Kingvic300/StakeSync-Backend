@@ -38,6 +38,7 @@ function defaultConfig(c: CreateChallengeDto): VerificationConfig {
     if (p === 'wakatime') out.wakatime = { minMinutes: 30, ...given.wakatime };
     if (p === 'duolingo') out.duolingo = { minXp: 10, ...given.duolingo };
     if (p === 'chesscom' || p === 'lichess') out[p] = { minGames: 1, ...given[p] };
+    if (p === 'post') out.post = { platforms: ['x', 'linkedin', 'bluesky', 'tiktok'], ...given.post };
     if (p === 'camera') out.camera = { exercise: 'pushups', reps: 100, ...given.camera };
     if (p === 'health') out.health = { metric: c.mode === 'count' ? 'distance' : 'steps', threshold: c.mode === 'count' ? 1000 : 10_000, ...given.health };
     if (p === 'photo') out.photo = { instructions: 'Show today’s progress clearly', ...given.photo };

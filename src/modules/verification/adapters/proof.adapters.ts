@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { PROVIDER_LABELS } from '../../../common/providers.js';
 import type { ProofSubmission } from '../entities/verification.entities.js';
 import { plural, type AdapterContext, type CountResult, type DayResult, type VerificationAdapter } from './adapter.js';
 
@@ -76,5 +77,27 @@ export class HealthAdapter implements VerificationAdapter {
     const sum = [...perDay.values()].reduce((s, v) => s + v, 0);
     const total = cfg.metric === 'steps' ? sum : Math.floor(sum / 1000);
     return { total, detail: cfg.metric === 'steps' ? `${sum.toLocaleString('en')} steps` : `${(sum / 1000).toFixed(1)} km` };
+  }
+}
+
+/** A public post each day, checked when the link was shared (see ProofsService.submitPost). */
+@Injectable()
+export class PostAdapter implements VerificationAdapter {
+  readonly key = 'post' as const;
+
+  async day(ctx: AdapterContext): Promise<DayResult> {
+    const ok = ctx.proofs.filter(accepted);
+    if (ok.length) {
+      const at = ok[0].payload as { platform?: string; url?: string };
+      return { outcome: 'verified', detail: `Post shared${at.platform ? ` on ${PROVIDER_LABELS[at.platform as 'x']}` : ''}`, evidence: { posts: ok.map((p) => p.payload) }, fingerprints: ok.map((p) => `post:${p.phash}`) };
+    }
+    // Someone who posts just before midnight gets a short window to share the link.
+    if (ctx.now.getTime() < ctx.to.getTime() + 2 * HOUR) return { outcome: 'waiting', detail: 'Waiting for today’s post' };
+    return { outcome: 'failed', detail: 'No post shared that day' };
+  }
+
+  async count(ctx: AdapterContext): Promise<CountResult> {
+    const n = ctx.proofs.filter(accepted).length;
+    return { total: n, detail: plural(n, 'post') };
   }
 }
