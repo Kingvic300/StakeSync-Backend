@@ -5,11 +5,13 @@ import { In, Not, Repository } from 'typeorm';
 import { randomCode, sha256Hex } from '../../common/crypto.js';
 import { openImage } from '../../common/images.js';
 import { AppError, conflict, errMsg, notFound } from '../../common/errors.js';
+import { ProviderAuthError } from '../../common/http.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
 import { isPostPlatform, PROVIDER_LABELS, type ProfileCodeProvider } from '../../common/providers.js';
 import { TERMS_VERSION } from '../../common/terms.js';
 import { StorageService } from '../../core/storage.service.js';
+import { CryptoService } from '../../core/crypto.service.js';
 import { AuthToken, Session } from '../auth/entities/auth.entities.js';
 import { CATEGORIES, Challenge, Participant, type ProviderKey } from '../challenges/entities/challenge.entities.js';
 import { PushSubscription } from '../notifications/entities/notification.entities.js';
@@ -19,6 +21,10 @@ import { RiskService, trustLevel } from '../risk/risk.service.js';
 import { chesscomPlayer, lichessUser } from '../verification/clients/chess.js';
 import { codeforcesUser } from '../verification/clients/codeforces.js';
 import { duolingoProfile } from '../verification/clients/duolingo.js';
+import { steamEnabled, steamId, steamPlayer } from '../verification/clients/steam.js';
+import { todoistUser } from '../verification/clients/todoist.js';
+import { twitchEnabled, twitchUser } from '../verification/clients/twitch.js';
+import { youtubeChannel } from '../verification/clients/youtube.js';
 import { fetchPost, type PostPlatform } from '../verification/clients/posts.js';
 import { leetcodeProfile } from '../verification/clients/leetcode.js';
 import { ConnectedAccount, User, Wallet, type ConnectionProvider, type NotificationPrefs, type PrivacySettings } from './entities/user.entities.js';
@@ -69,6 +75,7 @@ export class UsersService {
     private readonly risk: RiskService,
     private readonly storage: StorageService,
     private readonly events: EventEmitter2,
+    private readonly crypto: CryptoService,
   ) {}
 
   async uniqueHandle(base: string) {
@@ -317,6 +324,9 @@ export class UsersService {
       duolingo: 'your Duolingo bio (Profile → Edit profile, on the website)',
       chesscom: 'your Chess.com name or location (Settings → Profile)',
       lichess: 'your Lichess bio (Preferences → Edit profile)',
+      youtube: 'your YouTube channel description (YouTube Studio → Customization → Basic info)',
+      twitch: 'your Twitch bio (Settings → Profile → Bio)',
+      steam: 'the “Real name” field of your Steam profile (Edit Profile), with your profile set to Public',
     }[provider];
     return { code, instructions: `Add ${code} to ${where}, save, then tap Verify. You can remove it afterwards.`, expiresInMinutes: 30 };
   }
@@ -337,6 +347,17 @@ export class UsersService {
     if (!post.text.includes(code)) throw new AppError('code_not_found', `We couldn't find ${code} in that post. Check you pasted the link to the post with the code in it.`);
     await this.tokens.delete({ id: t.id });
     return this.saveConnection(userId, { provider: platform, externalId: post.authorId, username: post.author });
+  }
+
+  /** Todoist: the person pastes their own API token; reading their profile with it proves it's theirs. */
+  async connectTodoist(userId: string, token: string) {
+    const t = token.trim();
+    if (!/^[a-f0-9]{40}$/i.test(t)) throw new AppError('bad_token', 'That doesn’t look like a Todoist API token. Copy it from Todoist: Settings → Integrations → Developer.');
+    const u = await todoistUser(t).catch((e: unknown) => {
+      if (e instanceof ProviderAuthError) throw new AppError('bad_token', 'Todoist didn’t accept that token. Copy it again from Settings → Integrations → Developer.');
+      throw e;
+    });
+    return this.saveConnection(userId, { provider: 'todoist', externalId: String(u.id), username: u.full_name || u.email, accessToken: this.crypto.seal(t) });
   }
 
   async verifyProfileCode(userId: string, provider: ProfileCodeProvider) {
@@ -365,6 +386,31 @@ export class UsersService {
       if (![c.name, c.location].some((f) => f.includes(code))) throw missing('Chess.com');
       await this.tokens.delete({ id: t.id });
       return this.saveConnection(userId, { provider, externalId: c.username.toLowerCase(), username: c.username, externalCreatedAt: new Date(c.joined * 1000) });
+    }
+    if (provider === 'youtube') {
+      const ch = await youtubeChannel(username);
+      if (!ch) throw notFound('YouTube channel');
+      if (!ch.description.includes(code)) throw missing('YouTube channel');
+      await this.tokens.delete({ id: t.id });
+      return this.saveConnection(userId, { provider, externalId: ch.id, username: ch.handle });
+    }
+    if (provider === 'twitch') {
+      if (!twitchEnabled()) throw new AppError('provider_off', 'Twitch can’t be connected yet.');
+      const tw = await twitchUser(username);
+      if (!tw) throw notFound('Twitch user');
+      if (!tw.description.includes(code)) throw missing('Twitch');
+      await this.tokens.delete({ id: t.id });
+      return this.saveConnection(userId, { provider, externalId: tw.id, username: tw.login, externalCreatedAt: new Date(tw.created_at) });
+    }
+    if (provider === 'steam') {
+      if (!steamEnabled()) throw new AppError('provider_off', 'Steam can’t be connected yet.');
+      const id = await steamId(username);
+      const pl = id ? await steamPlayer(id) : null;
+      if (!pl) throw notFound('Steam profile');
+      if (pl.communityvisibilitystate !== 3) throw new AppError('steam_private', 'Your Steam profile is private. Set it (and Game details) to Public, then try again.');
+      if (!pl.realname?.includes(code)) throw missing('Steam');
+      await this.tokens.delete({ id: t.id });
+      return this.saveConnection(userId, { provider, externalId: pl.steamid, username: pl.personaname, externalCreatedAt: pl.timecreated ? new Date(pl.timecreated * 1000) : null });
     }
     if (provider === 'lichess') {
       const l = await lichessUser(username);

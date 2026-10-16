@@ -11,6 +11,12 @@ export const PROVIDER_LABELS: Record<ProviderKey | 'google' | PostPlatform, stri
   chesscom: 'Chess.com',
   lichess: 'Lichess',
   post: 'Post',
+  friends: 'Friends',
+  checkin: 'Check-in',
+  youtube: 'YouTube',
+  twitch: 'Twitch',
+  steam: 'Steam',
+  todoist: 'Todoist',
   x: 'X',
   linkedin: 'LinkedIn',
   bluesky: 'Bluesky',
@@ -25,10 +31,10 @@ export const providerFromLabel = (label: string) =>
   (Object.entries(PROVIDER_LABELS).find(([, v]) => v.toLowerCase() === label.toLowerCase())?.[0] ?? label.toLowerCase()) as ProviderKey;
 
 /** Providers checked through a connected account (OAuth or a username proven with a profile code). */
-export const ACCOUNT_PROVIDERS = ['github', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess'] as const;
+export const ACCOUNT_PROVIDERS = ['github', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'youtube', 'twitch', 'steam', 'todoist'] as const;
 
 /** Providers with no OAuth: ownership is proven by a one-time code on the public profile. */
-export const PROFILE_CODE_PROVIDERS = ['leetcode', 'codeforces', 'duolingo', 'chesscom', 'lichess'] as const;
+export const PROFILE_CODE_PROVIDERS = ['leetcode', 'codeforces', 'duolingo', 'chesscom', 'lichess', 'youtube', 'twitch', 'steam'] as const;
 export type ProfileCodeProvider = (typeof PROFILE_CODE_PROVIDERS)[number];
 
 export const isAccountProvider = (p: string): p is (typeof ACCOUNT_PROVIDERS)[number] => (ACCOUNT_PROVIDERS as readonly string[]).includes(p);

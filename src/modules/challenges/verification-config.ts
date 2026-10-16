@@ -108,6 +108,33 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
       dayNumber: bool(po.dayNumber, 'Say the day number'),
     });
   }
+  const fr = obj(c.friends);
+  if (fr) out.friends = { minConfirms: int(fr.minConfirms, 1, 3, 'Confirmations needed') ?? 1 };
+  const ci = obj(c.checkin);
+  if (ci) {
+    const pl = obj(ci.place);
+    let place: { name: string; lat: number; lng: number } | undefined;
+    if (pl) {
+      const { name, lat, lng } = pl;
+      if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80) throw bad('the place needs a name of 2 to 80 characters');
+      if (typeof lat !== 'number' || typeof lng !== 'number' || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw bad('the place needs a valid location');
+      place = { name: name.trim(), lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 };
+    }
+    out.checkin = strip({ place, radiusM: int(ci.radiusM, 50, 1000, 'Distance from the place') ?? 150, minMinutes: int(ci.minMinutes, 0, 240, 'Minutes between check-in and check-out') || undefined });
+  }
+  const yt = obj(c.youtube);
+  if (yt) out.youtube = { minUploads: int(yt.minUploads, 1, 10, 'Uploads a day') ?? 1 };
+  const tw = obj(c.twitch);
+  if (tw) out.twitch = { minMinutes: int(tw.minMinutes, 10, 720, 'Minutes streamed a day') ?? 60 };
+  const st = obj(c.steam);
+  if (st) {
+    const appId = int(st.appId, 1, 99_999_999, 'Steam game');
+    if (!appId) throw bad('choose the Steam game');
+    const game = typeof st.game === 'string' ? st.game.trim().slice(0, 80) : undefined;
+    out.steam = strip({ appId, game: game || undefined });
+  }
+  const td = obj(c.todoist);
+  if (td) out.todoist = { minTasks: int(td.minTasks, 1, 50, 'Tasks a day') ?? 3 };
   const cam = obj(c.camera);
   if (cam) {
     out.camera = {

@@ -101,3 +101,47 @@ export class PostAdapter implements VerificationAdapter {
     return { total: n, detail: plural(n, 'post') };
   }
 }
+
+/** A day other members (or the host) confirmed. Waiting votes keep the day open, like a photo in review. */
+@Injectable()
+export class FriendsAdapter implements VerificationAdapter {
+  readonly key = 'friends' as const;
+
+  async day(ctx: AdapterContext): Promise<DayResult> {
+    const ok = ctx.proofs.filter(accepted);
+    if (ok.length) return { outcome: 'verified', detail: ok[0].reviewReason ?? 'Confirmed by other members', evidence: { claim: ok[0].note } };
+    if (ctx.proofs.some((p) => p.status === 'pending_review')) return { outcome: 'waiting', detail: 'Waiting for other members to confirm' };
+    if (ctx.now.getTime() < ctx.to.getTime() + 2 * HOUR) return { outcome: 'waiting', detail: 'Waiting for your update' };
+    const rejected = ctx.proofs.find((p) => p.status === 'rejected');
+    return { outcome: 'failed', detail: rejected?.reviewReason ?? 'No update posted that day' };
+  }
+
+  async count(ctx: AdapterContext): Promise<CountResult> {
+    const n = ctx.proofs.filter(accepted).length;
+    return { total: n, detail: plural(n, 'confirmed day') };
+  }
+}
+
+/** Being at the place: one check-in, or a check-in and check-out far enough apart. */
+@Injectable()
+export class CheckinAdapter implements VerificationAdapter {
+  readonly key = 'checkin' as const;
+
+  async day(ctx: AdapterContext): Promise<DayResult> {
+    const min = ctx.challenge.verificationConfig.checkin?.minMinutes ?? 0;
+    const ok = ctx.proofs.filter(accepted).sort((a, b) => a.takenAt!.getTime() - b.takenAt!.getTime());
+    const place = (ok[0]?.payload.place as string | undefined) ?? 'the place';
+    const stayed = ok.length ? Math.round((ok[ok.length - 1].takenAt!.getTime() - ok[0].takenAt!.getTime()) / 60_000) : 0;
+    if (ok.length && (!min || stayed >= min)) {
+      return { outcome: 'verified', detail: min ? `${stayed} minutes at ${place}` : `Checked in at ${place}`, evidence: { checkins: ok.map((p) => ({ at: p.takenAt, distanceM: p.payload.distanceM })) } };
+    }
+    if (ctx.proofs.some((p) => p.status === 'pending_review')) return { outcome: 'waiting', detail: 'A check-in is being reviewed' };
+    if (ctx.now.getTime() < ctx.to.getTime()) return { outcome: 'waiting', detail: ok.length ? `Check out after ${min - stayed} more minutes` : 'Waiting for your check-in' };
+    return { outcome: 'failed', detail: ok.length ? `Only ${stayed} of ${min} minutes at ${place}` : 'No check-in that day' };
+  }
+
+  async count(ctx: AdapterContext): Promise<CountResult> {
+    const days = new Set(ctx.proofs.filter(accepted).map((p) => p.period)).size;
+    return { total: days, detail: plural(days, 'day') + ' checked in' };
+  }
+}

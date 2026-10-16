@@ -26,6 +26,12 @@ export function requirementText(provider: ProviderKey, cfg: VerificationConfig, 
     chesscom: { days: chessDay(cfg.chesscom, 'Chess.com'), count: chessCount(cfg.chesscom, 'Chess.com') },
     lichess: { days: chessDay(cfg.lichess, 'Lichess'), count: chessCount(cfg.lichess, 'Lichess') },
     post: { days: postDay(cfg.post), count: 'public posts' },
+    friends: { days: `Your day, confirmed by ${cfg.friends?.minConfirms && cfg.friends.minConfirms > 1 ? `${cfg.friends.minConfirms} other members` : 'another member'}`, count: 'confirmed days' },
+    checkin: { days: checkinDay(cfg.checkin), count: 'check-ins' },
+    youtube: { days: `${cfg.youtube?.minUploads && cfg.youtube.minUploads > 1 ? `${cfg.youtube.minUploads} uploads` : 'An upload'} on your YouTube channel`, count: 'YouTube uploads' },
+    twitch: { days: `${cfg.twitch?.minMinutes ?? 60} minutes streamed on Twitch`, count: 'hours streamed on Twitch' },
+    steam: { days: `A new achievement in ${cfg.steam?.game ?? 'the game'} on Steam`, count: `achievements in ${cfg.steam?.game ?? 'the game'}` },
+    todoist: { days: `${cfg.todoist?.minTasks ?? 3} tasks completed in Todoist`, count: 'tasks completed in Todoist' },
     camera: { days: `${cfg.camera?.reps ?? 100} camera-counted ${exName}`, count: `camera-counted ${exName}` },
     health: {
       days: cfg.health?.metric === 'distance' ? `${(cfg.health.threshold / 1000).toFixed(1)} km walked or run` : `${(cfg.health?.threshold ?? 10_000).toLocaleString('en')} steps`,
@@ -47,11 +53,22 @@ export function defaultUnit(provider: ProviderKey, cfg: VerificationConfig) {
     chesscom: cfg.chesscom?.winsOnly ? 'wins' : 'games',
     lichess: cfg.lichess?.winsOnly ? 'wins' : 'games',
     post: 'posts',
+    friends: 'days',
+    checkin: 'check-ins',
+    youtube: 'uploads',
+    twitch: 'hours',
+    steam: 'achievements',
+    todoist: 'tasks',
     camera: { pushups: 'push-ups', situps: 'sit-ups', squats: 'squats' }[cfg.camera?.exercise ?? 'pushups'],
     health: cfg.health?.metric === 'steps' ? 'steps' : 'km',
     photo: 'photos',
   };
   return map[provider];
+}
+
+function checkinDay(cfg: VerificationConfig['checkin']) {
+  const where = cfg?.place ? cfg.place.name : 'your saved place';
+  return cfg?.minMinutes ? `Checking in and out at ${where}, ${cfg.minMinutes}+ minutes apart` : `Checking in at ${where}`;
 }
 
 function postDay(cfg: VerificationConfig['post']) {
@@ -94,6 +111,7 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     bannerUrl: c.bannerUrl,
     participants: c.participantCount,
     limit: c.participantLimit ?? undefined,
+    format: c.participantLimit === 2 && c.privacy === 'private' ? ('duel' as const) : ('group' as const),
     stake: toUsd(c.stakeMin),
     stakeMode: c.stakeMode,
     stakeRange: c.stakeMode === 'range' ? [toUsd(c.stakeMin), toUsd(c.stakeMax)] : undefined,

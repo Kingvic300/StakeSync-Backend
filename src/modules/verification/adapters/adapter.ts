@@ -11,6 +11,8 @@ export interface AdapterContext {
   token?: string;
   /** Username/handle on the provider. */
   account?: string;
+  /** The provider's own account ID (YouTube channel, SteamID, Twitch user ID). */
+  externalId?: string;
   /** The person's linked external wallet (Solana activity). */
   wallet?: string;
   /** Uploaded proof in the window (photo, camera, health). */
@@ -39,6 +41,8 @@ export interface CountResult {
   detail: string;
   evidence?: Record<string, unknown>;
   fingerprints?: string[];
+  /** Merged into the participant's baseline, for providers that only show recent history. */
+  baselinePatch?: Record<string, unknown>;
 }
 
 /** PRD §9: adapters turn external activity into standard proof. */

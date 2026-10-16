@@ -16,12 +16,13 @@ import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, Wallet } from '../users/entities/user.entities.js';
 import { ProofsService } from './proofs.service.js';
 import type { AdapterContext, DayResult, VerificationAdapter } from './adapters/adapter.js';
+import { SteamAdapter, TodoistAdapter, TwitchAdapter, YoutubeAdapter } from './adapters/apps.adapters.js';
 import { ChesscomAdapter, LichessAdapter } from './adapters/chess.adapter.js';
 import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
 import { DuolingoAdapter } from './adapters/duolingo.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
 import { LeetcodeAdapter } from './adapters/leetcode.adapter.js';
-import { CameraAdapter, HealthAdapter, PhotoAdapter, PostAdapter } from './adapters/proof.adapters.js';
+import { CameraAdapter, CheckinAdapter, FriendsAdapter, HealthAdapter, PhotoAdapter, PostAdapter } from './adapters/proof.adapters.js';
 import { SolanaAdapter } from './adapters/solana.adapter.js';
 import { WakatimeAdapter } from './adapters/wakatime.adapter.js';
 import { ProofSubmission, Verification, type ProofState } from './entities/verification.entities.js';
@@ -73,9 +74,15 @@ export class VerificationService {
     healthAdapter: HealthAdapter,
     photo: PhotoAdapter,
     post: PostAdapter,
+    friends: FriendsAdapter,
+    checkin: CheckinAdapter,
+    youtube: YoutubeAdapter,
+    twitch: TwitchAdapter,
+    steam: SteamAdapter,
+    todoist: TodoistAdapter,
   ) {
     this.adapters = new Map<ProviderKey, VerificationAdapter>(
-      [github, solana, leetcode, codeforces, wakatime, duolingo, chesscom, lichess, camera, healthAdapter, photo, post].map((a) => [a.key, a]),
+      [github, solana, leetcode, codeforces, wakatime, duolingo, chesscom, lichess, camera, healthAdapter, photo, post, friends, checkin, youtube, twitch, steam, todoist].map((a) => [a.key, a]),
     );
     this.graceMs = (config.get<number>('verification.unavailableGraceHours') ?? 24) * 3600_000;
   }
@@ -229,6 +236,7 @@ export class VerificationService {
       const conn = await this.connections.findOneBy({ userId: p.userId, provider: key as ConnectedAccount['provider'] });
       if (!conn) throw new MissingConnection(key);
       ctx.account = conn.username;
+      ctx.externalId = conn.externalId;
       if (conn.accessToken) {
         if (key === 'wakatime' && conn.tokenExpiresAt && conn.tokenExpiresAt.getTime() < Date.now() + 5 * MIN && conn.refreshToken) {
           const fresh = await this.oauth.refresh('wakatime', this.crypto.openText(conn.refreshToken));
@@ -245,8 +253,9 @@ export class VerificationService {
       if (!w) throw new MissingConnection(key);
       ctx.wallet = w.address;
     }
-    if (['photo', 'camera', 'health', 'post'].includes(key)) {
-      ctx.proofs = await this.proofs.findBy({ participantId: p.id, kind: key as ProofSubmission['kind'], ...(period !== null ? { period } : {}) });
+    if (['photo', 'camera', 'health', 'post', 'friends', 'checkin'].includes(key)) {
+      const kind = (key === 'friends' ? 'claim' : key) as ProofSubmission['kind'];
+      ctx.proofs = await this.proofs.findBy({ participantId: p.id, kind, ...(period !== null ? { period } : {}) });
     }
     return ctx;
   }
@@ -285,7 +294,7 @@ export class VerificationService {
       this.health.record(key, true, Date.now() - started);
       total = r.total;
       evidence = { ...r.evidence, fingerprints: r.fingerprints ?? [] };
-      await this.participants.update({ id: p.id }, { progress: r.total, progressCheckedAt: now });
+      await this.participants.update({ id: p.id }, { progress: r.total, progressCheckedAt: now, ...(r.baselinePatch ? { baseline: { ...p.baseline, ...r.baselinePatch } as never } : {}) });
     } catch (e) {
       if (e instanceof ProviderUnavailable) this.health.record(key, false, Date.now() - started);
       unavailableReason = e instanceof Error ? e.message : 'error';
@@ -302,7 +311,7 @@ export class VerificationService {
       if (now.getTime() - first.getTime() >= this.graceMs) return this.decide(c, p, row, 'excused', `${PROVIDER_LABELS[key]} couldn't be reached to confirm your total`, { reason: unavailableReason });
       return this.save(row, { state: 'unavailable', firstUnavailableAt: first, detail: `Confirming your final total with ${PROVIDER_LABELS[key]}`, nextAttemptAt: new Date(now.getTime() + BACKOFF[Math.min(row.attempts - 1, BACKOFF.length - 1)]) });
     }
-    if (['camera', 'health', 'photo'].includes(key) && (await this.proofs.existsBy({ participantId: p.id, status: 'pending_review' }))) {
+    if (['camera', 'health', 'photo', 'friends', 'checkin'].includes(key) && (await this.proofs.existsBy({ participantId: p.id, status: 'pending_review' }))) {
       return this.save(row, { state: 'pending', detail: 'Waiting for proof reviews before the final count', nextAttemptAt: new Date(now.getTime() + 15 * MIN) });
     }
     if (total >= target) return this.decide(c, p, row, 'verified', `Reached ${total} of ${target} ${c.countUnit ?? ''}`.trim(), evidence);

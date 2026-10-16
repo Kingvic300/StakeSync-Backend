@@ -95,6 +95,12 @@ class UsernameDto {
   username: string;
 }
 
+class TokenDto {
+  @IsString()
+  @Length(20, 100)
+  token: string;
+}
+
 class VerifyCodeDto {
   /** X, LinkedIn, Bluesky, TikTok: the link to the post with the code */
   @IsOptional()
@@ -181,6 +187,14 @@ export class UsersController {
       return this.users.verifyPostCode(user.id, p, dto.url);
     }
     return this.users.verifyProfileCode(user.id, p);
+  }
+
+  /** Todoist: connect with a personal API token (Settings → Integrations → Developer). */
+  @Throttle({ default: { limit: 10, ttl: 3600_000 } })
+  @Post('me/connections/todoist/token')
+  @HttpCode(200)
+  todoist(@CurrentUser() user: AuthUser, @Body() dto: TokenDto) {
+    return this.users.connectTodoist(user.id, dto.token);
   }
 
   @Post('me/wallets/:address/primary')

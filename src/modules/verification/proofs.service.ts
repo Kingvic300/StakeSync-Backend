@@ -10,7 +10,7 @@ import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ProofSubmittedEvent } from '../../common/events.js';
 import { AuditService } from '../../core/audit.service.js';
 import { mimeOf, StorageService } from '../../core/storage.service.js';
-import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
+import { Challenge, Participant, type ProviderKey } from '../challenges/entities/challenge.entities.js';
 import { currentPeriod, periodEnd, periodStart, settleAfter, zonedMidnight } from '../challenges/schedule.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
@@ -21,7 +21,7 @@ import { sha256Hex } from '../../common/crypto.js';
 import { fetchPost, hasTag, saysDay } from './clients/posts.js';
 import { videoRecordedAt, videoType } from './video-meta.js';
 import { photoMetadataFlags, reviewAgainstRules, summarize, type AutoReview as AutoReviewView, type ImageFacts } from './auto-review.js';
-import { ProofSubmission, Verification, type ProofKind } from './entities/verification.entities.js';
+import { ProofSubmission, Verification } from './entities/verification.entities.js';
 
 const HOUR = 3600_000;
 /** Fastest believable pace per exercise, reps per second. */
@@ -95,7 +95,7 @@ export class ProofsService {
   ) {}
 
   /** The active participation and the period proof is for: today, or yesterday within the grace window. */
-  private async target(userId: string, slug: string, kind: ProofKind) {
+  private async target(userId: string, slug: string, kind: ProviderKey) {
     const c = await this.challenges.findOneBy({ slug });
     if (!c) throw notFound('challenge');
     if (!c.providers.includes(kind)) throw new AppError('wrong_proof', 'This challenge doesn’t use that kind of proof.');
@@ -189,6 +189,136 @@ export class ProofsService {
       }),
     );
     return this.view(saved);
+  }
+
+  // ---------- friend check ----------
+
+  /**
+   * Friend-checked days: the person says what they did, and other members (or the host) confirm
+   * or deny it. It counts once enough confirm; nobody answering in time falls back to the usual
+   * review deadline, like an unreviewed photo.
+   */
+  async submitClaim(userId: string, slug: string, note: string) {
+    const { c, p, period } = await this.target(userId, slug, 'friends');
+    const text = note.trim();
+    if (text.length < 10) throw new AppError('claim_too_short', 'Say what you did today in a sentence or two, so others can confirm it.');
+    const existing = await this.proofs.findOneBy({ participantId: p.id, period, kind: 'claim' });
+    if (existing && existing.status !== 'rejected') throw new AppError('claim_exists', 'You’ve already posted today. Others can confirm it now.');
+    const saved = await this.proofs.save(
+      this.proofs.create({ userId, participantId: p.id, challengeId: c.id, period, kind: 'claim', note: text.slice(0, 500), takenAt: new Date(), flags: [], payload: { votes: {} }, status: 'pending_review' }),
+    );
+    this.events.emit(Events.ProofSubmitted, { proofId: saved.id, userId, challengeId: c.id } satisfies ProofSubmittedEvent);
+    return this.view(saved);
+  }
+
+  /** Other members' recent days, with how each one stands and how this person voted. */
+  async claimsToConfirm(userId: string, slug: string) {
+    const c = await this.challenges.findOneBy({ slug });
+    if (!c) throw notFound('challenge');
+    const me = await this.participants.findOneBy({ challengeId: c.id, userId, status: 'active' });
+    if (!me && !(await this.hosts(c, userId))) throw forbidden('Only members and the host can confirm days.');
+    const current = currentPeriod(c, new Date()) ?? c.periodCount - 1;
+    const rows = await this.proofs.find({ where: { challengeId: c.id, kind: 'claim', period: In([current - 1, current]) }, order: { createdAt: 'DESC' }, take: 200 });
+    const people = await this.users.findBy({ id: In([...new Set(rows.map((r) => r.userId))]) });
+    const need = c.verificationConfig.friends?.minConfirms ?? 1;
+    return rows.map((r) => {
+      const votes = (r.payload.votes ?? {}) as Record<string, { confirm: boolean }>;
+      const u = people.find((x) => x.id === r.userId);
+      return {
+        id: r.id,
+        day: r.period + 1,
+        note: r.note,
+        status: r.status,
+        person: { name: u?.name ?? 'Member', handle: u?.handle ?? '' },
+        mine: r.userId === userId,
+        confirms: Object.values(votes).filter((v) => v.confirm).length,
+        denies: Object.values(votes).filter((v) => !v.confirm).length,
+        needed: need,
+        myVote: votes[userId] ? (votes[userId].confirm ? 'confirm' : 'deny') : null,
+        submitted: r.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async voteClaim(userId: string, proofId: string, confirm: boolean, reason = '') {
+    const r = await this.proofs.findOneBy({ id: proofId, kind: 'claim' });
+    if (!r) throw notFound('day');
+    if (r.userId === userId) throw forbidden('You can’t confirm your own day.');
+    if (r.status !== 'pending_review') throw new AppError('already_decided', 'This day has already been decided.', HttpStatus.CONFLICT);
+    const c = await this.challenges.findOneBy({ id: r.challengeId });
+    if (!c) throw notFound('challenge');
+    const member = await this.participants.existsBy({ challengeId: c.id, userId, status: 'active' });
+    if (!member && !(await this.hosts(c, userId))) throw forbidden('Only members and the host can confirm days.');
+    if (!confirm && reason.trim().length < 3) throw new AppError('reason_needed', 'Say briefly why you don’t think it happened. They’ll see it.');
+    const votes = { ...((r.payload.votes ?? {}) as Record<string, { confirm: boolean; at: string; reason?: string }>), [userId]: { confirm, at: new Date().toISOString(), ...(reason.trim() ? { reason: reason.trim().slice(0, 300) } : {}) } };
+    const need = c.verificationConfig.friends?.minConfirms ?? 1;
+    const yes = Object.values(votes).filter((v) => v.confirm).length;
+    const no = Object.values(votes).length - yes;
+    // The host's word settles it; otherwise it takes enough members, and more of them than the other side.
+    const host = await this.hosts(c, userId);
+    const status = host ? (confirm ? 'approved' : 'rejected') : yes >= need && yes > no ? 'approved' : no >= need && no > yes ? 'rejected' : 'pending_review';
+    const decided = status !== 'pending_review';
+    await this.proofs.update(
+      { id: r.id, status: 'pending_review' },
+      {
+        payload: { ...r.payload, votes },
+        status,
+        ...(decided
+          ? { reviewedById: userId, reviewedAt: new Date(), reviewReason: status === 'approved' ? `Confirmed by ${host ? 'the host' : `${yes} member${yes === 1 ? '' : 's'}`}` : `Not confirmed: ${reason.trim() || 'other members said it didn’t happen'}` }
+          : {}),
+      },
+    );
+    return { status, confirms: yes, denies: no, needed: need };
+  }
+
+  // ---------- location check-in ----------
+
+  /** Where this person checks in, for challenges where everyone uses their own place (a gym, a library). */
+  async setCheckinPlace(userId: string, slug: string, place: { name: string; lat: number; lng: number }) {
+    const c = await this.challenges.findOneBy({ slug });
+    if (!c) throw notFound('challenge');
+    if (!c.providers.includes('checkin')) throw new AppError('wrong_proof', 'This challenge doesn’t use check-ins.');
+    if (c.verificationConfig.checkin?.place) throw new AppError('host_place', `Everyone checks in at ${c.verificationConfig.checkin.place.name}.`);
+    const p = await this.participants.findOneBy({ challengeId: c.id, userId, status: 'active' });
+    if (!p) throw notFound('participation');
+    if (await this.proofs.existsBy({ participantId: p.id, kind: 'checkin' })) throw new AppError('place_locked', 'Your place is locked once you’ve checked in, so it can’t be moved closer to home.');
+    const saved = { name: place.name.trim().slice(0, 80), lat: Math.round(place.lat * 1e6) / 1e6, lng: Math.round(place.lng * 1e6) / 1e6 };
+    await this.participants.update({ id: p.id }, { baseline: { ...p.baseline, place: saved } });
+    return { place: saved };
+  }
+
+  async submitCheckin(userId: string, slug: string, at: { lat: number; lng: number; accuracy: number }) {
+    const { c, p, period } = await this.target(userId, slug, 'checkin');
+    const cfg = c.verificationConfig.checkin ?? { radiusM: 150 };
+    const place = cfg.place ?? (p.baseline.place as { name: string; lat: number; lng: number } | undefined);
+    if (!place) throw new AppError('no_place', 'Save the place you’ll check in at first.');
+    if (at.accuracy > 200) throw new AppError('rough_location', 'Your location is too rough right now. Step outside or near a window, wait a few seconds, and try again.');
+    const distance = Math.round(metresBetween(place, at));
+    if (distance > cfg.radiusM + Math.min(at.accuracy, 100)) {
+      throw new AppError('too_far', `You’re about ${distance >= 1000 ? `${(distance / 1000).toFixed(1)} km` : `${distance} m`} from ${place.name}. Check in when you’re there.`);
+    }
+    const flags: string[] = [];
+    // Real GPS readings always wobble a little; perfect accuracy or a repeat of the exact same point suggests a faked location.
+    if (at.accuracy < 1) flags.push('Location accuracy looks simulated');
+    const earlier = await this.proofs.find({ where: { participantId: p.id, kind: 'checkin' }, select: { id: true, payload: true, period: true }, take: 500 });
+    if (earlier.some((e) => e.period !== period && e.payload.lat === at.lat && e.payload.lng === at.lng)) flags.push('Exactly the same location as an earlier day');
+    const saved = await this.proofs.save(
+      this.proofs.create({
+        userId,
+        participantId: p.id,
+        challengeId: c.id,
+        period,
+        kind: 'checkin',
+        takenAt: new Date(),
+        flags,
+        payload: { lat: at.lat, lng: at.lng, accuracy: Math.round(at.accuracy), distanceM: distance, place: place.name },
+        status: flags.length ? 'pending_review' : 'auto_approved',
+      }),
+    );
+    if (flags.length) this.events.emit(Events.ProofSubmitted, { proofId: saved.id, userId, challengeId: c.id } satisfies ProofSubmittedEvent);
+    const today = earlier.filter((e) => e.period === period).length + 1;
+    const next = cfg.minMinutes && today === 1 ? new Date(Date.now() + cfg.minMinutes * 60_000).toISOString() : null;
+    return { ...this.view(saved), place: place.name, distanceM: distance, checkOutAfter: next };
   }
 
   async submitCamera(userId: string, slug: string, dto: { reps: number; durationSec: number; angles: number[]; startedAt: string }) {
@@ -573,4 +703,13 @@ export class ProofsService {
       autoReview: (r.payload?.autoReview as AutoReviewView | undefined) ?? null,
     };
   }
+}
+
+/** Great-circle distance in metres. */
+export function metresBetween(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLng = (b.lng - a.lng) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
 }

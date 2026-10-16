@@ -75,7 +75,7 @@ export class Verification extends BaseEntity {
   chainError: string | null;
 }
 
-export type ProofKind = 'photo' | 'camera' | 'health' | 'post';
+export type ProofKind = 'photo' | 'camera' | 'health' | 'post' | 'claim' | 'checkin';
 export type ReviewStatus = 'pending_review' | 'approved' | 'rejected' | 'auto_approved';
 
 /** Proof the app uploads: photos, camera-counted sets, phone health summaries. */

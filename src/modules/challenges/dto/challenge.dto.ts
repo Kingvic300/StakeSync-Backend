@@ -52,6 +52,11 @@ export class CreateChallengeDto {
   @Max(100_000)
   limit?: number;
 
+  /** "duel": you and one other person, private, joined with the invite code. Default "group". */
+  @IsOptional()
+  @IsIn(['group', 'duel'])
+  format?: 'group' | 'duel';
+
   /** One or two providers. With two, every day needs both. */
   @IsArray()
   @ArrayMinSize(1)

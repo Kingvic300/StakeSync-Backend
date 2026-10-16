@@ -1,11 +1,13 @@
-import { Body, Controller, Get, Param, ParseFilePipeBuilder, ParseUUIDPipe, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseFilePipeBuilder, ParseUUIDPipe, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import type { Response } from 'express';
-import { CurrentUser, type AuthUser } from '../../common/auth.js';
+import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { ProofsService } from './proofs.service.js';
+import { steamEnabled } from './clients/steam.js';
+import { twitchEnabled } from './clients/twitch.js';
 
 class PhotoDto {
   @IsString()
@@ -24,6 +26,65 @@ class PostDto {
   @IsString()
   @MaxLength(500)
   url: string;
+}
+
+class ClaimDto {
+  @IsString()
+  challengeId: string;
+
+  @IsString()
+  @Length(10, 500, { message: 'Say what you did today in 10 to 500 characters.' })
+  note: string;
+}
+
+class VoteDto {
+  @IsBoolean()
+  confirm: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+}
+
+class PlaceDto {
+  @IsString()
+  challengeId: string;
+
+  @IsString()
+  @Length(2, 80)
+  name: string;
+
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat: number;
+
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lng: number;
+}
+
+class CheckinDto {
+  @IsString()
+  challengeId: string;
+
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat: number;
+
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lng: number;
+
+  /** Metres, as the browser or phone reports it */
+  @IsNumber()
+  @Min(0)
+  @Max(100_000)
+  accuracy: number;
 }
 
 class CameraDto {
@@ -148,6 +209,44 @@ export class VerificationController {
   @Post('proofs/post')
   post(@CurrentUser() user: AuthUser, @Body() dto: PostDto) {
     return this.proofs.submitPost(user.id, dto.challengeId, dto.url);
+  }
+
+  /** Checks that need keys we may not have yet, so the apps can hide them. */
+  @Public()
+  @Get('providers')
+  providers() {
+    return { steam: steamEnabled(), twitch: twitchEnabled() };
+  }
+
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
+  @Post('proofs/claim')
+  claim(@CurrentUser() user: AuthUser, @Body() dto: ClaimDto) {
+    return this.proofs.submitClaim(user.id, dto.challengeId, dto.note);
+  }
+
+  /** Other members' days to confirm. */
+  @Get('challenges/:challengeId/claims')
+  claims(@CurrentUser() user: AuthUser, @Param('challengeId') challengeId: string) {
+    return this.proofs.claimsToConfirm(user.id, challengeId);
+  }
+
+  @Throttle({ default: { limit: 120, ttl: 3600_000 } })
+  @Post('claims/:id/vote')
+  @HttpCode(200)
+  vote(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: VoteDto) {
+    return this.proofs.voteClaim(user.id, id, dto.confirm, dto.reason);
+  }
+
+  @Post('checkin/place')
+  @HttpCode(200)
+  place(@CurrentUser() user: AuthUser, @Body() dto: PlaceDto) {
+    return this.proofs.setCheckinPlace(user.id, dto.challengeId, dto);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 3600_000 } })
+  @Post('proofs/checkin')
+  checkin(@CurrentUser() user: AuthUser, @Body() dto: CheckinDto) {
+    return this.proofs.submitCheckin(user.id, dto.challengeId, dto);
   }
 
   @Throttle({ default: { limit: 60, ttl: 3600_000 } })

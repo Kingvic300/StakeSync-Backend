@@ -2,7 +2,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne, type Relation, Unique } f
 import { BaseEntity } from '../../../common/base.entity.js';
 import { bigintColumn } from '../../../common/money.js';
 
-export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'post', 'camera', 'health', 'photo'] as const;
+export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'post', 'friends', 'checkin', 'youtube', 'twitch', 'steam', 'todoist', 'camera', 'health', 'photo'] as const;
 export type ProviderKey = (typeof PROVIDERS)[number];
 
 export const CATEGORIES = ['Coding', 'Web3', 'Fitness', 'Learning', 'Building', 'Writing', 'Content Creation', 'Productivity', 'Gaming', 'Languages', 'Social', 'Lifestyle'] as const;
@@ -58,6 +58,23 @@ export interface VerificationConfig {
     /** The post has to say which day it is ("Day 12") */
     dayNumber?: boolean;
   };
+  /** Other members (and the host) confirm each day's claim */
+  friends?: { minConfirms: number };
+  /** Be at a place: the host's, or each person's own saved before the start */
+  checkin?: {
+    place?: { name: string; lat: number; lng: number };
+    radiusM: number;
+    /** Check in and out at least this far apart (0: one check-in is enough) */
+    minMinutes?: number;
+  };
+  /** Uploads (videos or Shorts) a day */
+  youtube?: { minUploads: number };
+  /** Minutes streamed a day */
+  twitch?: { minMinutes: number };
+  /** Achievements unlocked in one game */
+  steam?: { appId: number; game?: string };
+  /** Tasks completed a day */
+  todoist?: { minTasks: number };
   camera?: { exercise: 'pushups' | 'situps' | 'squats'; reps: number };
   health?: { metric: 'steps' | 'distance'; threshold: number };
   photo?: { instructions: string };

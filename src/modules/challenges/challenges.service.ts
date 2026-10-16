@@ -21,11 +21,15 @@ import { rulesDocument } from './rules.js';
 import { sanitizeVerificationConfig } from './verification-config.js';
 import { zonedMidnight } from './schedule.js';
 import { leetcodeQuestion } from '../verification/clients/leetcode.js';
+import { steamEnabled } from '../verification/clients/steam.js';
+import { twitchEnabled } from '../verification/clients/twitch.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
 import { currentPeriod } from './schedule.js';
 import { challengeView, defaultUnit, person, requirementText } from './views.js';
 
 const DAY = 86_400;
+/** Highest stake (USD) when other members confirm the days. */
+export const FRIEND_CHECK_MAX_STAKE = 20n;
 
 function defaultConfig(c: CreateChallengeDto): VerificationConfig {
   const given = sanitizeVerificationConfig(c.verificationConfig);
@@ -38,6 +42,15 @@ function defaultConfig(c: CreateChallengeDto): VerificationConfig {
     if (p === 'wakatime') out.wakatime = { minMinutes: 30, ...given.wakatime };
     if (p === 'duolingo') out.duolingo = { minXp: 10, ...given.duolingo };
     if (p === 'chesscom' || p === 'lichess') out[p] = { minGames: 1, ...given[p] };
+    if (p === 'youtube') out.youtube = { minUploads: 1, ...given.youtube };
+    if (p === 'twitch') out.twitch = { minMinutes: 60, ...given.twitch };
+    if (p === 'steam') {
+      if (!given.steam) throw new AppError('invalid_verification', 'Choose the Steam game people unlock achievements in.');
+      out.steam = given.steam;
+    }
+    if (p === 'todoist') out.todoist = { minTasks: 3, ...given.todoist };
+    if (p === 'friends') out.friends = { minConfirms: 1, ...given.friends };
+    if (p === 'checkin') out.checkin = { radiusM: 150, ...given.checkin };
     if (p === 'post') out.post = { platforms: ['x', 'linkedin', 'bluesky', 'tiktok'], ...given.post };
     if (p === 'camera') out.camera = { exercise: 'pushups', reps: 100, ...given.camera };
     if (p === 'health') out.health = { metric: c.mode === 'count' ? 'distance' : 'steps', threshold: c.mode === 'count' ? 1000 : 10_000, ...given.health };
@@ -126,6 +139,13 @@ export class ChallengesService {
       stakeMax = toUnits(hi);
     }
     if (stakeMax > BigInt(limits.maxStakeUsd) * USDC) throw new AppError('invalid_stake', `Stakes are capped at $${limits.maxStakeUsd} for now.`);
+    // Steam and Twitch need keys; until they're set those checks can't run, so don't take money on them.
+    if (dto.providers.includes('steam') && !steamEnabled()) throw new AppError('provider_off', 'Steam checks aren’t switched on yet. Pick another way to check progress.');
+    if (dto.providers.includes('twitch') && !twitchEnabled()) throw new AppError('provider_off', 'Twitch checks aren’t switched on yet. Pick another way to check progress.');
+    // Members confirm each other's days, so the money on the line stays small.
+    if (dto.providers.includes('friends') && stakeMax > FRIEND_CHECK_MAX_STAKE * USDC) {
+      throw new AppError('invalid_stake', `Challenges checked by friends can have a stake of up to $${FRIEND_CHECK_MAX_STAKE}.`);
+    }
     const pledge = toUnits(dto.pool ?? 0);
     if (pledge > BigInt(limits.maxSponsorUsd) * USDC) throw new AppError('invalid_pool', `Sponsor pools are capped at $${limits.maxSponsorUsd.toLocaleString('en')}.`);
 
@@ -155,8 +175,9 @@ export class ChallengesService {
       category: dto.category,
       providers: dto.providers,
       verificationConfig: cfg,
-      privacy: dto.privacy,
-      participantLimit: dto.limit ?? null,
+      // A 1 on 1 is always private and stops at two people, whatever else was sent.
+      privacy: dto.format === 'duel' ? 'private' : dto.privacy,
+      participantLimit: dto.format === 'duel' ? 2 : (dto.limit ?? null),
       stakeMode: dto.stakeMode,
       stakeMin,
       stakeMax,
