@@ -8,6 +8,7 @@ import { Events, type ParticipantEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
 import { joinFee } from '../../common/settlement-math.js';
 import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
+import { CreditsService } from '../credits/credits.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { LedgerEntry } from '../payments/entities/payment.entities.js';
@@ -41,6 +42,7 @@ export class ParticipationService {
     private readonly solana: SolanaService,
     private readonly rent: RentService,
     private readonly notifications: NotificationsService,
+    private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
   ) {}
 
@@ -91,6 +93,22 @@ export class ParticipationService {
 
     const existing = await this.participants.findOneBy({ challengeId: c.id, userId });
     if (existing && existing.status !== 'pending') throw conflict('already_joined', 'You’re already in this challenge.');
+
+    if (c.currency === 'credits') {
+      const p = await this.participants.save(
+        Object.assign(existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() }), { stake }),
+      );
+      try {
+        // A retried join gets back what was already taken, so the stake always matches the credits spent.
+        p.stake = await this.credits.stake(userId, stake, `stake:${p.id}`, c.id);
+      } catch (e) {
+        await this.participants.delete({ id: p.id, status: 'pending' });
+        throw e;
+      }
+      await this.participants.update({ id: p.id }, { stake: p.stake });
+      await this.activate(c, p, null);
+      return { status: 'active' as const };
+    }
 
     if (!c.onChain) {
       const p = existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() });
@@ -162,7 +180,9 @@ export class ParticipationService {
     const res = await this.participants.update({ id: p.id, status: 'pending' }, { status: 'active', activatedAt: new Date(), joinSig: signature });
     if (!res.affected) return;
     await this.challenges.increment({ id: c.id }, 'participantCount', 1);
-    if (p.stake > 0n) {
+    const credits = c.currency === 'credits';
+    // Credit stakes are recorded with the credits, never in the money history.
+    if (p.stake > 0n && !credits) {
       await this.ledger
         .createQueryBuilder()
         .insert()
@@ -170,7 +190,7 @@ export class ParticipationService {
         .orIgnore()
         .execute();
     }
-    if (p.joinFee > 0n) {
+    if (p.joinFee > 0n && !credits) {
       await this.ledger
         .createQueryBuilder()
         .insert()
@@ -182,7 +202,7 @@ export class ParticipationService {
     await this.notifications.notify(p.userId, {
       kind: 'activity',
       title: `You're in: ${c.title}`,
-      body: p.stake > 0n ? `$${toUsd(p.stake)} is locked in the challenge escrow. It starts ${c.startsAt.toUTCString().slice(0, 16)}.` : `It starts ${c.startsAt.toUTCString().slice(0, 16)}.`,
+      body: p.stake > 0n ? `$${toUsd(p.stake)}${credits ? ' in credits is on the line' : ' is locked in the challenge escrow'}. It starts ${c.startsAt.toUTCString().slice(0, 16)}.` : `It starts ${c.startsAt.toUTCString().slice(0, 16)}.`,
       href: `/c/${c.slug}`,
       dedupeKey: `joined:${p.id}`,
     });

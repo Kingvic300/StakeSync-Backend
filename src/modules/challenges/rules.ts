@@ -17,16 +17,22 @@ function canonical(v: unknown): string {
 
 const pct = (bps: number) => `${bps / 100}%`;
 
-export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode'>) {
+export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode' | 'currency'>) {
   if (c.stakeMode === 'none') return 'Sponsor rewards split equally between everyone who completes';
+  if (c.currency === 'credits') {
+    return c.forfeitsToFinishers
+      ? 'Everyone who completes splits the credits people forfeit equally. Winnings are paid in credits'
+      : 'Forfeited credits are removed. Finishers get their own credits back';
+  }
   return c.forfeitsToFinishers
     ? `Sponsor rewards go entirely to finishers. Of the stakes and penalties people forfeit, Stake-Sync keeps ${pct(c.feeBps)} and everyone who completes splits the other ${pct(10_000 - c.feeBps)} equally`
     : 'Sponsor rewards split equally between everyone who completes. Forfeited stakes go to the Stake-Sync treasury';
 }
 
 /** Every fee, in one sentence, for the rules people accept. */
-export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'stakeMode'>) {
+export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'stakeMode' | 'currency'>) {
   if (c.stakeMode === 'none') return 'No Stake-Sync fees.';
+  if (c.currency === 'credits') return 'No fees on credit challenges.';
   const parts = [
     c.joinFeeBps ? `${pct(c.joinFeeBps)} joining fee on top of your stake (refunded if the challenge is cancelled)` : null,
     c.feeBps ? `Stake-Sync keeps ${pct(c.feeBps)} of forfeited stakes and penalties` : null,
@@ -69,7 +75,10 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
       targetCount: c.targetCount,
       countUnit: c.countUnit,
     },
-    stake: { mode: c.stakeMode, minUsdc: toUsd(c.stakeMin), maxUsdc: toUsd(c.stakeMax) },
+    stake:
+      c.currency === 'credits'
+        ? { mode: c.stakeMode, currency: 'credits', minCredits: toUsd(c.stakeMin), maxCredits: toUsd(c.stakeMax) }
+        : { mode: c.stakeMode, minUsdc: toUsd(c.stakeMin), maxUsdc: toUsd(c.stakeMax) },
     strikes: {
       structure: c.penaltyPreset,
       free: c.freeStrikes,
@@ -84,7 +93,9 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
     protections: [
       'A period can only count against you if the verifier records it as missed.',
       'If a verification provider is down, that period is protected and can never become a miss.',
-      'Stake-Sync cannot withdraw escrowed funds. Payouts follow these rules only.',
+      c.currency === 'credits'
+        ? 'Credits are not money. They can’t be withdrawn, sent or cashed out. Payouts follow these rules only.'
+        : 'Stake-Sync cannot withdraw escrowed funds. Payouts follow these rules only.',
     ],
   };
   const text = canonical(doc);

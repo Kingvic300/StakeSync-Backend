@@ -148,21 +148,24 @@ export class NotificationsListener {
   async settled(e: ParticipantEvent) {
     const [c, p] = await Promise.all([this.challenges.findOneBy({ id: e.challengeId }), this.participants.findOneBy({ id: e.participantId })]);
     if (!c || !p) return;
+    const credits = c.currency === 'credits';
     if (p.completed) {
       await this.notifications.notify(p.userId, {
         kind: 'completed',
         title: `You completed ${c.title}`,
-        body: 'It’s on your profile as a verified achievement. If you staked, your money and any reward are ready to claim in your wallet.',
-        href: '/wallet#claims',
+        body: credits
+          ? 'It’s on your profile as a verified achievement. Your credits and any winnings are back in your balance.'
+          : 'It’s on your profile as a verified achievement. If you staked, your money and any reward are ready to claim in your wallet.',
+        href: credits ? '/wallet' : '/wallet#claims',
         email: true,
-        emailAction: 'Claim your money',
+        emailAction: credits ? 'See your balance' : 'Claim your money',
         dedupeKey: `completed:${p.id}`,
       });
     } else {
       await this.notifications.notify(p.userId, {
         kind: 'activity',
         title: `${c.title} has ended`,
-        body: p.stake > 0n ? `You didn't complete it this time, so your ${usd(p.stake)} stake was forfeited under the rules. Missed days you think were wrong can still be disputed until the window closes.` : "You didn't complete it this time. There's always the next one.",
+        body: p.stake > 0n ? `You didn't complete it this time, so your ${usd(p.stake)}${credits ? ' credit' : ''} stake was forfeited under the rules. Missed days you think were wrong can still be disputed until the window closes.` : "You didn't complete it this time. There's always the next one.",
         href: `/c/${c.slug}`,
         email: true,
         emailAction: 'See your results',

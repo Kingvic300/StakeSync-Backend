@@ -48,7 +48,8 @@ export class AdminService {
 
   async overview() {
     const active = await this.challenges.findBy({ status: In(['open', 'live', 'settling']) });
-    const ids = active.map((c) => c.id);
+    // Credit stakes aren't money, so they stay out of the staked total.
+    const ids = active.filter((c) => c.currency !== 'credits').map((c) => c.id);
     const staked = ids.length
       ? await this.participants.createQueryBuilder('p').select('COALESCE(SUM(p.stake), 0)', 'sum').where("p.challenge_id IN (:...ids) AND p.status = 'active'", { ids }).getRawOne<{ sum: string }>()
       : { sum: '0' };
@@ -203,7 +204,9 @@ export class AdminService {
           host: orgs.find((o) => o.id === c.orgId)?.name ?? creators.find((u) => u.id === c.creatorId)?.name ?? '',
           status,
           participants: c.participantCount,
-          escrow: toUsd(BigInt(staked?.sum ?? '0') + c.sponsorPool),
+          // Credit stakes aren't held in escrow.
+          escrow: c.currency === 'credits' ? 0 : toUsd(BigInt(staked?.sum ?? '0') + c.sponsorPool),
+          currency: c.currency,
           sponsor: toUsd(c.sponsorPool),
           verifyRate: total ? Math.round(((cnt('verified') + cnt('excused')) / total) * 1000) / 10 : 100,
           disputes: await this.disputes.countBy({ challengeId: c.id }),

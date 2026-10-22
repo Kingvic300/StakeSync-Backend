@@ -12,6 +12,8 @@ export type Privacy = 'public' | 'private' | 'org';
 export type Difficulty = 'Starter' | 'Steady' | 'Hard';
 export type VerificationLevel = 'Basic' | 'Verified user' | 'Enhanced';
 export type StakeMode = 'none' | 'fixed' | 'range';
+/** What stakes are paid in: USDC in the escrow, or welcome credits tracked here (never withdrawable). */
+export type StakeCurrency = 'usd' | 'credits';
 /**
  * pending_chain: created here, escrow not yet confirmed on Solana.
  * open: taking joins. live: running. settling: ended, waiting for disputes/settlement.
@@ -151,6 +153,9 @@ export class Challenge extends BaseEntity {
 
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
   stakeMax: bigint;
+
+  @Column({ type: 'varchar', length: 8, default: 'usd' })
+  currency: StakeCurrency;
 
   /** Confirmed sponsor deposits (mirrors the on-chain pool). */
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })

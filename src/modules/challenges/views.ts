@@ -114,6 +114,7 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     format: c.participantLimit === 2 && c.privacy === 'private' ? ('duel' as const) : ('group' as const),
     stake: toUsd(c.stakeMin),
     stakeMode: c.stakeMode,
+    currency: c.currency,
     stakeRange: c.stakeMode === 'range' ? [toUsd(c.stakeMin), toUsd(c.stakeMax)] : undefined,
     sponsorPool: toUsd(c.sponsorPool),
     sponsorPledged: toUsd(c.sponsorPledge),

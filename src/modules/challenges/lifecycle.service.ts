@@ -6,6 +6,7 @@ import { PublicKey } from '@solana/web3.js';
 import { In, LessThan, LessThanOrEqual, Repository } from 'typeorm';
 import { Events, type ChallengeEvent, type ParticipantEvent } from '../../common/events.js';
 import { completed, distribute, forfeit, penalty } from '../../common/settlement-math.js';
+import { CreditsService } from '../credits/credits.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { FeedItem } from '../community/entities/community.entities.js';
@@ -34,6 +35,7 @@ export class LifecycleService {
     private readonly verification: VerificationService,
     private readonly solana: SolanaService,
     private readonly notifications: NotificationsService,
+    private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
   ) {}
 
@@ -87,7 +89,7 @@ export class LifecycleService {
     for (const c of done) await this.challenges.update({ id: c.id }, { status: 'settling' });
   }
 
-  /** No-money challenges settle here, with the same rules the program uses. */
+  /** No-money and credit challenges settle here, with the same rules the program uses. */
   private async settleOffChain() {
     const list = await this.challenges.findBy({ status: 'settling', onChain: false });
     for (const c of list) {
@@ -98,15 +100,27 @@ export class LifecycleService {
       const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'failed']), settled: false });
       let finishers = 0;
       let forfeited = 0n;
+      const results: { p: Participant; done: boolean; pen: bigint }[] = [];
       for (const p of ps) {
         const done = completed(p.missedCount, c.periodCount, c.requiredPeriods);
         const pen = done ? penalty(p.stake, p.missedCount, c.freeStrikes, c.penaltiesBps.map((b) => b / 100)) : 0n;
         forfeited += forfeit(p.stake, done, pen);
         if (done) finishers++;
+        results.push({ p, done, pen });
         await this.participants.update({ id: p.id }, { settled: true, completed: done, penalty: pen, status: done ? 'completed' : 'failed' });
-        this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
       }
       const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.forfeitsToFinishers);
+      // Credits pay out straight into the balance; there's nothing to claim. Forfeits nobody wins are gone.
+      if (c.currency === 'credits') {
+        for (const { p, pen } of results.filter((r) => r.done)) {
+          const payout = p.stake - pen + d.rewardPerFinisher;
+          await this.participants.update({ id: p.id }, { claimable: payout, claimed: true });
+          if (payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id);
+        }
+      }
+      for (const { p } of results) {
+        this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
+      }
       await this.challenges.update({ id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: finishers, rewardPerFinisher: d.rewardPerFinisher });
       this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
     }
@@ -117,6 +131,11 @@ export class LifecycleService {
     const stale = await this.participants.find({ where: { status: 'pending', createdAt: LessThan(new Date(Date.now() - 20 * 60_000)) }, relations: { challenge: true }, take: 100 });
     for (const p of stale) {
       const c = p.challenge!;
+      // The credits were taken but the join didn't finish: finish it rather than lose them.
+      if (c.currency === 'credits' && (await this.credits.staked(`stake:${p.id}`))) {
+        await this.participation.activate(c, p, null);
+        continue;
+      }
       if (c.onChain && p.wallet && c.challengePda) {
         const onChain = await this.solana.fetchParticipant(new PublicKey(c.challengePda), new PublicKey(p.wallet)).catch(() => null);
         if (onChain) {

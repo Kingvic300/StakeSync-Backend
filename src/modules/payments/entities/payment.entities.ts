@@ -59,6 +59,33 @@ export class LedgerEntry extends BaseEntity {
   externalRef: string | null;
 }
 
+export type CreditKind = 'welcome' | 'staked' | 'payout' | 'refund';
+
+/**
+ * Welcome credits: play money for credit challenges. Never withdrawable, sendable or mixed with
+ * USDC. Amount is signed in the same 6-decimal units as USDC; the balance is the sum.
+ */
+@Entity('credit_entries')
+export class CreditEntry extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  @Column({ type: 'uuid', nullable: true })
+  challengeId: string | null;
+
+  @Column({ type: 'varchar', length: 12 })
+  kind: CreditKind;
+
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  amount: bigint;
+
+  /** Idempotency: one entry per grant, stake, payout or refund. */
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 160 })
+  ref: string;
+}
+
 @Entity('sponsor_contributions')
 export class SponsorContribution extends BaseEntity {
   @Index()

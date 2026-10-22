@@ -10,6 +10,7 @@ import { Events, type MoneyEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
+import { CREDIT_LABEL, CreditsService } from '../credits/credits.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User, Wallet } from '../users/entities/user.entities.js';
@@ -57,6 +58,7 @@ export class PaymentsService {
     private readonly onramp: OnrampService,
     private readonly localramp: LocalRampService,
     private readonly settings: SettingsService,
+    private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
     config: ConfigService,
   ) {
@@ -72,11 +74,15 @@ export class PaymentsService {
     const onChain = this.wallets
       .find({ where: { userId }, order: { primary: 'DESC', createdAt: 'ASC' } })
       .then((ws) => Promise.all(ws.map(async (w) => ({ w, usdc: await this.solana.usdcBalance(new PublicKey(w.address)).catch(() => null) }))));
-    const [balances, parts, rewards] = await Promise.all([
+    const [balances, all, rewards, creditBalance] = await Promise.all([
       onChain,
       this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true } }),
       this.ledger.createQueryBuilder('l').select('COALESCE(SUM(l.amount), 0)', 'sum').where("l.user_id = :userId AND l.kind = 'reward_claimed'", { userId }).getRawOne<{ sum: string }>(),
+      this.credits.balance(userId),
     ]);
+    // Credit stakes have their own balance and never count as money.
+    const parts = all.filter((p) => p.challenge!.currency !== 'credits');
+    const creditsLocked = all.filter((p) => p.challenge!.currency === 'credits' && p.status === 'active' && !p.settled).reduce((s, p) => s + p.stake, 0n);
     const wallets = balances.map((b) => b.w);
     const locked = parts.filter((p) => p.status === 'active' && !p.settled).reduce((s, p) => s + p.stake, 0n);
     const claimable = parts.filter((p) => !p.claimed && p.claimable > 0n).reduce((s, p) => s + p.claimable, 0n);
@@ -102,17 +108,40 @@ export class PaymentsService {
           kind: p.challenge!.status === 'cancelled' ? 'refund' : 'claim',
         })),
       localCurrency: this.onramp.enabled,
+      /** Welcome credits: only credit challenges take them, and they can't be withdrawn. */
+      credits: { balance: toUsd(creditBalance), locked: toUsd(creditsLocked) },
     };
   }
 
   async history(userId: string, before?: string) {
-    const rows = await this.ledger.find({
-      where: { userId, ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
-      order: { createdAt: 'DESC' },
-      take: 100,
-    }).then((list) => list.filter((r) => !(r.status === 'pending' && !r.signature && r.ref?.startsWith('send:')))); // never signed: nothing was sent
-    const cs = rows.length ? await this.challenges.findBy({ id: In(rows.map((r) => r.challengeId).filter((x): x is string => Boolean(x))) }) : [];
-    return rows.map((r) => ({
+    const [rows, creditRows] = await Promise.all([
+      this.ledger
+        .find({
+          where: { userId, ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
+          order: { createdAt: 'DESC' },
+          take: 100,
+        })
+        .then((list) => list.filter((r) => !(r.status === 'pending' && !r.signature && r.ref?.startsWith('send:')))), // never signed: nothing was sent
+      this.credits.list(userId, before),
+    ]);
+    const ids = [...rows, ...creditRows].map((r) => r.challengeId).filter((x): x is string => Boolean(x));
+    const cs = ids.length ? await this.challenges.findBy({ id: In(ids) }) : [];
+    const credit = creditRows.map((r) => ({
+      id: r.id,
+      at: r.createdAt.toISOString(),
+      kind: CREDIT_LABEL[r.kind],
+      challengeId: cs.find((c) => c.id === r.challengeId)?.slug ?? null,
+      challenge: cs.find((c) => c.id === r.challengeId)?.title ?? null,
+      amount: toUsd(r.amount),
+      signature: null,
+      status: 'confirmed' as const,
+      fiatAmount: null,
+      fiatCurrency: null,
+      detail: null,
+      reference: null,
+      currency: 'credits' as const,
+    }));
+    const money = rows.map((r) => ({
       id: r.id,
       at: r.createdAt.toISOString(),
       kind: KIND_LABEL[r.kind],
@@ -126,7 +155,9 @@ export class PaymentsService {
       fiatCurrency: r.fiatCurrency,
       detail: r.detail,
       reference: r.externalRef,
+      currency: 'usd' as const,
     }));
+    return [...money, ...credit].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100);
   }
 
   // ---------- claims and refunds ----------

@@ -8,6 +8,7 @@ import { Notification, PushSubscription } from '../modules/notifications/entitie
 import { Announcement, OrgMember, Organization } from '../modules/organizations/entities/organization.entities.js';
 import {
   ChainEvent,
+  CreditEntry,
   LedgerEntry,
   Setting,
   SponsorContribution,
@@ -35,6 +36,7 @@ export const ENTITIES = [
   ProofSubmission,
   ProviderIncident,
   LedgerEntry,
+  CreditEntry,
   SponsorContribution,
   ChainEvent,
   Setting,

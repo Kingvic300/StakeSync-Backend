@@ -111,6 +111,11 @@ export class CreateChallengeDto {
   @IsIn(['none', 'fixed', 'range'])
   stakeMode: 'none' | 'fixed' | 'range';
 
+  /** Stakes in USDC (default) or in welcome credits, which can't be withdrawn. */
+  @IsOptional()
+  @IsIn(['usd', 'credits'])
+  currency?: 'usd' | 'credits';
+
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

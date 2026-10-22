@@ -11,6 +11,7 @@ import { ladderBps } from '../../common/settlement-math.js';
 import { AuditService } from '../../core/audit.service.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { StorageService } from '../../core/storage.service.js';
+import { CreditsService } from '../credits/credits.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { Organization, OrgMember } from '../organizations/entities/organization.entities.js';
 import { ConnectedAccount, User } from '../users/entities/user.entities.js';
@@ -105,6 +106,7 @@ export class ChallengesService {
     private readonly storage: StorageService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
+    private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
   ) {}
 
@@ -142,11 +144,14 @@ export class ChallengesService {
     // Steam and Twitch need keys; until they're set those checks can't run, so don't take money on them.
     if (dto.providers.includes('steam') && !steamEnabled()) throw new AppError('provider_off', 'Steam checks aren’t switched on yet. Pick another way to check progress.');
     if (dto.providers.includes('twitch') && !twitchEnabled()) throw new AppError('provider_off', 'Twitch checks aren’t switched on yet. Pick another way to check progress.');
+    const credits = dto.currency === 'credits';
+    if (credits && dto.stakeMode === 'none') throw new AppError('invalid_stake', 'Credit challenges need a stake. Set one, or choose no stake without credits.');
     // Members confirm each other's days, so the money on the line stays small.
-    if (dto.providers.includes('friends') && stakeMax > FRIEND_CHECK_MAX_STAKE * USDC) {
+    if (!credits && dto.providers.includes('friends') && stakeMax > FRIEND_CHECK_MAX_STAKE * USDC) {
       throw new AppError('invalid_stake', `Challenges checked by friends can have a stake of up to $${FRIEND_CHECK_MAX_STAKE}.`);
     }
     const pledge = toUnits(dto.pool ?? 0);
+    if (credits && pledge > 0n) throw new AppError('invalid_pool', 'Sponsor pools are paid in USDC, so they can’t be added to a credit challenge.');
     if (pledge > BigInt(limits.maxSponsorUsd) * USDC) throw new AppError('invalid_pool', `Sponsor pools are capped at $${limits.maxSponsorUsd.toLocaleString('en')}.`);
 
     // Requirement
@@ -166,7 +171,8 @@ export class ChallengesService {
     const required = days && dto.stakeMode === 'none' ? dto.duration - freeStrikes : asked;
     const ladder = days ? ladderBps(preset.penalties) : [0, 0, 0];
     const freezePeriods = days && dto.freeze ? (dto.freezeDays ?? 2) : 0;
-    const onChain = dto.stakeMode !== 'none' || pledge > 0n;
+    // Credit stakes never touch the escrow.
+    const onChain = !credits && (dto.stakeMode !== 'none' || pledge > 0n);
 
     return {
       title: dto.title.trim(),
@@ -181,6 +187,7 @@ export class ChallengesService {
       stakeMode: dto.stakeMode,
       stakeMin,
       stakeMax,
+      currency: credits ? 'credits' : 'usd',
       sponsorPledge: pledge,
       mode: dto.mode,
       durationDays: dto.duration,
@@ -200,9 +207,10 @@ export class ChallengesService {
       endsAt: new Date(startsAt.getTime() + dto.duration * DAY * 1000),
       timezone: tz,
       difficulty: dto.difficulty ?? (dto.duration <= 14 ? 'Hard' : 'Steady'),
-      verificationLevel: levelFor(Number(stakeMax / USDC), Number(pledge / USDC)),
+      verificationLevel: levelFor(credits ? 0 : Number(stakeMax / USDC), Number(pledge / USDC)),
       forfeitsToFinishers: dto.forfeits ?? true,
-      ...(await this.feesFor()),
+      // Stake-Sync takes no fees in credits.
+      ...(credits ? { feeBps: 0, joinFeeBps: 0 } : await this.feesFor()),
       onChain,
       status: onChain ? 'pending_chain' : 'open',
 
@@ -549,12 +557,25 @@ export class ChallengesService {
     if (byAdmin) await this.audit.log(userId, 'Cancelled challenge', c.title, reason);
     const ps = await this.participants.findBy({ challengeId: c.id });
     const anyStake = ps.some((p) => p.stake > 0n);
+    // Credit stakes go straight back; no wallet involved.
+    if (c.currency === 'credits') {
+      for (const p of ps.filter((x) => x.status === 'active' || x.status === 'pending')) {
+        // A pending join only took credits if its stake entry exists.
+        if (p.status === 'pending' && !(await this.credits.staked(`stake:${p.id}`))) continue;
+        if (p.stake > 0n) await this.credits.add(p.userId, 'refund', p.stake, `refund:${p.id}`, c.id);
+        await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
+      }
+    }
     await this.notifications.notifyMany(
       ps.filter((p) => p.status !== 'pending').map((p) => p.userId),
       {
         kind: 'problem',
         title: `${c.title} was cancelled`,
-        body: anyStake ? 'Your full stake is coming back. If you paid from your own wallet, open Wallet to collect it.' : 'It was cancelled before it started.',
+        body: !anyStake
+          ? 'It was cancelled before it started.'
+          : c.currency === 'credits'
+            ? 'Your credits are back in your balance.'
+            : 'Your full stake is coming back. If you paid from your own wallet, open Wallet to collect it.',
         href: '/wallet',
         dedupeKey: `cancelled:${c.id}`,
         email: true,
