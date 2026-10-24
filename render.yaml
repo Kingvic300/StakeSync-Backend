@@ -32,11 +32,11 @@ services:
 
       # Where the apps live
       - key: APP_URL
-        value: https://stake-sync-ui.vercel.app
+        value: https://usestakesync.xyz
       - key: ADMIN_URL
-        value: https://stake-sync-ui-admin.vercel.app
+        value: https://admin.usestakesync.xyz
       - key: CORS_ORIGINS
-        value: https://stake-sync-ui.vercel.app,https://stake-sync-ui-admin.vercel.app
+        value: https://usestakesync.xyz,https://www.usestakesync.xyz,https://admin.usestakesync.xyz
       - key: API_URL
         sync: false # e.g. https://stakesync-api.onrender.com (no trailing slash, no /api)
 

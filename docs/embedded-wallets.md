@@ -25,7 +25,7 @@ developer plan (about 500 monthly active users; check privy.io for current limit
      (for example `https://api.stakesync.app/api/auth/wallet-token/jwks.json`).
    - JWT ID claim: `sub`.
 3. In Privy, turn off its own login methods (email, social) so the only way in is our token, and
-   add your app domains (e.g. `https://stake-sync-ui.vercel.app`) to the allowed origins.
+   add your app domains (e.g. `https://usestakesync.xyz`) to the allowed origins.
 4. Backend: set `WALLET_AUTH_PRIVATE_KEY` (EC P-256 PEM). Generate with
    `openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt`.
    Keep it stable: changing it signs everyone out of their wallets until Privy refetches the JWKS.
