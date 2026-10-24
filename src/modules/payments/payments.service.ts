@@ -16,12 +16,16 @@ import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User, Wallet } from '../users/entities/user.entities.js';
 import { ChainWorkerService } from './chain-worker.service.js';
 import { OnrampSession } from './entities/onramp.entities.js';
+import { minimumIn, usdRate } from './fx.js';
 import { LocalRampService } from './localramp.service.js';
 import { LedgerEntry, SponsorContribution, type LedgerKind } from './entities/payment.entities.js';
 import { OnrampService } from './onramp.service.js';
 import { chainFailure } from './solana/chain-errors.js';
 import { RentService } from './solana/rent.service.js';
 import { SolanaService } from './solana/solana.service.js';
+
+/** Smallest top-up in local currency, in US dollars. */
+export const MIN_DEPOSIT_USD = 3;
 
 const KIND_LABEL: Record<LedgerKind, string> = {
   stake_deposited: 'Stake deposited',
@@ -32,6 +36,8 @@ const KIND_LABEL: Record<LedgerKind, string> = {
   sponsorship_reclaimed: 'Sponsorship returned',
   penalty: 'Penalty',
   join_fee: 'Joining fee',
+  sponsor_fee: 'Sponsorship fee',
+  sponsor_fee_refund: 'Sponsorship fee refunded',
   sent: 'Sent to a wallet',
   added: 'Added money',
   cashed_out: 'Cashed out',
@@ -207,16 +213,19 @@ export class PaymentsService {
       orgId = m.orgId;
     }
     const amount = toUnits(amountUsd);
+    // Organizations pay a fee on top, held by the platform until the challenge ends (refunded if cancelled).
+    const fee = orgId ? (amount * BigInt((await this.settings.fees()).orgSponsorBps ?? 500)) / 10_000n : 0n;
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
     const owner = new PublicKey(wallet.address);
     const balance = await this.solana.usdcBalance(owner);
-    if (balance < amount) throw new AppError('insufficient_balance', `You need $${toUsd(amount - balance).toFixed(2)} more. Add money and try again.`, HttpStatus.PAYMENT_REQUIRED);
+    if (balance < amount + fee) throw new AppError('insufficient_balance', `You need $${toUsd(amount + fee - balance).toFixed(2)} more. Add money and try again.`, HttpStatus.PAYMENT_REQUIRED);
 
-    const contribution = await this.sponsors.save(this.sponsors.create({ challengeId: c.id, sponsorUserId: userId, orgId, wallet: wallet.address, amount, status: 'pending' }));
-    const ix = await this.solana.sponsorIx(new PublicKey(c.challengePda), owner, amount);
+    const contribution = await this.sponsors.save(this.sponsors.create({ challengeId: c.id, sponsorUserId: userId, orgId, wallet: wallet.address, amount, fee, status: 'pending' }));
+    const platform = this.solana.requirePlatform().publicKey;
+    const ixs = [await this.solana.sponsorIx(new PublicKey(c.challengePda), owner, amount), ...(fee > 0n ? this.solana.usdcTransferIxs(owner, platform, fee, platform) : [])];
     await this.rent.ensure(wallet); // the first sponsorship creates a small account
-    return { status: 'needs_signature' as const, contributionId: contribution.id, ...(await this.solana.buildForWallet([ix])) };
+    return { status: 'needs_signature' as const, contributionId: contribution.id, fee: toUsd(fee), ...(await this.solana.buildForWallet(ixs)) };
   }
 
   async confirmSponsor(contributionId: string, signature: string, userId?: string) {
@@ -236,6 +245,7 @@ export class PaymentsService {
     const chain = await this.solana.fetchChallenge(new PublicKey(c.challengePda!));
     if (chain) await this.challenges.update({ id: c.id }, { sponsorPool: BigInt(chain.sponsorPool.toString()) });
     await this.ledger.createQueryBuilder().insert().values({ userId: s.sponsorUserId, challengeId: c.id, kind: 'sponsored', amount: -s.amount, signature, status: 'confirmed', ref: `sponsor:${signature}` }).orIgnore().execute();
+    await this.worker.recordSponsorFee(s, signature);
     this.events.emit(Events.Sponsored, { userId: s.sponsorUserId, challengeId: c.id, amount: s.amount, signature } satisfies MoneyEvent);
     return { status: 'sponsored' as const };
   }
@@ -339,7 +349,19 @@ export class PaymentsService {
     return { status: 'sent' as const };
   }
 
+  /** The minimum top-up in `fiat`, or null when we can't get a rate right now. */
+  async minimumDeposit(fiat: string) {
+    const rate = await usdRate(fiat);
+    return { fiat: fiat.toUpperCase(), usd: MIN_DEPOSIT_USD, amount: rate ? minimumIn(MIN_DEPOSIT_USD, rate) : null };
+  }
+
   async onrampLink(userId: string, mode: 'buy' | 'sell', fiat?: string, amount?: number) {
+    if (mode === 'buy' && amount !== undefined) {
+      const min = await this.minimumDeposit(fiat ?? 'NGN');
+      if (min.amount && amount < min.amount) {
+        throw new AppError('below_minimum', `The smallest amount you can add is ${min.amount.toLocaleString('en')} ${min.fiat} (about $${MIN_DEPOSIT_USD}).`);
+      }
+    }
     const user = await this.users.findOneByOrFail({ id: userId });
     if (user.status !== 'active') throw forbidden('Your account is under review, so adding money is paused. Email stakesync2@gmail.com.');
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });

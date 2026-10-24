@@ -134,6 +134,7 @@ export class IndexerService {
             .values({ userId: contribution.sponsorUserId, challengeId: challenge.id, kind: 'sponsored', amount: -amount, signature, status: 'confirmed', ref: `sponsor:${signature}` })
             .orIgnore()
             .execute();
+          if (pending) await this.worker.recordSponsorFee(pending, signature);
           this.bus.emit(Events.Sponsored, { userId: contribution.sponsorUserId, challengeId: challenge.id, amount, signature } satisfies MoneyEvent);
         }
         break;

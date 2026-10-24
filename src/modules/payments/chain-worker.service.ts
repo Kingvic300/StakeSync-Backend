@@ -5,7 +5,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey, type TransactionInstruction } from '@solana/web3.js';
 import { randomInt } from 'node:crypto';
-import { In, IsNull, Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import { Events, type ChallengeEvent, type MoneyEvent, type ParticipantEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
@@ -258,6 +258,7 @@ export class ChainWorkerService {
     }
     for (const s of await this.sponsors.findBy({ challengeId: c.id, status: 'confirmed', reclaimed: false })) await this.notifyReclaim(c, s);
     await this.challenges.update({ id: c.id }, { settledAt: new Date() });
+    await this.releaseSponsorFees({ ...c, status: 'cancelled' });
   }
 
   // ---------- settlement ----------
@@ -334,11 +335,71 @@ export class ChainWorkerService {
       },
     );
     this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
+    await this.releaseSponsorFees({ ...c, status: 'ended' });
 
     // Finishers claim with one signature (notified by the finalize listener). If nobody finished,
     // sponsors can take their money back.
     if (chain.finisherCount === 0) {
       for (const s of await this.sponsors.findBy({ challengeId: c.id, status: 'confirmed', reclaimed: false })) await this.notifyReclaim(c, s);
+    }
+  }
+
+  // ---------- organization sponsorship fees ----------
+
+  /**
+   * Records an organization's fee once its sponsorship transaction landed. The fee went to the platform
+   * wallet in the same transaction; checked on-chain before we count it as held. Idempotent.
+   */
+  async recordSponsorFee(s: SponsorContribution, signature: string) {
+    if (s.fee <= 0n || s.feeStatus !== 'none') return;
+    const platform = this.solana.requirePlatform().publicKey;
+    if (!(await this.solana.verifyUsdcTransfer(signature, new PublicKey(s.wallet), platform, s.fee))) {
+      this.log.warn(`sponsorship ${s.id}: fee not found in ${signature}`);
+      return;
+    }
+    const res = await this.sponsors.update({ id: s.id, feeStatus: 'none' }, { feeStatus: 'held', feeSignature: signature });
+    if (!res.affected) return;
+    await this.ledger
+      .createQueryBuilder()
+      .insert()
+      .values({ userId: s.sponsorUserId, challengeId: s.challengeId, kind: 'sponsor_fee', amount: -s.fee, signature, status: 'confirmed', ref: `sponsor_fee:${s.id}` })
+      .orIgnore()
+      .execute();
+  }
+
+  /** Held fees whose challenge is over: a retry for any transfer that failed the first time. */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  retrySponsorFees() {
+    return this.once('sponsor-fees', async () => {
+      const ids = await this.sponsors.createQueryBuilder('s').select('DISTINCT s.challenge_id', 'id').where("s.fee_status = 'held'").getRawMany<{ id: string }>();
+      if (!ids.length) return;
+      const done = await this.challenges.findBy({ id: In(ids.map((r) => r.id)), status: In(['cancelled', 'ended']), settledAt: Not(IsNull()) });
+      for (const c of done) await this.releaseSponsorFees(c);
+    });
+  }
+
+  /** Cancelled: each fee goes back to the wallet it came from. Ended: fees go to the treasury. */
+  private async releaseSponsorFees(c: Pick<Challenge, 'id' | 'status'>) {
+    const held = await this.sponsors.findBy({ challengeId: c.id, feeStatus: 'held' });
+    const platform = this.solana.requirePlatform().publicKey;
+    for (const s of held) {
+      const refund = c.status === 'cancelled';
+      const to = refund ? new PublicKey(s.wallet) : this.solana.treasury;
+      if (!to) return; // no treasury configured; stays held
+      try {
+        const sig = await this.solana.send(this.solana.usdcTransferIxs(platform, to, s.fee, platform));
+        await this.sponsors.update({ id: s.id, feeStatus: 'held' }, { feeStatus: refund ? 'refunded' : 'paid' });
+        if (refund) {
+          await this.ledger
+            .createQueryBuilder()
+            .insert()
+            .values({ userId: s.sponsorUserId, challengeId: c.id, kind: 'sponsor_fee_refund', amount: s.fee, signature: sig, status: 'confirmed', ref: `sponsor_fee_refund:${s.id}` })
+            .orIgnore()
+            .execute();
+        }
+      } catch (e) {
+        this.log.warn(`sponsorship fee ${s.id} ${refund ? 'refund' : 'transfer'} failed: ${errMsg(e)}`);
+      }
     }
   }
 

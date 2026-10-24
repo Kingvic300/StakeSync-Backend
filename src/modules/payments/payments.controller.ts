@@ -36,6 +36,11 @@ class SendConfirmDto extends SignatureDto {
   to: string;
 }
 
+class MinimumDto {
+  @Matches(/^[A-Za-z]{3}$/)
+  fiat: string;
+}
+
 class OnrampDto {
   @IsIn(['buy', 'sell'])
   mode: 'buy' | 'sell';
@@ -126,6 +131,12 @@ export class PaymentsController {
   }
 
   // ---------- local currency (Onramper) ----------
+
+  /** The smallest top-up in a currency (about $3), so the app can say it before checkout. */
+  @Get('onramp/minimum')
+  minimum(@Query() dto: MinimumDto) {
+    return this.payments.minimumDeposit(dto.fiat);
+  }
 
   /** Signed, single-use link to buy USDC into your own wallet, or sell it to your bank. */
   @Throttle({ default: { limit: 20, ttl: 3600_000 } })

@@ -14,7 +14,7 @@ const programId = new PublicKey(env.STAKE_SYNC_PROGRAM_ID || 'ANKCFRDYu45J199F1t
 const usdcMint = new PublicKey(
   env.USDC_MINT || (cluster === 'devnet' ? '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU' : 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'),
 );
-const FEES = { forfeitBps: 6000, joinBps: 200 }; // 60% of forfeits to the platform, 2% joining fee
+const FEES = { forfeitBps: 1000, joinBps: 200 }; // 10% of forfeits to the platform, 2% joining fee
 
 function keypair(name) {
   const raw = (env[name] || '').trim();

@@ -7,6 +7,7 @@ import { OnrampMoneyHistory1791707480940 } from './1791707480940-OnrampMoneyHist
 import { UserDataExport1791709955189 } from './1791709955189-UserDataExport.js';
 import { IntegrationRequests1792170000000 } from './1792170000000-IntegrationRequests.js';
 import { WelcomeCredits1792694264377 } from './1792694264377-WelcomeCredits.js';
+import { OrgSponsorFee1792800000000 } from './1792800000000-OrgSponsorFee.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -17,4 +18,5 @@ export const MIGRATIONS = [
   UserDataExport1791709955189,
   IntegrationRequests1792170000000,
   WelcomeCredits1792694264377,
+  OrgSponsorFee1792800000000,
 ];

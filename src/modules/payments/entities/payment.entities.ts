@@ -11,6 +11,8 @@ export type LedgerKind =
   | 'sponsorship_reclaimed'
   | 'penalty'
   | 'join_fee'
+  | 'sponsor_fee'
+  | 'sponsor_fee_refund'
   | 'sent'
   | 'added'
   | 'cashed_out';
@@ -113,6 +115,19 @@ export class SponsorContribution extends BaseEntity {
 
   @Column({ default: false })
   reclaimed: boolean;
+
+  /**
+   * Organizations pay a fee on top of what they put in the pool, in the same transaction. It waits in
+   * the platform wallet: refunded if the challenge is cancelled, otherwise sent to the treasury once it ends.
+   */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
+  fee: bigint;
+
+  @Column({ type: 'varchar', length: 10, default: 'none' })
+  feeStatus: 'none' | 'held' | 'paid' | 'refunded';
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  feeSignature: string | null;
 }
 
 /** Decoded program events, idempotent by (signature, index). */

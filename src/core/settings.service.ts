@@ -24,12 +24,14 @@ export interface PlatformFees {
   forfeitBps: number;
   /** On top of each stake when joining. */
   joinBps: number;
+  /** On top of what an organization puts in a challenge's pool. Refunded if the challenge is cancelled. */
+  orgSponsorBps?: number;
 }
 
 const DEFAULTS: Record<string, unknown> = {
   penalty_structures: DEFAULT_STRUCTURES,
   /** Platform fees in bps (100 = 1%). Must match the on-chain Config; fixed per challenge at creation. */
-  fees: { forfeitBps: 6000, joinBps: 200 },
+  fees: { forfeitBps: 1000, joinBps: 200, orgSponsorBps: 500 },
   banner: null,
   limits: { maxStakeUsd: 500, maxSponsorUsd: 100_000, maxParticipants: 10_000, maxDurationDays: 128 },
 };
