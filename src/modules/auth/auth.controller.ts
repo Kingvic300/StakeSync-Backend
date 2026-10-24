@@ -180,6 +180,21 @@ export class AuthController {
     return this.auth.revokeSession(user.id, id);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('handoff')
+  @HttpCode(200)
+  handoff(@CurrentUser() user: AuthUser) {
+    return this.auth.createHandoff(user.id);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 900_000 } })
+  @Post('handoff/redeem')
+  @HttpCode(200)
+  redeemHandoff(@Body() dto: TokenDto, @Req() req: Request) {
+    return this.auth.redeemHandoff(dto.token, requestContext(req));
+  }
+
   @Public()
   @Throttle({ default: { limit: 10, ttl: 900_000 } })
   @Post('verify-email')

@@ -276,7 +276,7 @@ export class AuthService {
     }
     const nonce = randomToken(16);
     // Names the site and expires, so a signature can't be replayed elsewhere or later (SIWS style).
-    const domain = new URL(this.config.get<string>('appUrl') ?? 'https://stake-sync-ui.vercel.app').host;
+    const domain = new URL(this.config.get<string>('appUrl') ?? 'https://usestakesync.xyz').host;
     const message = `${domain} wants you to ${purpose === 'login' ? 'sign in with' : 'link'} this Solana wallet:\n${address}\n\nThis costs nothing and doesn't approve any payment.\n\nURI: https://${domain}\nNonce: ${nonce}\nIssued At: ${new Date().toISOString()}\nExpiration Time: ${new Date(Date.now() + 10 * MINUTE).toISOString()}`;
     await this.token('wallet_nonce', userId, 10 * MINUTE, { address, message, purpose }, nonce);
     return { message, nonce };
@@ -500,6 +500,19 @@ export class AuthService {
     await this.sessions.update({ id: sessionId, userId, admin: true }, { mfa: true });
     const session = await this.sessions.findOneByOrFail({ id: sessionId });
     return this.tokensFor(await this.users.findOneByOrFail({ id: userId }), session);
+  }
+
+  /**
+   * Carries a session into another browser on the same phone, e.g. a wallet app's in-app browser, which
+   * doesn't share storage with the one the person signed in from. Single use, short-lived.
+   */
+  async createHandoff(userId: string) {
+    return { code: await this.token('handoff', userId, 10 * MINUTE) };
+  }
+
+  async redeemHandoff(code: string, ctx: RequestContext) {
+    const t = await this.consume('handoff', code);
+    return this.issue(await this.users.findOneByOrFail({ id: t.userId! }), ctx);
   }
 
   // ---------- single-use tokens ----------
