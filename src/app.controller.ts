@@ -18,6 +18,8 @@ export class AppController {
       .query('SELECT 1')
       .then(() => true)
       .catch(() => false);
-    return { ok: db, db, cluster: this.solana.cluster, payments: this.solana.ready };
+    // Exactly one deployed copy must run the jobs; a quick way to see this one does.
+    const jobs = process.env.SCHEDULED_JOBS !== 'false' && process.env.CHAIN_WORKERS !== 'false';
+    return { ok: db, db, cluster: this.solana.cluster, payments: this.solana.ready, jobs };
   }
 }

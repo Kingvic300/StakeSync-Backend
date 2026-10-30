@@ -64,7 +64,12 @@ async function bootstrap() {
   server.headersTimeout = 20_000;
   server.requestTimeout = 60_000;
   server.keepAliveTimeout = 10_000;
-  new Logger('Bootstrap').log(`API on :${port} (${config.get('solana.cluster')})`);
+  const boot = new Logger('Bootstrap');
+  boot.log(`API on :${port} (${config.get('solana.cluster')})`);
+  // Off is only right for a local copy sharing the production database. On the deployed API it means
+  // challenges never start, days are never checked and nothing settles.
+  if (process.env.SCHEDULED_JOBS === 'false') boot.warn('SCHEDULED_JOBS=false: no challenge starts, day checks or settlement will run on this server');
+  if (process.env.CHAIN_WORKERS === 'false') boot.warn('CHAIN_WORKERS=false: no escrows will be created or settled on-chain by this server');
 }
 
 process.on('unhandledRejection', (reason) => {

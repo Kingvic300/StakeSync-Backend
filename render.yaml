@@ -84,27 +84,9 @@ services:
       # Only one instance may run the chain jobs (see backend issue #2)
       - key: CHAIN_WORKERS
         value: "true"
-
-      # Local currency (Onramper)
-      # LocalRamp (default local-currency provider once its public key is set)
-      - key: LOCALRAMP_PUBLIC_KEY
-        sync: false
-      - key: LOCALRAMP_SECRET_KEY
-        sync: false
-      - key: LOCALRAMP_WEBHOOK_TOKEN
-        sync: false
-      # Onramper (alternative; used when LocalRamp isn't set up)
-      - key: ONRAMPER_API_KEY
-        sync: false
-      - key: ONRAMPER_SIGNING_KEY
-        sync: false
-      - key: ONRAMPER_DEFAULT_FIAT
-        value: NGN
-      # Turn on once the webhook is registered with Onramper (docs/onramper.md)
-      - key: ONRAMPER_WEBHOOKS_ENABLED
-        value: "false"
-      - key: ONRAMPER_WEBHOOK_SECRET
-        sync: false
+      # Never false on the deployed API: it stops challenge starts, day checks and settlement.
+      - key: SCHEDULED_JOBS
+        value: "true"
 
       # Email and push
       - key: BREVO_API_KEY
