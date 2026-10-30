@@ -7,7 +7,7 @@ program. NestJS 12, TypeORM, PostgreSQL.
 - **Solana integration:** [docs/solana-integration.md](docs/solana-integration.md).
 - **Verification providers** (all usable on free tiers): [docs/verification-providers.md](docs/verification-providers.md).
 - **Security** (what's in place, how to deploy safely): [docs/security.md](docs/security.md).
-- **Local currency in and out**: LocalRamp by default ([docs/localramp.md](docs/localramp.md)), or Onramper ([docs/onramper.md](docs/onramper.md)).
+- **Money in and out is USDC only**: people send USDC on Solana to their wallet, and send it out to any Solana address. There is no local-currency on-ramp.
 - **Download my data** (`GET /me/export`): [docs/data-export.md](docs/data-export.md).
 
 ## Run it
@@ -33,9 +33,6 @@ What works without which keys:
 | Emails | `BREVO_API_KEY` (Brevo, free 300/day) and a verified `MAIL_FROM`; otherwise links are logged |
 | Google, GitHub, WakaTime connections | Their OAuth client id and secret |
 | Staking, sponsoring, claims, escrow | `PLATFORM_SECRET_KEY`, `VERIFIER_SECRET_KEY`, `TREASURY_WALLET`, and the program deployed and initialised |
-| Paying in local currency, cashing out to a bank | `ONRAMPER_API_KEY`, `ONRAMPER_SIGNING_KEY` |
-| Paying in local currency, cashing out to a bank (LocalRamp) | `LOCALRAMP_PUBLIC_KEY`, `LOCALRAMP_SECRET_KEY`; top-ups in money history need `LOCALRAMP_WEBHOOK_TOKEN` |
-| Top-ups in money history and their notifications (Onramper) | `ONRAMPER_WEBHOOKS_ENABLED`, `ONRAMPER_WEBHOOK_SECRET` (from Onramper) |
 | Browser push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` |
 | Photo and proof uploads in production | `CLOUDINARY_URL` (Cloudinary free plan); otherwise saved on the server's disk |
 
@@ -61,7 +58,7 @@ token from `/auth/admin/login`.
 | `users` | Profiles, privacy, notification preferences, connected accounts (one external account per identity), wallets, downloading your data, closing an account (§24, §11) |
 | `challenges` | Creation with approved penalty structures, locked rules documents and hashes, discovery and filters, private and members-only access, invite codes, joining, freezes, progress, leaderboards, lifecycle (§6–8, §12–13, §19–20) |
 | `verification` | Adapters, the verification engine, proof uploads and review, provider health and outages (§9, §10, §32) |
-| `payments` | Solana client, escrow worker, event indexer, wallet summary, claims, refunds, sponsorships, rent top-ups, Onramper links and webhooks for local currency (§16–18) |
+| `payments` | Solana client, escrow worker, event indexer, wallet summary, claims, refunds, sponsorships, rent top-ups, sending USDC (§16–18) |
 | `disputes` | Opening with evidence and images, the on-chain hold, moderator decisions (§21) |
 | `community` | Chat with replies, reactions, mentions, pins and announcements; reports; progress feed; live socket updates on `/live` (§12) |
 | `organizations` | Applications and verification, members and roles, invites, dashboard, announcements, CSV export (§14) |
@@ -79,7 +76,6 @@ token from `/auth/admin/login`.
 | Chain worker | 1–5 min | Creates escrows, writes results with the verifier key, resolves disputes, cancels, settles and finalizes |
 | Indexer | 30 s | Reads program events and confirms actions people signed in their own wallets |
 | Ranks, reminders | 10 / 30 min | Leaderboard positions and movement, "day closes soon" reminders |
-| Onramper | 1 min | Retries webhook events and notifications that failed (only with webhooks on) |
 
 ## Guarantees the code keeps
 

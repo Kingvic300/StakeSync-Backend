@@ -10,20 +10,11 @@ const safe = {
 };
 
 describe('production configuration', () => {
-  it('starts without any Onramper webhook settings (the widget links work alone)', () => {
-    expect(() => assertSafeEnv({ ...safe, ONRAMPER_API_KEY: 'pk_prod_x', ONRAMPER_SIGNING_KEY: 'pem' })).not.toThrow();
+  it('starts with safe settings', () => {
+    expect(() => assertSafeEnv(safe)).not.toThrow();
   });
 
-  it('needs the webhook secret only once webhooks are turned on', () => {
-    expect(() => assertSafeEnv({ ...safe, ONRAMPER_WEBHOOKS_ENABLED: 'true' })).toThrow(/ONRAMPER_WEBHOOK_SECRET/);
-    expect(() => assertSafeEnv({ ...safe, ONRAMPER_WEBHOOKS_ENABLED: 'true', ONRAMPER_WEBHOOK_SECRET: '  ' })).toThrow(/ONRAMPER_WEBHOOK_SECRET/);
-    expect(() => assertSafeEnv({ ...safe, ONRAMPER_WEBHOOKS_ENABLED: 'true', ONRAMPER_WEBHOOK_SECRET: 'secret' })).not.toThrow();
-  });
-
-  it('refuses sell webhooks or reconciliation without webhooks, and reconciliation without an API key', () => {
-    expect(() => assertSafeEnv({ ...safe, ONRAMPER_SELL_WEBHOOKS_ENABLED: 'true' })).toThrow(/ONRAMPER_WEBHOOKS_ENABLED/);
-    const on = { ...safe, ONRAMPER_WEBHOOKS_ENABLED: 'true', ONRAMPER_WEBHOOK_SECRET: 'secret' };
-    expect(() => assertSafeEnv({ ...on, ONRAMPER_RECONCILE_ENABLED: 'true' })).toThrow(/ONRAMPER_API_KEY/);
-    expect(() => assertSafeEnv({ ...on, ONRAMPER_RECONCILE_ENABLED: 'true', ONRAMPER_API_KEY: 'pk_prod_x' })).not.toThrow();
+  it('refuses a short JWT secret', () => {
+    expect(() => assertSafeEnv({ ...safe, JWT_SECRET: 'short' })).toThrow(/JWT_SECRET/);
   });
 });

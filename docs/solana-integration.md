@@ -590,11 +590,9 @@ The code in `src/modules/payments` implements all of the above. These are the ch
 3. **Rent top-ups.** Joining or sponsoring creates a small account whose rent the wallet pays.
    Wallets with no SOL get about 0.003 SOL from the platform first (`RentService`), at most
    `RENT_DRIPS_PER_DAY` times a day per wallet.
-4. **Local currency** goes through Onramper (`POST /payments/onramp`). It returns a signed,
-   single-use widget link where licensed on-ramps take cards, bank transfers or mobile money and
-   send USDC straight to the person's wallet. `mode: "sell"` cashes out to their bank the same way.
-   Onramper's webhooks record completed top-ups in money history; see [onramper.md](onramper.md).
-   Claims are one signature, and people are notified when money is ready.
+4. **Money in and out is USDC only.** People add money by sending USDC on Solana to their wallet
+   address, from an exchange or another wallet. They take it out with `POST /payments/send` to any
+   Solana address. Claims are one signature, and people are notified when money is ready.
 5. **Account rent is never returned**, because accounts aren't closed after claiming. That can be added in
    a later program version.
 

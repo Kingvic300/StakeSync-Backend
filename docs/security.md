@@ -38,9 +38,6 @@ What protects Stake-Sync, and what you still have to do when deploying.
 - **Uploads**: images only, size-capped, rejected above 40 megapixels (decompression bombs),
   and always re-encoded, which strips hidden payloads and location metadata.
 - **SQL**: all queries are parameterised.
-- **Webhooks** (Onramper) are accepted only with a valid HMAC-SHA256 signature over the exact
-  bytes received, compared in constant time. Bad signatures are refused and logged without the
-  body. Repeats are stored once, and a completed top-up is never reversed by a later event.
 - **Rate limits** per signed-in person, or per IP when signed out. `TRUST_PROXY` must match your
   hosting so `X-Forwarded-For` can't be spoofed.
 - **Slow clients** are dropped (20 s for headers, 60 s per request); socket messages are capped at 64 KB.

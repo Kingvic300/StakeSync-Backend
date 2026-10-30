@@ -13,7 +13,6 @@ import {
   Setting,
   SponsorContribution,
 } from '../modules/payments/entities/payment.entities.js';
-import { OnrampEvent, OnrampSession, OnrampTransaction } from '../modules/payments/entities/onramp.entities.js';
 import { Achievement, ReputationRecord } from '../modules/reputation/entities/reputation.entities.js';
 import { RiskFlag, RiskSignal } from '../modules/risk/entities/risk.entities.js';
 import { ConnectedAccount, User, Wallet } from '../modules/users/entities/user.entities.js';
@@ -40,9 +39,6 @@ export const ENTITIES = [
   SponsorContribution,
   ChainEvent,
   Setting,
-  OnrampSession,
-  OnrampTransaction,
-  OnrampEvent,
   Message,
   Reaction,
   Report,

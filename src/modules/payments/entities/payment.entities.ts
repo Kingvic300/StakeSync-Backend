@@ -45,7 +45,7 @@ export class LedgerEntry extends BaseEntity {
   @Column({ type: 'varchar', length: 160 })
   ref: string;
 
-  /** Local-currency side of an Onramper top-up or cash-out, for display. */
+  /** Local-currency side of a past on-ramp top-up or cash-out, for display. */
   @Column({ type: 'numeric', precision: 24, scale: 8, nullable: true })
   fiatAmount: string | null;
 
@@ -56,7 +56,7 @@ export class LedgerEntry extends BaseEntity {
   @Column({ type: 'varchar', length: 300, nullable: true })
   detail: string | null;
 
-  /** The provider's reference (Onramper transaction id), for support. */
+  /** The provider's reference for a past on-ramp transaction, for support. */
   @Column({ type: 'varchar', length: 64, nullable: true })
   externalRef: string | null;
 }

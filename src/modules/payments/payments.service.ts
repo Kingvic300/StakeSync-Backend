@@ -1,9 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { In, IsNull, LessThan, Not, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type MoneyEvent } from '../../common/events.js';
@@ -15,17 +14,10 @@ import { Challenge, Participant } from '../challenges/entities/challenge.entitie
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User, Wallet } from '../users/entities/user.entities.js';
 import { ChainWorkerService } from './chain-worker.service.js';
-import { OnrampSession } from './entities/onramp.entities.js';
-import { minimumIn, usdRate } from './fx.js';
-import { LocalRampService } from './localramp.service.js';
 import { LedgerEntry, SponsorContribution, type LedgerKind } from './entities/payment.entities.js';
-import { OnrampService } from './onramp.service.js';
 import { chainFailure } from './solana/chain-errors.js';
 import { RentService } from './solana/rent.service.js';
 import { SolanaService } from './solana/solana.service.js';
-
-/** Smallest top-up in local currency, in US dollars. */
-export const MIN_DEPOSIT_USD = 3;
 
 const KIND_LABEL: Record<LedgerKind, string> = {
   stake_deposited: 'Stake deposited',
@@ -45,9 +37,6 @@ const KIND_LABEL: Record<LedgerKind, string> = {
 
 @Injectable()
 export class PaymentsService {
-  private readonly appUrl: string;
-  private readonly provider: 'localramp' | 'onramper';
-
   constructor(
     @InjectRepository(Participant) private readonly participants: Repository<Participant>,
     @InjectRepository(Challenge) private readonly challenges: Repository<Challenge>,
@@ -56,21 +45,14 @@ export class PaymentsService {
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
     @InjectRepository(SponsorContribution) private readonly sponsors: Repository<SponsorContribution>,
     @InjectRepository(OrgMember) private readonly members: Repository<OrgMember>,
-    @InjectRepository(OnrampSession) private readonly onrampSessions: Repository<OnrampSession>,
     private readonly solana: SolanaService,
     private readonly rent: RentService,
     private readonly worker: ChainWorkerService,
     private readonly challengesService: ChallengesService,
-    private readonly onramp: OnrampService,
-    private readonly localramp: LocalRampService,
     private readonly settings: SettingsService,
     private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
-    config: ConfigService,
-  ) {
-    this.appUrl = config.get('appUrl')!;
-    this.provider = config.get<'localramp' | 'onramper'>('onrampProvider') ?? 'onramper';
-  }
+  ) {}
 
   // ---------- wallet (PRD §16, §18) ----------
 
@@ -113,7 +95,6 @@ export class PaymentsService {
           amount: toUsd(p.claimable),
           kind: p.challenge!.status === 'cancelled' ? 'refund' : 'claim',
         })),
-      localCurrency: this.onramp.enabled,
       /** Welcome credits: only credit challenges take them, and they can't be withdrawn. */
       credits: { balance: toUsd(creditBalance), locked: toUsd(creditsLocked) },
     };
@@ -290,13 +271,6 @@ export class PaymentsService {
     });
   }
 
-  // ---------- local currency in and out (Onramper) ----------
-
-  /**
-   * A signed link to buy USDC with local currency (cards, bank transfer, mobile money) straight
-   * into the person's own wallet, or to sell it back to their bank. Licensed on-ramps do the
-   * conversion and identity checks; Stake-Sync never holds the money.
-   */
   // ---------- sending USDC to another wallet ----------
 
   /**
@@ -347,36 +321,5 @@ export class PaymentsService {
     if (!ok) throw new AppError('transfer_mismatch', 'We couldn’t match that transaction to this transfer. If money left your wallet, contact support with the transaction link.');
     await this.ledger.update({ id: row.id }, { status: 'confirmed', signature });
     return { status: 'sent' as const };
-  }
-
-  /** The minimum top-up in `fiat`, or null when we can't get a rate right now. */
-  async minimumDeposit(fiat: string) {
-    const rate = await usdRate(fiat);
-    return { fiat: fiat.toUpperCase(), usd: MIN_DEPOSIT_USD, amount: rate ? minimumIn(MIN_DEPOSIT_USD, rate) : null };
-  }
-
-  async onrampLink(userId: string, mode: 'buy' | 'sell', fiat?: string, amount?: number) {
-    if (mode === 'buy' && amount !== undefined) {
-      const min = await this.minimumDeposit(fiat ?? 'NGN');
-      if (min.amount && amount < min.amount) {
-        throw new AppError('below_minimum', `The smallest amount you can add is ${min.amount.toLocaleString('en')} ${min.fiat} (about $${MIN_DEPOSIT_USD}).`);
-      }
-    }
-    const user = await this.users.findOneByOrFail({ id: userId });
-    if (user.status !== 'active') throw forbidden('Your account is under review, so adding money is paused. Email stakesync2@gmail.com.');
-    const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
-    if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
-    // A random reference for this link. Onramper sends it back in its webhooks, which is how the
-    // transaction finds this person and wallet; it reveals nothing about them on its own.
-    const partnerContext = `ss_${randomBytes(18).toString('base64url')}`;
-    // LocalRamp opens as a pop-up in the app; Onramper as a signed page we redirect to.
-    const result =
-      this.provider === 'localramp'
-        ? { provider: 'localramp' as const, reference: partnerContext, widget: this.localramp.widget({ mode, reference: partnerContext, wallet: wallet.address, fiat: fiat ?? 'NGN', amount, email: user.email }) }
-        : { provider: 'onramper' as const, ...this.onramp.widgetUrl({ mode, wallet: wallet.address, partnerContext, fiat, amount, returnUrl: `${this.appUrl}/wallet?onramp=${mode}` }) };
-    await this.onrampSessions.save(
-      this.onrampSessions.create({ userId, walletAddress: wallet.address, mode, partnerContext, fiatCurrency: fiat?.toUpperCase() ?? null, requestedAmount: amount?.toFixed(2) ?? null }),
-    );
-    return result;
   }
 }
