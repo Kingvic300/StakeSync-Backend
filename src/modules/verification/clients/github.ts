@@ -1,4 +1,12 @@
-import { fetchJson } from '../../../common/http.js';
+import { fetchJson, ProviderAuthError } from '../../../common/http.js';
+
+/**
+ * One repo we can't read doesn't fail the whole check: deleted or made private (404, 409), or
+ * blocked by its organization's SSO or OAuth app policy (403 while the token itself is fine).
+ */
+function skippable(e: unknown) {
+  return (e instanceof ProviderAuthError && e.status === 403) || (e instanceof Error && /HTTP (404|409)/.test(e.message));
+}
 
 // GitHub's API is free: 5,000 requests an hour per connected user token.
 const headers = (token: string) => ({
@@ -72,15 +80,17 @@ export async function qualifyingCommits(token: string, login: string, from: Date
       `https://api.github.com/repos/${repo}/commits?${new URLSearchParams({ author: login, since: from.toISOString(), until: to.toISOString(), per_page: '20' })}`,
       { headers: headers(token), provider: 'github' },
     ).catch((e: unknown) => {
-      // A repo that was deleted or made private since doesn't fail the whole check.
-      if (e instanceof Error && /HTTP (404|409)/.test(e.message)) return [];
+      if (skippable(e)) return [];
       throw e;
     });
     for (const c of list.filter((c) => c.parents.length <= 1).slice(0, 8)) {
       const detail = await fetchJson<{ stats?: { additions: number; deletions: number }; files?: { changes: number; filename: string }[] }>(
         `https://api.github.com/repos/${repo}/commits/${c.sha}`,
         { headers: headers(token), provider: 'github' },
-      );
+      ).catch((e: unknown) => {
+        if (skippable(e)) return { files: [] };
+        throw e;
+      });
       // Lockfiles and generated files don't count toward "meaningful" changes.
       const changed = (detail.files ?? [])
         .filter((f) => !/(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|.*\.min\.(js|css))$/.test(f.filename) && fileCounts(f.filename, filter))

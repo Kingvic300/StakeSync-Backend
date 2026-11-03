@@ -3,8 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Not, Repository } from 'typeorm';
-import { Events, type ChallengeEvent, type PeriodDecidedEvent } from '../../common/events.js';
+import { In, IsNull, Like, Not, Repository } from 'typeorm';
+import { Events, type AccountRefreshedEvent, type ChallengeEvent, type LinkedEvent, type PeriodDecidedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { ProviderAuthError, ProviderUnavailable } from '../../common/http.js';
 import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
 import { CryptoService } from '../../core/crypto.service.js';
@@ -30,6 +30,8 @@ import { ProviderHealthService } from './provider-health.service.js';
 import { errMsg } from '../../common/errors.js';
 
 const MIN = 60_000;
+/** Start of the detail on a day failed only because the connection stopped working (see checkDay). Straight apostrophe: older rows use it. */
+const NO_CONNECTION = "We couldn't check this day because your";
 const BACKOFF = [10, 30, 60, 120, 240, 480].map((m) => m * MIN);
 const MAX_JOBS_PER_TICK = 300;
 
@@ -151,7 +153,7 @@ export class VerificationService {
       const first = row.firstUnavailableAt ?? now;
       if (now.getTime() - first.getTime() >= this.graceMs) {
         // A revoked connection is the person's to fix, so it can be disputed; an outage is excused.
-        if (combined.auth) return this.decide(c, p, row, 'failed', `We couldn't check this day because your ${PROVIDER_LABELS[row.provider]} connection was removed. Dispute it if you did the work.`, {});
+        if (combined.auth) return this.decide(c, p, row, 'failed', `${NO_CONNECTION} ${PROVIDER_LABELS[row.provider]} connection stopped working. Reconnect it and we’ll check again, or dispute it if you did the work.`, {});
         return this.decide(c, p, row, 'excused', `${PROVIDER_LABELS[row.provider]} couldn't be reached`, { reason: combined.reason });
       }
       return this.save(row, {
@@ -436,6 +438,44 @@ export class VerificationService {
     const rows = res.protectedIds.length ? await this.verifications.findBy({ id: In(res.protectedIds) }) : [];
     for (const pid of new Set(rows.map((r) => r.participantId))) await this.recount(pid);
     return { id: res.incident.id, provider: res.incident.provider, startsAt: res.incident.startsAt, endsAt: res.incident.endsAt, protected: rows.length };
+  }
+
+  // ---------- reconnecting ----------
+
+  @OnEvent(Events.AccountLinked, { async: true, promisify: true })
+  onLinked(e: LinkedEvent) {
+    return this.recheckAfterReconnect(e.userId, e.provider);
+  }
+
+  @OnEvent(Events.AccountRefreshed, { async: true, promisify: true })
+  onRefreshed(e: AccountRefreshedEvent) {
+    return this.recheckAfterReconnect(e.userId, e.provider);
+  }
+
+  /** Solana challenges check the person's linked wallet, so linking one counts as reconnecting. */
+  @OnEvent(Events.WalletLinked, { async: true, promisify: true })
+  onWallet(e: WalletLinkedEvent) {
+    return e.kind === 'external' ? this.recheckAfterReconnect(e.userId, 'solana') : undefined;
+  }
+
+  /**
+   * After a reconnect, every past day that waited on the connection gets checked again straight
+   * away: days still waiting, and days failed only because we couldn't check them. A failed day
+   * already recorded on-chain stays failed; disputes handle those.
+   */
+  async recheckAfterReconnect(userId: string, provider: string) {
+    const ps = await this.participants.find({ where: { userId, status: In(['active', 'failed']), settled: false }, relations: { challenge: true } });
+    const ids = ps.filter((p) => ['live', 'settling'].includes(p.challenge!.status) && p.challenge!.providers.includes(provider as ProviderKey)).map((p) => p.id);
+    if (!ids.length) return;
+    const fresh = { nextAttemptAt: null, firstUnavailableAt: null, attempts: 0 };
+    await this.verifications.update({ participantId: In(ids), state: 'unavailable' }, fresh);
+    const reopened = await this.verifications.update(
+      { participantId: In(ids), state: 'failed', detail: Like(`${NO_CONNECTION}%`), chainStatus: In(['queued', 'none']) },
+      { ...fresh, state: 'pending', detail: 'Checking again now that you’ve reconnected', decidedAt: null, chainOutcome: null, chainStatus: 'none', chainError: null },
+    );
+    if (reopened.affected) for (const id of ids) await this.recount(id);
+    this.log.log(`Rechecking ${provider} days for ${userId} after reconnect (${reopened.affected ?? 0} reopened)`);
+    void this.tick();
   }
 
   // ---------- start-of-challenge snapshot ----------

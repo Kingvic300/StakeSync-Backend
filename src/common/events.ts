@@ -4,6 +4,8 @@
 export const Events = {
   UserSignedUp: 'user.signed_up',
   AccountLinked: 'account.linked',
+  /** Fresh tokens for an account that was already linked (signing in with it again) */
+  AccountRefreshed: 'account.refreshed',
   WalletLinked: 'wallet.linked',
   ChallengeCreated: 'challenge.created',
   ChallengeStarted: 'challenge.started',
@@ -51,6 +53,11 @@ export interface LinkedEvent {
   provider: string;
   externalId: string;
   externalCreatedAt?: Date | null;
+}
+
+export interface AccountRefreshedEvent {
+  userId: string;
+  provider: string;
 }
 
 export interface WalletLinkedEvent {

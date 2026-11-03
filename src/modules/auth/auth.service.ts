@@ -17,7 +17,7 @@ import {
   totpStep,
 } from '../../common/crypto.js';
 import { AppError, forbidden } from '../../common/errors.js';
-import { Events, type UserEvent } from '../../common/events.js';
+import { Events, type AccountRefreshedEvent, type UserEvent } from '../../common/events.js';
 import { CryptoService } from '../../core/crypto.service.js';
 import { assertStrongPassword } from '../../common/password-policy.js';
 import { TERMS_VERSION } from '../../common/terms.js';
@@ -248,7 +248,24 @@ export class AuthService {
       await this.users.update({ id: user.id }, { emailVerifiedAt: new Date() });
     }
     if (!existing) await this.link(user.id, profile);
+    // GitHub keeps only the newest 10 tokens per person and app, so signing in again can revoke the
+    // stored one. Keep the newest so day checks don't fail with "Reconnect GitHub".
+    else await this.refreshTokens(existing.id, user.id, profile);
     return { ...(await this.issue(user, ctx)), created, redirect: data.redirect };
+  }
+
+  private async refreshTokens(connectionId: string, userId: string, p: OAuthProfile) {
+    await this.connections.update(
+      { id: connectionId },
+      {
+        accessToken: this.crypto.seal(p.accessToken),
+        refreshToken: p.refreshToken ? this.crypto.seal(p.refreshToken) : null,
+        tokenExpiresAt: p.expiresAt,
+        scopes: p.scopes,
+        status: 'active',
+      },
+    );
+    this.events.emit(Events.AccountRefreshed, { userId, provider: p.provider } satisfies AccountRefreshedEvent);
   }
 
   /** Stores the connection with its tokens encrypted. Uniqueness rules live in UsersService. */
