@@ -20,7 +20,7 @@ interface TokenPayload {
 }
 
 export function bearer(req: Pick<Request, 'headers'>) {
-  const h = req.headers.authorization;
+  const h = req.headers?.authorization;
   return h?.startsWith('Bearer ') ? h.slice(7) : undefined;
 }
 

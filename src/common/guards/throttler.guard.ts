@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { type ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { InjectThrottlerOptions, InjectThrottlerStorage, ThrottlerGuard, type ThrottlerModuleOptions, type ThrottlerStorage } from '@nestjs/throttler';
@@ -18,6 +18,14 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     private readonly jwt: JwtService,
   ) {
     super(options, storage, reflector);
+  }
+
+  /**
+   * HTTP only. Global guards also run on WebSocket messages, where there's no request or response,
+   * so the throttler would crash reading headers. The gateway checks its own token on connect.
+   */
+  protected override async shouldSkip(context: ExecutionContext) {
+    return context.getType() !== 'http';
   }
 
   protected override async getTracker(req: Record<string, unknown>) {
