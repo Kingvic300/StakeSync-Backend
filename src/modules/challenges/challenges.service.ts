@@ -16,12 +16,13 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { Organization, OrgMember } from '../organizations/entities/organization.entities.js';
 import { ConnectedAccount, User } from '../users/entities/user.entities.js';
 import type { CreateChallengeDto, ListChallengesQuery } from './dto/challenge.dto.js';
-import { Challenge, ChallengeRule, Participant, type VerificationConfig, type VerificationLevel } from './entities/challenge.entities.js';
+import { Challenge, ChallengeRule, Participant, type ReadingConfig, type VerificationConfig, type VerificationLevel } from './entities/challenge.entities.js';
 import { TERMS_VERSION } from '../../common/terms.js';
 import { rulesDocument } from './rules.js';
 import { sanitizeVerificationConfig } from './verification-config.js';
 import { zonedMidnight } from './schedule.js';
 import { leetcodeQuestion } from '../verification/clients/leetcode.js';
+import { ReadingBook } from '../reading/reading.entities.js';
 import { steamEnabled } from '../verification/clients/steam.js';
 import { twitchEnabled } from '../verification/clients/twitch.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
@@ -56,6 +57,15 @@ function defaultConfig(c: CreateChallengeDto): VerificationConfig {
     if (p === 'camera') out.camera = { exercise: 'pushups', reps: 100, ...given.camera };
     if (p === 'health') out.health = { metric: c.mode === 'count' ? 'distance' : 'steps', threshold: c.mode === 'count' ? 1000 : 10_000, ...given.health };
     if (p === 'photo') out.photo = { instructions: 'Show today’s progress clearly', ...given.photo };
+    if (p === 'reading') {
+      if (!given.reading) throw new AppError('invalid_verification', 'Upload the book and set the pages for each day.');
+      if (c.mode !== 'days') throw new AppError('invalid_verification', 'Reading challenges run day by day.');
+      if (given.reading.plan.length !== c.duration) throw new AppError('invalid_verification', `The reading plan has ${given.reading.plan.length} days but the challenge runs ${c.duration}. Set pages for every day.`);
+      if (given.reading.questions && given.reading.questions.length !== c.duration) {
+        throw new AppError('invalid_verification', `Questions are set for ${given.reading.questions.length} days but the challenge runs ${c.duration}. Write questions for every day.`);
+      }
+      out.reading = given.reading;
+    }
   }
   const sched = out.leetcode?.schedule;
   if (sched && c.mode === 'days' && sched.length !== c.duration) {
@@ -108,6 +118,7 @@ export class ChallengesService {
     private readonly audit: AuditService,
     private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
+    @InjectRepository(ReadingBook) private readonly books: Repository<ReadingBook>,
   ) {}
 
   // ---------- creation (PRD §8) ----------
@@ -126,6 +137,9 @@ export class ChallengesService {
     const startsAt = zonedMidnight(dto.start, tz);
     if (startsAt.getTime() < Date.now() + 2 * 3600_000) throw new AppError('start_too_soon', 'Pick a start date at least a few hours from now, so people have time to join.');
     if (startsAt.getTime() > Date.now() + 180 * DAY * 1000) throw new AppError('start_too_far', 'Pick a start date within the next six months.');
+    if (dto.providers.includes('reading') && startsAt.getTime() < Date.now() + DAY * 1000) {
+      throw new AppError('start_too_soon', 'Reading challenges have to be created at least a day before they start, so everyone can get the book ready. Pick a later start date.');
+    }
     if (dto.duration > limits.maxDurationDays) throw new AppError('too_long', `Challenges can run for up to ${limits.maxDurationDays} days.`);
 
     // Stakes
@@ -160,6 +174,7 @@ export class ChallengesService {
     if (!days && !dto.target) throw new AppError('invalid_requirement', 'Set a target to reach.');
     if (dto.freeze && !days) throw new AppError('invalid_freeze', 'Freezes only apply to day-by-day challenges.');
     const cfg = defaultConfig(dto);
+    if (cfg.reading) await this.attachBook(cfg.reading, user.id);
     const primary = dto.providers[0];
 
     // Count mode maps onto the escrow as daily periods where only the final result is recorded,
@@ -215,6 +230,19 @@ export class ChallengesService {
       status: onChain ? 'pending_chain' : 'open',
 
     } satisfies Partial<Challenge>;
+  }
+
+  /** Fills in the book's title and length from the upload, and checks the plan fits the book. */
+  private async attachBook(r: ReadingConfig, userId: string) {
+    const book = await this.books.findOneBy({ id: r.bookId, ownerId: userId });
+    if (!book) throw new AppError('invalid_verification', 'Upload the book again: we couldn’t find it.');
+    const over = r.plan.findIndex(([, last]) => last > book.pageCount);
+    if (over >= 0) throw new AppError('invalid_verification', `Day ${over + 1} goes past the last page (${book.pageCount}).`);
+    if (r.quiz === 'ai' && book.textPages < Math.max(1, Math.floor(book.pageCount / 2))) {
+      throw new AppError('invalid_verification', 'This book has little selectable text (it may be scanned), so AI can’t write its quizzes. Write the questions yourself.');
+    }
+    r.bookTitle = book.title;
+    r.pageCount = book.pageCount;
   }
 
   async create(userId: string, dto: CreateChallengeDto) {
@@ -318,7 +346,7 @@ export class ChallengesService {
       viewerId ? this.canManage(c, viewerId) : false,
       viewerId ? this.participants.existsBy({ challengeId: c.id, userId: viewerId }) : false,
     ]);
-    return challengeView(c, creator, org, { showInvite: manage || (member && c.privacy !== 'public') || c.privacy === 'public' });
+    return challengeView(c, creator, org, { hostView: manage, showInvite: manage || (member && c.privacy !== 'public') || c.privacy === 'public' });
   }
 
   async views(list: Challenge[]) {
@@ -347,7 +375,7 @@ export class ChallengesService {
       viewerId ? this.participants.findOneBy({ challengeId: c.id, userId: viewerId }) : null,
       viewerId ? this.canManage(c, viewerId) : false,
     ]);
-    const view = challengeView(c, creator, org, { showInvite: manage || (Boolean(me) && c.privacy !== 'public') || c.privacy === 'public' });
+    const view = challengeView(c, creator, org, { hostView: manage, showInvite: manage || (Boolean(me) && c.privacy !== 'public') || c.privacy === 'public' });
     return { ...view, joined: Boolean(me && me.status !== 'pending'), joinPending: me?.status === 'pending', canManage: manage };
   }
 

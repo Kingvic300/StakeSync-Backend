@@ -18,6 +18,9 @@ export interface NotificationPrefs {
   muted: string[];
 }
 
+/** Colour themes people can pick for their profile. */
+export const PROFILE_THEMES = ['ink', 'cobalt', 'forest', 'sunset', 'plum', 'rose', 'ocean', 'gold'] as const;
+
 @Entity('users')
 export class User extends BaseEntity {
   @Index({ unique: true })
@@ -46,6 +49,10 @@ export class User extends BaseEntity {
 
   @Column({ type: 'varchar', length: 280, default: '' })
   bio: string;
+
+  /** Colour theme of the public profile (see PROFILE_THEMES). */
+  @Column({ type: 'varchar', length: 12, default: 'ink' })
+  profileTheme: string;
 
   @Column({ type: 'varchar', length: 64, default: 'Africa/Lagos' })
   timezone: string;

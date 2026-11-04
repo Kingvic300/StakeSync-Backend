@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest';
+import { publicConfig, sanitizeVerificationConfig } from '../challenges/verification-config.js';
+import { ReadingAdapter } from '../verification/adapters/proof.adapters.js';
+import type { AdapterContext } from '../verification/adapters/adapter.js';
+import { bookFormat, paginate, titleFromName } from './books.js';
+
+const bookId = '0b6f4d2a-5f0e-4a51-9c1e-2b7e2f0c9a11';
+const q = { q: 'Who wrote it?', options: ['Ada', 'Grace'], answer: 1 };
+
+describe('reading settings', () => {
+  it('keeps a valid plan and fills defaults', () => {
+    const c = sanitizeVerificationConfig({ reading: { bookId, plan: [[1, 10], [11, 20]] } });
+    expect(c.reading).toMatchObject({ plan: [[1, 10], [11, 20]], minMinutes: 30, quiz: 'ai', passPercent: 60, attempts: 2, questionsPerDay: 5 });
+    expect(c.reading?.questions).toBeUndefined();
+  });
+
+  it('rejects broken plans and questions', () => {
+    expect(() => sanitizeVerificationConfig({ reading: { plan: [[1, 2]] } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ reading: { bookId, plan: [[5, 2]] } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ reading: { bookId, plan: [[1, 2]], quiz: 'host' } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ reading: { bookId, plan: [[1, 2]], quiz: 'host', questions: [[{ ...q, answer: 5 }]] } })).toThrow();
+    expect(() => sanitizeVerificationConfig({ reading: { bookId, plan: [[1, 2]], quiz: 'host', questions: [[{ ...q, options: ['Ada', 'ada'] }]] } })).toThrow();
+  });
+
+  it('hides host answers from the public settings', () => {
+    const c = sanitizeVerificationConfig({ reading: { bookId, plan: [[1, 2]], quiz: 'host', questions: [[q]] } });
+    expect(c.reading?.questions).toHaveLength(1);
+    expect(publicConfig(c).reading?.questions).toBeUndefined();
+    expect(JSON.stringify(publicConfig(c))).not.toContain('Grace');
+  });
+});
+
+describe('books', () => {
+  it('detects formats from content', () => {
+    expect(bookFormat(Buffer.from('%PDF-1.7 …'), 'x.bin')).toBe('pdf');
+    expect(bookFormat(Buffer.from('hello'), 'notes.md')).toBe('md');
+    expect(() => bookFormat(Buffer.from('hello'), 'virus.exe')).toThrow();
+    expect(() => bookFormat(Buffer.from([0x68, 0, 0x69]), 'fake.txt')).toThrow();
+  });
+
+  it('splits long text into pages at paragraph breaks', () => {
+    const para = 'word '.repeat(100).trim();
+    const pages = paginate(Array.from({ length: 20 }, () => para).join('\n\n'));
+    expect(pages.length).toBeGreaterThan(5);
+    expect(pages.every((p) => p.length <= 1900)).toBe(true);
+    expect(pages.join(' ').split('word').length - 1).toBe(2000);
+  });
+
+  it('makes a title from the file name', () => {
+    expect(titleFromName('atomic_habits-v2.pdf')).toBe('Atomic habits v2');
+  });
+});
+
+describe('ReadingAdapter', () => {
+  const to = new Date('2026-11-05T00:00:00Z');
+  const ctx = (proofs: unknown[], now: Date) => ({ proofs, now, to }) as unknown as AdapterContext;
+  const a = new ReadingAdapter();
+
+  it('verifies a passed quiz, fails a failed one, waits during the day', async () => {
+    expect((await a.day(ctx([{ status: 'auto_approved', note: 'Pages 1–10', durationSec: 1800, value: 80, payload: {} }], to))).outcome).toBe('verified');
+    expect((await a.day(ctx([{ status: 'rejected', reviewReason: 'Quiz score 40%', payload: {} }], to))).outcome).toBe('failed');
+    expect((await a.day(ctx([], new Date(to.getTime() - 3600_000)))).outcome).toBe('waiting');
+    expect((await a.day(ctx([], to))).outcome).toBe('failed');
+  });
+});

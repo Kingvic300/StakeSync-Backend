@@ -24,6 +24,7 @@ export const PROVIDER_LABELS: Record<ProviderKey | 'google' | PostPlatform, stri
   camera: 'Camera',
   health: 'Health',
   photo: 'Photo',
+  reading: 'Reading',
   google: 'Google',
 };
 

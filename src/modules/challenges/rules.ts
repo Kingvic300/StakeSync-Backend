@@ -2,6 +2,7 @@ import { sha256Hex } from '../../common/crypto.js';
 import { toUsd } from '../../common/money.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
 import type { Challenge } from './entities/challenge.entities.js';
+import { publicConfig } from './verification-config.js';
 
 function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
@@ -62,7 +63,7 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
     privacy: c.privacy,
     participantLimit: c.participantLimit,
     requirement: c.requirement,
-    verification: { providers: c.providers.map((p) => PROVIDER_LABELS[p]), settings: c.verificationConfig },
+    verification: { providers: c.providers.map((p) => PROVIDER_LABELS[p]), settings: publicConfig(c.verificationConfig) },
     schedule: {
       startsAt: c.startsAt.toISOString(),
       endsAt: c.endsAt.toISOString(),

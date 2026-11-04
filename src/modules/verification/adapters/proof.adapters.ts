@@ -145,3 +145,26 @@ export class CheckinAdapter implements VerificationAdapter {
     return { total: days, detail: plural(days, 'day') + ' checked in' };
   }
 }
+
+/** A day's pages read in the app for long enough, then the quiz passed (see ReadingService). */
+@Injectable()
+export class ReadingAdapter implements VerificationAdapter {
+  readonly key = 'reading' as const;
+
+  async day(ctx: AdapterContext): Promise<DayResult> {
+    const ok = ctx.proofs.filter(accepted);
+    if (ok.length) {
+      const mins = Math.round((ok[0].durationSec ?? 0) / 60);
+      return { outcome: 'verified', detail: `${ok[0].note}, ${mins} minutes, quiz ${ok[0].value ?? 0}%`, units: 1, evidence: { reading: ok[0].payload } };
+    }
+    const rejected = ctx.proofs.find((p) => p.status === 'rejected');
+    if (rejected) return { outcome: 'failed', detail: rejected.reviewReason ?? 'Quiz not passed', evidence: { reading: rejected.payload } };
+    if (ctx.now.getTime() < ctx.to.getTime()) return { outcome: 'waiting', detail: 'Waiting for today’s reading and quiz' };
+    return { outcome: 'failed', detail: 'Today’s reading and quiz weren’t finished' };
+  }
+
+  async count(ctx: AdapterContext): Promise<CountResult> {
+    const n = ctx.proofs.filter(accepted).length;
+    return { total: n, detail: plural(n, 'reading day') };
+  }
+}

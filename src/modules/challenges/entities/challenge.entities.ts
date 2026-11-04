@@ -2,7 +2,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne, type Relation, Unique } f
 import { BaseEntity } from '../../../common/base.entity.js';
 import { bigintColumn } from '../../../common/money.js';
 
-export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'post', 'friends', 'checkin', 'youtube', 'twitch', 'steam', 'todoist', 'camera', 'health', 'photo'] as const;
+export const PROVIDERS = ['github', 'solana', 'leetcode', 'codeforces', 'wakatime', 'duolingo', 'chesscom', 'lichess', 'post', 'friends', 'checkin', 'youtube', 'twitch', 'steam', 'todoist', 'camera', 'health', 'photo', 'reading'] as const;
 export type ProviderKey = (typeof PROVIDERS)[number];
 
 export const CATEGORIES = ['Coding', 'Web3', 'Fitness', 'Learning', 'Building', 'Writing', 'Content Creation', 'Productivity', 'Gaming', 'Languages', 'Social', 'Lifestyle'] as const;
@@ -80,8 +80,38 @@ export interface VerificationConfig {
   camera?: { exercise: 'pushups' | 'situps' | 'squats'; reps: number };
   health?: { metric: 'steps' | 'distance'; threshold: number };
   photo?: { instructions: string };
+  /** Read a set book in the app: pages per day, minutes of active reading, then a quiz. */
+  reading?: ReadingConfig;
   /** Extra rules the creator wrote, shown to everyone before they join (the verification matrix). */
   criteria?: Criterion[];
+}
+
+export interface QuizQuestion {
+  q: string;
+  options: string[];
+  /** Index of the correct option. Never sent to people taking the quiz. */
+  answer: number;
+}
+
+export interface ReadingConfig {
+  bookId: string;
+  /** Shown to people before they join */
+  bookTitle: string;
+  pageCount: number;
+  /** Pages per day, 1-based and inclusive: plan[day] = [first, last] */
+  plan: [number, number][];
+  /** Minutes of active reading needed each day */
+  minMinutes: number;
+  /** "host": the host wrote each day's questions. "ai": written from that day's pages when someone finishes reading. */
+  quiz: 'host' | 'ai';
+  /** Host questions per day. Removed from everything people can see (see publicConfig). */
+  questions?: QuizQuestion[][];
+  /** Questions per day when the AI writes them */
+  questionsPerDay: number;
+  /** Score needed to pass, in percent */
+  passPercent: number;
+  /** Tries at the quiz each day */
+  attempts: number;
 }
 
 export interface ChessConfig {

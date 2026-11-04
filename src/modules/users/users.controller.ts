@@ -8,7 +8,7 @@ import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
 import { AppError, notFound } from '../../common/errors.js';
 import { DataExportService } from './data-export.service.js';
 import { isAccountProvider, isPostPlatform, isProfileCodeProvider } from '../../common/providers.js';
-import type { ConnectionProvider } from './entities/user.entities.js';
+import { PROFILE_THEMES, type ConnectionProvider } from './entities/user.entities.js';
 import { UsersService } from './users.service.js';
 
 class PrivacyDto {
@@ -54,6 +54,10 @@ class UpdateMeDto {
   @IsString()
   @MaxLength(280)
   bio?: string;
+
+  @IsOptional()
+  @IsIn(PROFILE_THEMES)
+  profileTheme?: string;
 
   @IsOptional()
   @IsString()

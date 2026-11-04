@@ -6,6 +6,7 @@ import type { Organization } from '../organizations/entities/organization.entiti
 import type { Verification } from '../verification/entities/verification.entities.js';
 import type { Challenge, ChessConfig, Participant, ProviderKey, VerificationConfig } from './entities/challenge.entities.js';
 import { distributionText, disputeText, feesText } from './rules.js';
+import { publicConfig } from './verification-config.js';
 import { currentPeriod, localDate, periodEnd } from './schedule.js';
 
 type Person = Pick<User, 'name' | 'handle' | 'hue' | 'avatarUrl'>;
@@ -38,6 +39,7 @@ export function requirementText(provider: ProviderKey, cfg: VerificationConfig, 
       count: cfg.health?.metric === 'steps' ? 'steps' : 'kilometres walked or run',
     },
     photo: { days: 'An approved photo of your progress', count: 'approved progress photos' },
+    reading: { days: `${cfg.reading?.minMinutes ?? 30} minutes reading ${cfg.reading?.bookTitle || 'the book'} and passing the quiz`, count: 'reading days' },
   };
   return mode === 'days' ? `${t[provider].days} on at least ${required} of ${duration} days` : `${target} ${t[provider].count} in ${duration} days`;
 }
@@ -62,6 +64,7 @@ export function defaultUnit(provider: ProviderKey, cfg: VerificationConfig) {
     camera: { pushups: 'push-ups', situps: 'sit-ups', squats: 'squats' }[cfg.camera?.exercise ?? 'pushups'],
     health: cfg.health?.metric === 'steps' ? 'steps' : 'km',
     photo: 'photos',
+    reading: 'days',
   };
   return map[provider];
 }
@@ -97,7 +100,7 @@ export function publicStatus(c: Challenge) {
 }
 
 /** Everything PRD §7 says a challenge must show. */
-export function challengeView(c: Challenge, creator: Person, org: Organization | null, opts: { showInvite?: boolean } = {}) {
+export function challengeView(c: Challenge, creator: Person, org: Organization | null, opts: { showInvite?: boolean; hostView?: boolean } = {}) {
   const ladderPct = c.penaltiesBps.map((b) => b / 100);
   return {
     id: c.slug,
@@ -148,7 +151,8 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     settingUp: c.status === 'pending_chain',
     paused: Boolean(c.moderationHold),
     /** Everything that's checked, for the rules matrix people see before joining */
-    verification: c.verificationConfig,
+    // Hosts see their own quiz answers so they can edit them.
+    verification: opts.hostView ? c.verificationConfig : publicConfig(c.verificationConfig),
     exercise: c.verificationConfig.camera?.exercise,
     metric: c.verificationConfig.health?.metric,
     escrow: c.onChain ? { address: c.vaultPda, challengeAccount: c.challengePda } : null,

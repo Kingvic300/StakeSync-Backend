@@ -36,6 +36,7 @@ export interface UpdateProfile {
   name?: string;
   handle?: string;
   bio?: string;
+  profileTheme?: string;
   timezone?: string;
   interests?: string[];
   privacy?: Partial<PrivacySettings>;
@@ -114,6 +115,7 @@ export class UsersService {
       emailVerified: Boolean(u.emailVerifiedAt),
       hasPassword: Boolean(u.passwordHash),
       bio: u.bio,
+      profileTheme: u.profileTheme,
       timezone: u.timezone,
       interests: u.interests,
       fundingPreference: u.fundingPreference,
@@ -144,6 +146,7 @@ export class UsersService {
     }
     if (dto.name !== undefined) u.name = dto.name.trim();
     if (dto.bio !== undefined) u.bio = dto.bio.trim();
+    if (dto.profileTheme !== undefined) u.profileTheme = dto.profileTheme;
     if (dto.timezone !== undefined) {
       try {
         new Intl.DateTimeFormat('en', { timeZone: dto.timezone });
@@ -216,6 +219,7 @@ export class UsersService {
       person: this.person(u),
       private: false,
       bio: u.bio,
+      theme: u.profileTheme,
       score: u.score,
       joined: MONTH.format(u.createdAt),
       entered: parts.length,

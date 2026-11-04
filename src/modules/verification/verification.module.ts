@@ -5,7 +5,7 @@ import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
 import { DuolingoAdapter } from './adapters/duolingo.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
 import { LeetcodeAdapter } from './adapters/leetcode.adapter.js';
-import { CameraAdapter, CheckinAdapter, FriendsAdapter, HealthAdapter, PhotoAdapter, PostAdapter } from './adapters/proof.adapters.js';
+import { CameraAdapter, CheckinAdapter, FriendsAdapter, HealthAdapter, PhotoAdapter, PostAdapter, ReadingAdapter } from './adapters/proof.adapters.js';
 import { SolanaAdapter } from './adapters/solana.adapter.js';
 import { WakatimeAdapter } from './adapters/wakatime.adapter.js';
 import { IntegrationRequestsController, IntegrationRequestsService } from './integration-requests.js';
@@ -40,6 +40,7 @@ import { VerificationService } from './verification.service.js';
     TwitchAdapter,
     SteamAdapter,
     TodoistAdapter,
+    ReadingAdapter,
   ],
   exports: [VerificationService, ProofsService, ProviderHealthService, IntegrationRequestsService],
 })

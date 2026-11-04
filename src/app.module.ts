@@ -19,6 +19,8 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { OrganizationsModule } from './modules/organizations/organizations.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { SolanaModule } from './modules/payments/solana/solana.module.js';
+import { ReadingModule } from './modules/reading/reading.module.js';
+import { AssistantModule } from './modules/assistant/assistant.module.js';
 import { ReputationModule } from './modules/reputation/reputation.module.js';
 import { RiskModule } from './modules/risk/risk.module.js';
 import { UsersModule } from './modules/users/users.module.js';
@@ -52,6 +54,8 @@ import { VerificationModule } from './modules/verification/verification.module.j
     DisputesModule,
     ReputationModule,
     AdminModule,
+    ReadingModule,
+    AssistantModule,
   ],
   controllers: [AppController],
   providers: [

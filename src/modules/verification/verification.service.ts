@@ -22,7 +22,7 @@ import { CodeforcesAdapter } from './adapters/codeforces.adapter.js';
 import { DuolingoAdapter } from './adapters/duolingo.adapter.js';
 import { GithubAdapter } from './adapters/github.adapter.js';
 import { LeetcodeAdapter } from './adapters/leetcode.adapter.js';
-import { CameraAdapter, CheckinAdapter, FriendsAdapter, HealthAdapter, PhotoAdapter, PostAdapter } from './adapters/proof.adapters.js';
+import { CameraAdapter, CheckinAdapter, FriendsAdapter, HealthAdapter, PhotoAdapter, PostAdapter, ReadingAdapter } from './adapters/proof.adapters.js';
 import { SolanaAdapter } from './adapters/solana.adapter.js';
 import { WakatimeAdapter } from './adapters/wakatime.adapter.js';
 import { ProofSubmission, Verification, type ProofState } from './entities/verification.entities.js';
@@ -82,9 +82,10 @@ export class VerificationService {
     twitch: TwitchAdapter,
     steam: SteamAdapter,
     todoist: TodoistAdapter,
+    reading: ReadingAdapter,
   ) {
     this.adapters = new Map<ProviderKey, VerificationAdapter>(
-      [github, solana, leetcode, codeforces, wakatime, duolingo, chesscom, lichess, camera, healthAdapter, photo, post, friends, checkin, youtube, twitch, steam, todoist].map((a) => [a.key, a]),
+      [github, solana, leetcode, codeforces, wakatime, duolingo, chesscom, lichess, camera, healthAdapter, photo, post, friends, checkin, youtube, twitch, steam, todoist, reading].map((a) => [a.key, a]),
     );
     this.graceMs = (config.get<number>('verification.unavailableGraceHours') ?? 24) * 3600_000;
   }

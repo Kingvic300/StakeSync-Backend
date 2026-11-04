@@ -1,7 +1,7 @@
 import { PublicKey } from '@solana/web3.js';
 import { AppError } from '../../common/errors.js';
 import { POST_PLATFORMS, type PostPlatform } from '../verification/clients/posts.js';
-import type { VerificationConfig } from './entities/challenge.entities.js';
+import type { QuizQuestion, VerificationConfig } from './entities/challenge.entities.js';
 
 type Raw = Record<string, unknown>;
 
@@ -154,6 +154,25 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
     if (ph.instructions !== undefined && (typeof ph.instructions !== 'string' || ph.instructions.length > 300)) throw bad('Photo instructions must be under 300 characters');
     out.photo = { instructions: (ph.instructions as string | undefined)?.trim() || 'Show today’s progress clearly' };
   }
+  const rd = obj(c.reading);
+  if (rd) {
+    if (typeof rd.bookId !== 'string' || !/^[0-9a-f-]{36}$/i.test(rd.bookId)) throw bad('upload the book people will read');
+    const quiz = oneOf(rd.quiz, ['host', 'ai'] as const, 'Quiz questions') ?? 'ai';
+    out.reading = {
+      bookId: rd.bookId.toLowerCase(),
+      // Filled in from the uploaded book by ChallengesService.
+      bookTitle: '',
+      pageCount: 0,
+      plan: readingPlan(rd.plan),
+      minMinutes: int(rd.minMinutes, 5, 600, 'Minutes of reading a day') ?? 30,
+      quiz,
+      questions: quiz === 'host' ? quizSchedule(rd.questions) : undefined,
+      questionsPerDay: int(rd.questionsPerDay, 3, 10, 'Questions a day') ?? 5,
+      passPercent: int(rd.passPercent, 50, 100, 'Score to pass') ?? 60,
+      attempts: int(rd.attempts, 1, 3, 'Tries at the quiz') ?? 2,
+    };
+    if (!out.reading.questions) delete out.reading.questions;
+  }
   if (c.criteria !== undefined) {
     if (!Array.isArray(c.criteria) || c.criteria.length > 10) throw bad('add at most 10 extra rules');
     out.criteria = c.criteria.map((raw, i) => {
@@ -200,6 +219,44 @@ function problemSchedule(v: unknown) {
       return s;
     });
   });
+}
+
+/** Pages per day for a reading challenge: [first, last], 1-based. */
+function readingPlan(v: unknown): [number, number][] {
+  if (!Array.isArray(v) || !v.length || v.length > 366) throw bad('set the pages to read for each day');
+  return v.map((day, i) => {
+    if (!Array.isArray(day) || day.length !== 2 || !day.every((n) => Number.isInteger(n) && n >= 1 && n <= 20_000) || day[0] > day[1]) {
+      throw bad(`day ${i + 1} needs a first and last page`);
+    }
+    if (day[1] - day[0] >= 200) throw bad(`day ${i + 1} covers more than 200 pages`);
+    return [day[0], day[1]] as [number, number];
+  });
+}
+
+/** Host-written questions: 1 to 10 a day, 2 to 5 options each. */
+function quizSchedule(v: unknown): QuizQuestion[][] {
+  if (!Array.isArray(v) || !v.length || v.length > 366) throw bad('write the quiz questions for each day, or let AI write them');
+  return v.map((day, i) => {
+    if (!Array.isArray(day) || !day.length || day.length > 10) throw bad(`day ${i + 1} needs 1 to 10 questions`);
+    return day.map((raw, j) => {
+      const r = obj(raw) ?? {};
+      const what = `day ${i + 1}, question ${j + 1}`;
+      const q = typeof r.q === 'string' ? r.q.trim() : '';
+      if (q.length < 5 || q.length > 300) throw bad(`${what} needs 5 to 300 characters`);
+      const options = Array.isArray(r.options) ? r.options.map((o) => (typeof o === 'string' ? o.trim() : '')) : [];
+      if (options.length < 2 || options.length > 5 || options.some((o) => !o || o.length > 200)) throw bad(`${what} needs 2 to 5 answers of up to 200 characters`);
+      if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) throw bad(`${what} has the same answer twice`);
+      if (!Number.isInteger(r.answer) || (r.answer as number) < 0 || (r.answer as number) >= options.length) throw bad(`${what} needs a correct answer`);
+      return { q, options, answer: r.answer as number };
+    });
+  });
+}
+
+/** The settings people can see: host quiz answers removed. */
+export function publicConfig(cfg: VerificationConfig): VerificationConfig {
+  if (!cfg.reading?.questions) return cfg;
+  const { questions: _hidden, ...reading } = cfg.reading;
+  return { ...cfg, reading };
 }
 
 function list(v: unknown, max: number, pattern: RegExp, what: string, ok: (v: string) => boolean) {
