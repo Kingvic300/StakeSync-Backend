@@ -87,6 +87,15 @@ run('Welcome credits (e2e)', () => {
     expect(await creditsOf('bola')).toEqual({ balance: 100, locked: 0, cashable: 0 });
   });
 
+  it('finishes onboarding with every interest picked, so a refresh stays signed in', async () => {
+    const all = ['Coding', 'Web3', 'Fitness', 'Learning', 'Building', 'Writing', 'Content Creation', 'Productivity', 'Gaming', 'Languages', 'Social', 'Lifestyle'];
+    await request(http).patch('/api/me').set(as('host')).send({ fundingPreference: 'local', interests: all }).expect(200);
+    await request(http).patch('/api/me').set(as('host')).send({ onboarded: true }).expect(200);
+    const me = (await request(http).get('/api/me').set(as('host')).expect(200)).body;
+    expect(me.onboarded).toBe(true);
+    expect(me.interests).toHaveLength(12);
+  });
+
   it('keeps credit challenges off the escrow with the same fees as USDC', async () => {
     const r = await request(http).post('/api/challenges').set(as('host')).send(challenge('Credit Fees')).expect(201);
     expect(r.body).toMatchObject({ currency: 'credits', escrow: null, settingUp: false, fees: { joinPercent: 2, platformSharePercent: 60 } });

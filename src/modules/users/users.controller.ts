@@ -10,6 +10,7 @@ import { DataExportService } from './data-export.service.js';
 import { isAccountProvider, isPostPlatform, isProfileCodeProvider } from '../../common/providers.js';
 import { PROFILE_THEMES, type ConnectionProvider } from './entities/user.entities.js';
 import { UsersService } from './users.service.js';
+import { CATEGORIES } from '../challenges/entities/challenge.entities.js';
 
 class PrivacyDto {
   @IsOptional()
@@ -65,7 +66,8 @@ class UpdateMeDto {
 
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(8)
+  // Onboarding offers every category, so allow them all (unknown ones are dropped in the service).
+  @ArrayMaxSize(CATEGORIES.length)
   @IsString({ each: true })
   interests?: string[];
 
