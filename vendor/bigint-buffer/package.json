@@ -1,0 +1,8 @@
+{
+  "name": "bigint-buffer",
+  "version": "1.1.6-stakesync.0",
+  "description": "Pure-JS stand-in for bigint-buffer (no native code), so its toBigIntLE buffer overflow (GHSA-3gc7-fjrx-p6mg) can't happen. Same four functions.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "Apache-2.0"
+}
