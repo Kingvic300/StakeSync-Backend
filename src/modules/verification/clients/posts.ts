@@ -33,8 +33,35 @@ const badLink = () =>
   new AppError('bad_post_link', 'That doesn’t look like a link to a post on X, LinkedIn, Bluesky or TikTok. Open the post, tap Share, copy the link and paste it here.');
 const notPublic = (site: string) => new AppError('post_not_found', `We couldn’t open that ${site} post. Check that it’s public and not deleted, then try again.`);
 
+type LinkedInKind = 'activity' | 'ugcPost' | 'share';
+
+/**
+ * LinkedIn's share button often gives a short lnkd.in link. Follow its one redirect, and only
+ * accept it when it lands on linkedin.com.
+ */
+async function expandShortLink(raw: string): Promise<string> {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return raw;
+  }
+  if (u.hostname !== 'lnkd.in') return raw;
+  let res: Response;
+  try {
+    res = await fetch(u, { redirect: 'manual', headers: UA, signal: AbortSignal.timeout(10_000) });
+  } catch (e) {
+    throw new ProviderUnavailable('post', e instanceof Error ? e.message : 'network error');
+  }
+  const to = res.headers.get('location');
+  if (!to) throw notPublic('LinkedIn');
+  const target = new URL(to, u);
+  if (!/(^|\.)linkedin\.com$/.test(target.hostname)) throw badLink();
+  return target.toString();
+}
+
 /** Which platform a link is on, and the IDs in it. Throws a friendly error for anything else. */
-export function parsePostUrl(raw: string): { platform: PostPlatform; id: string; handle?: string } {
+export function parsePostUrl(raw: string): { platform: PostPlatform; id: string; handle?: string; kind?: LinkedInKind } {
   let u: URL;
   try {
     u = new URL(raw.trim());
@@ -48,8 +75,9 @@ export function parsePostUrl(raw: string): { platform: PostPlatform; id: string;
     return { platform: 'x', id: m[2], handle: m[1].toLowerCase() };
   }
   if (host === 'linkedin.com') {
-    m = path.match(/activity[-:](\d{15,25})/) ?? path.match(/urn:li:(?:activity|share|ugcPost):(\d{15,25})/);
-    if (m) return { platform: 'linkedin', id: m[1] };
+    // Share links use /posts/<name>_<words>-ugcPost-<id>-xxxx or -activity-<id>-; feed links use urn:li:<kind>:<id>.
+    m = path.match(/(activity|ugcPost|share)[-:](\d{15,25})/);
+    if (m) return { platform: 'linkedin', id: m[2], kind: m[1] as LinkedInKind };
   }
   if (host === 'bsky.app' && (m = path.match(/^\/profile\/([^/]+)\/post\/([a-z0-9]{8,20})/))) {
     return { platform: 'bluesky', id: m[2], handle: decodeURIComponent(m[1]).toLowerCase() };
@@ -79,7 +107,7 @@ const decode = (s: string) =>
 
 /** Reads a public post from its link. */
 export async function fetchPost(raw: string): Promise<PublicPost> {
-  const link = parsePostUrl(raw);
+  const link = parsePostUrl(await expandShortLink(raw));
   const missing = (e: unknown) => {
     if (e instanceof Error && /HTTP (400|404|410)/.test(e.message)) throw notPublic(PLATFORM_LABELS[link.platform]);
     throw e;
@@ -105,15 +133,17 @@ export async function fetchPost(raw: string): Promise<PublicPost> {
   }
 
   if (link.platform === 'linkedin') {
-    const html = await fetchText(`https://www.linkedin.com/embed/feed/update/urn:li:activity:${link.id}`, { headers: UA, provider: 'post' }).catch(missing);
+    const html = await fetchText(`https://www.linkedin.com/embed/feed/update/urn:li:${link.kind ?? 'activity'}:${link.id}`, { headers: UA, provider: 'post' }).catch(missing);
     const text = html.match(/data-test-id="main-feed-activity-embed-card__commentary"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? html.match(/commentary[^>]*>([\s\S]*?)<\/p>/)?.[1];
     const author = html.match(/linkedin\.com\/in\/([A-Za-z0-9_%-]{2,100})/)?.[1];
     if (text === undefined || !author) throw notPublic('LinkedIn');
     const vanity = decodeURIComponent(author).toLowerCase();
+    // One post has a ugcPost and an activity ID; keep the activity one so both links count as the same post.
+    const activity = link.kind === 'activity' ? link.id : (html.match(/urn:li:activity:(\d{15,25})/)?.[1] ?? link.id);
     return {
       platform: 'linkedin',
-      id: link.id,
-      url: `https://www.linkedin.com/feed/update/urn:li:activity:${link.id}/`,
+      id: activity,
+      url: `https://www.linkedin.com/feed/update/urn:li:activity:${activity}/`,
       author: vanity,
       authorId: vanity,
       text: decode(text),

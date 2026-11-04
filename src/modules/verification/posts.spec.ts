@@ -6,7 +6,13 @@ describe('post links', () => {
   it('reads the platform and IDs from share links', () => {
     expect(parsePostUrl('https://x.com/Ada_Codes/status/1585341984679469056?s=20')).toEqual({ platform: 'x', id: '1585341984679469056', handle: 'ada_codes' });
     expect(parsePostUrl('https://twitter.com/jack/status/20')).toMatchObject({ platform: 'x', id: '20' });
-    expect(parsePostUrl('https://www.linkedin.com/posts/mara-green42_100daysofcode-activity-6961478460645027840-f-UO')).toEqual({ platform: 'linkedin', id: '6961478460645027840' });
+    expect(parsePostUrl('https://www.linkedin.com/posts/mara-green42_100daysofcode-activity-6961478460645027840-f-UO')).toEqual({ platform: 'linkedin', id: '6961478460645027840', kind: 'activity' });
+    expect(parsePostUrl('https://www.linkedin.com/posts/victor-oladimeji-a5a68428b_most-of-us-ugcPost-7523816416664530944-w_3F/?utm_source=social_share_send')).toEqual({
+      platform: 'linkedin',
+      id: '7523816416664530944',
+      kind: 'ugcPost',
+    });
+    expect(parsePostUrl('https://www.linkedin.com/feed/update/urn:li:share:7523816416664530944/')).toMatchObject({ kind: 'share' });
     expect(parsePostUrl('https://www.linkedin.com/feed/update/urn:li:activity:6961478460645027840/')).toMatchObject({ platform: 'linkedin', id: '6961478460645027840' });
     expect(parsePostUrl('https://bsky.app/profile/ada.bsky.social/post/3mxyzdzx2dc2t')).toEqual({ platform: 'bluesky', id: '3mxyzdzx2dc2t', handle: 'ada.bsky.social' });
     expect(parsePostUrl('https://www.tiktok.com/@scout2015/video/6718335390845095173')).toMatchObject({ platform: 'tiktok', handle: 'scout2015' });
