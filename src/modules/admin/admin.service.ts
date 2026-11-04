@@ -91,6 +91,34 @@ export class AdminService {
     };
   }
 
+  /**
+   * Platform-wide totals for headers and chips. The list endpoints stop at 200 to 300 rows, so
+   * counting what they return would under-report once the platform grows.
+   */
+  async counts() {
+    const week = new Date(Date.now() - 7 * DAY);
+    const [byUser, newUsers, byChallenge, paused] = await Promise.all([
+      this.users.createQueryBuilder('u').select('u.status', 'status').addSelect('COUNT(*)::int', 'n').groupBy('u.status').getRawMany<{ status: string; n: number }>(),
+      this.users.count({ where: { createdAt: MoreThan(week), status: Not('closed') } }),
+      this.challenges.createQueryBuilder('c').select('c.status', 'status').addSelect('COUNT(*)::int', 'n').groupBy('c.status').getRawMany<{ status: string; n: number }>(),
+      this.challenges.countBy({ moderationHold: Not(IsNull()), status: In(['pending_chain', 'open', 'live', 'settling']) }),
+    ]);
+    const u = (s: string) => byUser.find((r) => r.status === s)?.n ?? 0;
+    const c = (s: string) => byChallenge.find((r) => r.status === s)?.n ?? 0;
+    return {
+      users: { total: u('active') + u('restricted') + u('suspended'), active: u('active'), restricted: u('restricted'), suspended: u('suspended'), newThisWeek: newUsers },
+      challenges: {
+        total: byChallenge.reduce((sum, r) => sum + r.n, 0),
+        open: c('pending_chain') + c('open'),
+        live: c('live'),
+        settling: c('settling'),
+        ended: c('ended'),
+        cancelled: c('cancelled'),
+        paused,
+      },
+    };
+  }
+
   // ---------- users ----------
 
   async listUsers(q?: string, status?: string) {

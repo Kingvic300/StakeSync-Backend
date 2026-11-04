@@ -213,6 +213,12 @@ export class AdminController {
     return this.admin.overview();
   }
 
+  @Admin()
+  @Get('counts')
+  counts() {
+    return this.admin.counts();
+  }
+
   // ---------- disputes ----------
 
   @Admin()
