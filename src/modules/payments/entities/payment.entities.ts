@@ -61,7 +61,7 @@ export class LedgerEntry extends BaseEntity {
   externalRef: string | null;
 }
 
-export type CreditKind = 'welcome' | 'staked' | 'payout' | 'refund';
+export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'payout' | 'refund';
 
 /**
  * Welcome credits: play money for credit challenges. Never withdrawable, sendable or mixed with

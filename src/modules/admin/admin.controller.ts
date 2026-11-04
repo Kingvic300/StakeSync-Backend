@@ -21,7 +21,7 @@ import {
 } from 'class-validator';
 import type { Response } from 'express';
 import { Admin, ADMIN_ROLES, CurrentUser, Public, type AdminRole, type AuthUser } from '../../common/auth.js';
-import { USDC } from '../../common/money.js';
+import { realMoneyEnabled, USDC } from '../../common/money.js';
 import { PROVIDERS, type ProviderKey } from '../challenges/entities/challenge.entities.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
 import { CommunityService } from '../community/community.service.js';
@@ -551,6 +551,8 @@ export class PlatformController {
       banner: await this.settings.get<string | null>('banner'),
       structures: await this.settings.structures(),
       fees: { joinPercent: f.joinBps / 100, platformSharePercent: f.forfeitBps / 100 },
+      /** False until mainnet: the apps show deposits and USDC stakes as coming soon. */
+      realMoney: realMoneyEnabled(),
     };
   }
 

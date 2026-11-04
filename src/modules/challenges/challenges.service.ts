@@ -6,7 +6,7 @@ import { randomCode } from '../../common/crypto.js';
 import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ChallengeEvent } from '../../common/events.js';
-import { toUnits, USDC } from '../../common/money.js';
+import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, USDC } from '../../common/money.js';
 import { ladderBps } from '../../common/settlement-math.js';
 import { AuditService } from '../../core/audit.service.js';
 import { SettingsService } from '../../core/settings.service.js';
@@ -188,6 +188,7 @@ export class ChallengesService {
     const freezePeriods = days && dto.freeze ? (dto.freezeDays ?? 2) : 0;
     // Credit stakes never touch the escrow.
     const onChain = !credits && (dto.stakeMode !== 'none' || pledge > 0n);
+    if (onChain && !realMoneyEnabled()) throw new AppError('real_money_off', REAL_MONEY_OFF, HttpStatus.FORBIDDEN);
 
     return {
       title: dto.title.trim(),
@@ -224,8 +225,8 @@ export class ChallengesService {
       difficulty: dto.difficulty ?? (dto.duration <= 14 ? 'Hard' : 'Steady'),
       verificationLevel: levelFor(credits ? 0 : Number(stakeMax / USDC), Number(pledge / USDC)),
       forfeitsToFinishers: dto.forfeits ?? true,
-      // Stake-Sync takes no fees in credits.
-      ...(credits ? { feeBps: 0, joinFeeBps: 0 } : await this.feesFor()),
+      // Credits follow the same fee model as USDC (joining fee + platform share of forfeits).
+      ...(await this.feesFor()),
       onChain,
       status: onChain ? 'pending_chain' : 'open',
 
@@ -590,7 +591,8 @@ export class ChallengesService {
       for (const p of ps.filter((x) => x.status === 'active' || x.status === 'pending')) {
         // A pending join only took credits if its stake entry exists.
         if (p.status === 'pending' && !(await this.credits.staked(`stake:${p.id}`))) continue;
-        if (p.stake > 0n) await this.credits.add(p.userId, 'refund', p.stake, `refund:${p.id}`, c.id);
+        // Stake and joining fee both come back, as with the escrow.
+        if (p.stake + p.joinFee > 0n) await this.credits.add(p.userId, 'refund', p.stake + p.joinFee, `refund:${p.id}`, c.id);
         await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
       }
     }

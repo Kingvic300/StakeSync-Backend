@@ -33,6 +33,7 @@ export async function writeQuiz(pages: string[], count: number, label: string): 
           'You write reading-comprehension quizzes that check someone actually read a passage. ' +
           'Ask about specific facts, ideas, events, names or arguments that appear in the passage, spread across all of it. ' +
           'Never ask anything that can be answered from general knowledge or from the question itself. ' +
+          'Write questions the way a teacher would say them: plain, natural wording, no em dashes. ' +
           'Each question has exactly 4 short options; one is correct and the other three are plausible but clearly wrong to someone who read it. ' +
           'Reply with JSON only: {"questions":[{"q":"question","options":["a","b","c","d"],"answer":0}]} where answer is the index of the correct option.',
       },

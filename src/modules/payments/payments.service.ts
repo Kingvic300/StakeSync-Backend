@@ -6,10 +6,11 @@ import { randomUUID } from 'node:crypto';
 import { In, IsNull, LessThan, Not, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type MoneyEvent } from '../../common/events.js';
-import { toUnits, toUsd } from '../../common/money.js';
+import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, toUsd } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
 import { CREDIT_LABEL, CreditsService } from '../credits/credits.service.js';
+import { PaystackService } from '../credits/paystack.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User, Wallet } from '../users/entities/user.entities.js';
@@ -51,6 +52,7 @@ export class PaymentsService {
     private readonly challengesService: ChallengesService,
     private readonly settings: SettingsService,
     private readonly credits: CreditsService,
+    private readonly paystack: PaystackService,
     private readonly events: EventEmitter2,
   ) {}
 
@@ -59,9 +61,11 @@ export class PaymentsService {
   /** Separate buckets, as PRD §18 requires: available, locked stakes, claimable, forfeited. */
   async summary(userId: string) {
     // On-chain balances need the wallets first; the stake and reward totals don't, so they load meanwhile.
+    // Credits-only mode never reads wallets: they're only for buying credits.
+    const realMoney = realMoneyEnabled();
     const onChain = this.wallets
       .find({ where: { userId }, order: { primary: 'DESC', createdAt: 'ASC' } })
-      .then((ws) => Promise.all(ws.map(async (w) => ({ w, usdc: await this.solana.usdcBalance(new PublicKey(w.address)).catch(() => null) }))));
+      .then((ws) => Promise.all(ws.map(async (w) => ({ w, usdc: realMoney ? await this.solana.usdcBalance(new PublicKey(w.address)).catch(() => null) : null }))));
     const [balances, all, rewards, creditBalance] = await Promise.all([
       onChain,
       this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true } }),
@@ -78,8 +82,10 @@ export class PaymentsService {
     const primary = wallets.find((w) => w.primary) ?? wallets[0];
     // Stakes and transfers are paid from the main wallet, so that's what's available. null when
     // the chain couldn't be read, so the app says so instead of showing $0.
-    const main = primary ? balances.find((b) => b.w.id === primary.id)!.usdc : 0n;
+    const main = primary && realMoney ? balances.find((b) => b.w.id === primary.id)!.usdc : 0n;
     return {
+      /** False until mainnet: no USDC balance is read, and the apps show buying credits as coming soon. */
+      realMoney,
       address: primary ? `${primary.address.slice(0, 4)}…${primary.address.slice(-4)}` : null,
       available: main === null ? null : toUsd(main),
       locked: toUsd(locked),
@@ -96,7 +102,9 @@ export class PaymentsService {
           kind: p.challenge!.status === 'cancelled' ? 'refund' : 'claim',
         })),
       /** Welcome credits: only credit challenges take them, and they can't be withdrawn. */
-      credits: { balance: toUsd(creditBalance), locked: toUsd(creditsLocked) },
+      credits: { balance: toUsd(creditBalance), locked: toUsd(creditsLocked), cashable: toUsd(await this.credits.cashable(userId, creditBalance)) },
+      /** How credits can be bought right now (card through Paystack when it's set up). */
+      buyCredits: this.paystack.info(),
     };
   }
 
@@ -182,6 +190,7 @@ export class PaymentsService {
   // ---------- sponsoring (PRD §8 rewards, §14) ----------
 
   async sponsor(userId: string, slug: string, amountUsd: number, orgSlug?: string) {
+    if (!realMoneyEnabled()) throw new AppError('real_money_off', REAL_MONEY_OFF, HttpStatus.FORBIDDEN);
     const c = await this.challengesService.visible(slug, userId);
     if (!c.onChain || !c.challengePda) throw new AppError('not_sponsorable', 'This challenge can’t take sponsorship.');
     if (!['open', 'live'].includes(c.status) || new Date() >= c.endsAt) throw conflict('sponsorship_closed', 'Sponsorship is closed for this challenge.');

@@ -11,8 +11,23 @@ export interface KnowledgeFacts {
   maxSponsorUsd: number;
   maxDurationDays: number;
   welcomeCredits: number;
+  /** False until mainnet: buying credits, USDC deposits and USDC stakes are "coming soon". */
+  realMoney: boolean;
+  /** Currency of card top-ups (e.g. "NGN"), or null when buying credits isn't set up. */
+  cardTopUp: string | null;
   appUrl: string;
 }
+
+const comingSoon = (f: KnowledgeFacts) =>
+  f.realMoney
+    ? ''
+    : `
+# Right now: credits only (important, overrides anything below)
+- Every challenge is staked in credits for now. Each account gets ${f.welcomeCredits} free welcome credits at sign-up.
+- ${f.cardTopUp ? 'Buy more credits by card: Wallet → Buy credits, choose an amount, and pay on Paystack\'s secure page (card, bank transfer or USSD, in ' + f.cardTopUp + '). Credits land as soon as the payment is confirmed, usually within seconds. Paying from a crypto wallet is coming soon.' : 'Buying more credits (by card, or from a crypto wallet) is coming soon.'} Adding USDC, real-money stakes and sponsor pools are coming soon.
+- A wallet is only needed to buy credits once that opens. Joining a credit challenge never reads or charges your wallet.
+- Only credits you bought can be cashed out to a bank account, and that's coming soon too. Welcome credits and anything you win stay credits. Credits can't be sent to other people.
+`;
 
 export const knowledge = (f: KnowledgeFacts) => `
 # Stake-Sync: what it is
@@ -51,7 +66,8 @@ Signed in:
 1. Sign up with email (confirm it from the email we send) or Google.
 2. Onboarding asks whether you've used a crypto wallet before. New to crypto: we set up a balance (an embedded wallet) for you behind the scenes. Already have one: connect Phantom, Solflare or Backpack.
 3. Onboarding also offers to connect the accounts you use (GitHub, LeetCode, Duolingo…). It's optional: you can skip and connect later, only when a challenge needs it.
-4. Every new account gets ${f.welcomeCredits} welcome credits: play money for credit challenges only. They can't be withdrawn and winnings in credit challenges stay credits. Credit challenges have no joining fee and need no wallet signature.
+4. Every new account gets ${f.welcomeCredits} welcome credits: play money for credit challenges only. They can't be withdrawn and winnings in credit challenges stay credits. Credit challenges need no wallet signature and use the same fees as money challenges, paid in credits (see Fees).
+${comingSoon(f)}
 
 # Money: USDC on Solana only
 - Your balance is held in USDC (a digital US dollar issued by Circle) on the Solana network, in a wallet only you control. Stake-Sync can't spend it.
@@ -69,7 +85,8 @@ Signed in:
 - ${f.joinPct}% joining fee on top of your stake when you join (refunded if the challenge is cancelled).
 - Of stakes and penalties people forfeit, Stake-Sync keeps ${f.forfeitPct}% and the finishers split the other ${100 - f.forfeitPct}%.
 - Organizations sponsoring a reward pool pay a ${f.orgSponsorPct}% fee on top (refunded if cancelled).
-- Your own stake coming back and sponsor prizes are never charged. No fees on credit challenges.
+- Your own stake coming back and sponsor prizes are never charged.
+- Credit challenges work the same way, in credits: a ${f.joinPct}% joining fee on top of the stake (a 20-credit stake costs 20.40; refunded if cancelled), and of the credits people forfeit Stake-Sync keeps ${f.forfeitPct}% and finishers split ${100 - f.forfeitPct}%. So the more consistent you are, the more you take home.
 - Stakes are capped at $${f.maxStakeUsd} per person for now; sponsor pools at $${f.maxSponsorUsd.toLocaleString('en')}. Challenges run up to ${f.maxDurationDays} days.
 
 # Escrow and safety of stakes

@@ -6,6 +6,13 @@ export function toUnits(usd: number | string): bigint {
   return BigInt(whole || '0') * USDC + BigInt((frac + '000000').slice(0, 6));
 }
 
+/**
+ * Real-money (USDC) stakes, sponsorships and deposits. Off until mainnet launch: set
+ * REAL_MONEY_ENABLED=true to switch them on. Credit challenges work either way.
+ */
+export const realMoneyEnabled = () => process.env.REAL_MONEY_ENABLED === 'true';
+export const REAL_MONEY_OFF = 'Real-money stakes are coming soon. Use your welcome credits for now.';
+
 export const toUsd = (units: bigint | string | number) => Number(BigInt(units)) / 1_000_000;
 
 /** TypeORM transformer for numeric(20,0) columns holding base units. */

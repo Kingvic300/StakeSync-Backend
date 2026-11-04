@@ -5,7 +5,7 @@ import { PublicKey } from '@solana/web3.js';
 import { In, IsNull, Not, Repository } from 'typeorm';
 import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type ParticipantEvent } from '../../common/events.js';
-import { toUnits, toUsd } from '../../common/money.js';
+import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, toUsd } from '../../common/money.js';
 import { joinFee } from '../../common/settlement-math.js';
 import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
 import { CreditsService } from '../credits/credits.service.js';
@@ -95,17 +95,22 @@ export class ParticipationService {
     if (existing && existing.status !== 'pending') throw conflict('already_joined', 'You’re already in this challenge.');
 
     if (c.currency === 'credits') {
+      // A retried join whose credits were already taken just finishes, keeping what was charged.
+      if (existing && (await this.credits.staked(`stake:${existing.id}`))) {
+        await this.activate(c, existing, null);
+        return { status: 'active' as const };
+      }
+      // Same model as USDC: the joining fee is paid on top of the stake, in credits.
+      const fee = joinFee(stake, c.joinFeeBps);
       const p = await this.participants.save(
-        Object.assign(existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() }), { stake }),
+        Object.assign(existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() }), { stake, joinFee: fee }),
       );
       try {
-        // A retried join gets back what was already taken, so the stake always matches the credits spent.
-        p.stake = await this.credits.stake(userId, stake, `stake:${p.id}`, c.id);
+        await this.credits.stake(userId, stake, `stake:${p.id}`, c.id, fee, `joinfee:${p.id}`);
       } catch (e) {
         await this.participants.delete({ id: p.id, status: 'pending' });
         throw e;
       }
-      await this.participants.update({ id: p.id }, { stake: p.stake });
       await this.activate(c, p, null);
       return { status: 'active' as const };
     }
@@ -115,6 +120,8 @@ export class ParticipationService {
       await this.activate(c, await this.participants.save(p), null);
       return { status: 'active' as const };
     }
+
+    if (!realMoneyEnabled()) throw new AppError('real_money_off', REAL_MONEY_OFF, HttpStatus.FORBIDDEN);
 
     // The person's own wallet (embedded or external) signs. Stake-Sync never holds funds.
     const wallet = dto.wallet

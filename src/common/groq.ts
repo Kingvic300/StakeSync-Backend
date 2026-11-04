@@ -43,6 +43,18 @@ async function pickModel(key: string, failed: string) {
   }
 }
 
+/**
+ * Takes em dashes (and spaced en dashes) out of model text: a dash opening a line becomes a list
+ * hyphen, one between words becomes a comma. Unspaced en dashes in ranges ("$5–$50") stay.
+ */
+export function dedash(text: string) {
+  return text
+    .replace(/^([ \t]*)[—–][ \t]*/gm, '$1- ')
+    .replace(/[ \t]*—[ \t]*/g, ', ')
+    .replace(/[ \t]+–[ \t]+/g, ', ')
+    .replace(/,\s*([.,;:!?])/g, '$1');
+}
+
 /** One chat completion. Throws a safe AppError when Groq isn't set up or doesn't answer; the reason is logged. */
 export async function groqChat(messages: ChatMessage[], opts: Options = {}, retried = false): Promise<string> {
   const key = process.env.GROQ_API_KEY?.trim();
@@ -98,5 +110,5 @@ export async function groqChat(messages: ChatMessage[], opts: Options = {}, retr
     log.error(`Empty answer from model ${using}`);
     throw unavailable();
   }
-  return text;
+  return dedash(text);
 }

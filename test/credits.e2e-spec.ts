@@ -2,7 +2,9 @@ import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
+import { createHmac } from 'node:crypto';
 import { DataSource } from 'typeorm';
+import { vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter.js';
 import { LogsService } from '../src/core/logs/logs.service.js';
@@ -64,9 +66,9 @@ run('Welcome credits (e2e)', () => {
   }
 
   beforeAll(async () => {
-    Object.assign(process.env, { CHAIN_WORKERS: 'false' });
+    Object.assign(process.env, { CHAIN_WORKERS: 'false', PAYSTACK_SECRET_KEY: 'sk_test_e2e', PAYSTACK_ENABLED: 'true', PAYSTACK_CURRENCY: 'NGN', CREDIT_PRICE: '1600' });
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ rawBody: true }); // as in main.ts, for signed webhooks
     app.setGlobalPrefix('api');
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     app.useGlobalFilters(new AllExceptionsFilter(app.get(LogsService)));
@@ -81,13 +83,18 @@ run('Welcome credits (e2e)', () => {
   });
 
   it('gives every new account $100 in credits', async () => {
-    expect(await creditsOf('host')).toEqual({ balance: 100, locked: 0 });
-    expect(await creditsOf('bola')).toEqual({ balance: 100, locked: 0 });
+    expect(await creditsOf('host')).toEqual({ balance: 100, locked: 0, cashable: 0 });
+    expect(await creditsOf('bola')).toEqual({ balance: 100, locked: 0, cashable: 0 });
   });
 
-  it('keeps credit challenges off the escrow and free of fees', async () => {
+  it('keeps credit challenges off the escrow with the same fees as USDC', async () => {
     const r = await request(http).post('/api/challenges').set(as('host')).send(challenge('Credit Fees')).expect(201);
-    expect(r.body).toMatchObject({ currency: 'credits', escrow: null, settingUp: false, fees: { joinPercent: 0, platformSharePercent: 0 } });
+    expect(r.body).toMatchObject({ currency: 'credits', escrow: null, settingUp: false, fees: { joinPercent: 2, platformSharePercent: 60 } });
+  });
+
+  it('refuses real-money challenges while they are switched off', async () => {
+    const r = await request(http).post('/api/challenges').set(as('host')).send(challenge('Real Money', { currency: undefined })).expect(403);
+    expect(r.body.code).toBe('real_money_off');
   });
 
   it('refuses sponsor pools and no-stake credit challenges', async () => {
@@ -97,15 +104,16 @@ run('Welcome credits (e2e)', () => {
     expect(none.body.code).toBe('invalid_stake');
   });
 
-  it('stakes credits, pays winners in credits and refunds on cancel', async () => {
+  it('stakes credits plus the 2% joining fee, pays winners 40% of forfeits and refunds both on cancel', async () => {
     const main = (await request(http).post('/api/challenges').set(as('host')).send(challenge('Credit Main')).expect(201)).body.id;
     const other = (await request(http).post('/api/challenges').set(as('host')).send(challenge('Credit Other')).expect(201)).body.id;
 
     expect((await join('bola', main, 60)).status).toBe(201);
     expect((await join('chidi', main, 20)).status).toBe(201);
-    expect(await creditsOf('bola')).toEqual({ balance: 40, locked: 60 });
+    // 60 staked + 1.20 joining fee.
+    expect(await creditsOf('bola')).toEqual({ balance: 38.8, locked: 60, cashable: 0 });
 
-    // Not enough credits left, and nothing is left behind.
+    // Not enough credits left for 50 + 1.00 fee, and nothing is left behind.
     const short = await join('bola', other, 50);
     expect(short.status).toBe(402);
     expect(short.body.code).toBe('insufficient_credits');
@@ -114,9 +122,10 @@ run('Welcome credits (e2e)', () => {
 
     // Cancelling before the start gives the stake straight back.
     expect((await join('bola', other, 10)).status).toBe(201);
-    expect((await creditsOf('bola'))!.balance).toBe(30);
+    expect((await creditsOf('bola'))!.balance).toBe(28.6);
     await request(http).post(`/api/challenges/${other}/cancel`).set(as('host')).send({ reason: 'Testing' }).expect(201);
-    expect((await creditsOf('bola'))!.balance).toBe(40);
+    // Stake and joining fee both come back.
+    expect((await creditsOf('bola'))!.balance).toBe(38.8);
 
     // Run the main challenge to its end: chidi verifies every day, bola misses every day.
     const [c] = await data.query<{ id: string }[]>('SELECT id FROM challenges WHERE slug = $1', [main]);
@@ -140,17 +149,69 @@ run('Welcome credits (e2e)', () => {
     }
     await (app.get(LifecycleService) as unknown as { settleOffChain: () => Promise<void> }).settleOffChain();
 
-    // chidi gets their 20 back plus bola's forfeited 60; credits are never claimed or sent.
-    expect(await creditsOf('chidi')).toEqual({ balance: 160, locked: 0 });
-    expect(await creditsOf('bola')).toEqual({ balance: 40, locked: 0 });
+    // bola forfeits 60: the platform keeps 36 (60%), chidi gets their 20 back plus 24 (40%).
+    // Credits are never claimed or sent.
+    expect(await creditsOf('chidi')).toEqual({ balance: 123.6, locked: 0, cashable: 0 });
+    expect(await creditsOf('bola')).toEqual({ balance: 38.8, locked: 0, cashable: 0 });
     const w = await wallet('chidi');
     expect(w.claims).toEqual([]);
     expect(w.locked).toBe(0);
     const history = (await request(http).get('/api/payments/history').set(as('chidi')).expect(200)).body;
-    expect(history.map((h: { kind: string; amount: number; currency: string }) => [h.kind, h.amount, h.currency])).toEqual([
-      ['Credits returned', 80, 'credits'],
-      ['Credits staked', -20, 'credits'],
-      ['Welcome credits', 100, 'credits'],
-    ]);
+    const rows = history.map((h: { kind: string; amount: number; currency: string }) => [h.kind, h.amount, h.currency]);
+    expect(rows[0]).toEqual(['Credits returned', 44, 'credits']);
+    // The stake and its fee are written together, so their order between themselves isn't fixed.
+    expect(rows.slice(1, 3)).toEqual(expect.arrayContaining([['Credits staked', -20, 'credits'], ['Joining fee', -0.4, 'credits']]));
+    expect(rows[3]).toEqual(['Welcome credits', 100, 'credits']);
+  });
+
+  it('sells credits by card through Paystack, once per payment, from the amount actually paid', async () => {
+    // Paystack's API, as seen from the server. The "real" fetch handles everything else.
+    const paid = new Map<string, { amount: number; currency: string; status: string; userId: string }>();
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (!url.startsWith('https://api.paystack.co')) return real(input, init);
+      if (url.endsWith('/transaction/initialize')) {
+        const b = JSON.parse(String(init!.body)) as { reference: string; amount: string; currency: string; metadata: { userId: string } };
+        // The person then pays less than asked on a tampered checkout: 8,000 instead of 16,000.
+        paid.set(b.reference, { amount: Number(b.amount) / 2, currency: b.currency, status: 'success', userId: b.metadata.userId });
+        return Response.json({ status: true, data: { authorization_url: `https://checkout.paystack.com/${b.reference}`, reference: b.reference } });
+      }
+      const ref = decodeURIComponent(url.split('/transaction/verify/')[1] ?? '');
+      const tx = paid.get(ref);
+      if (!tx) return Response.json({ status: false, message: 'Transaction reference not found' }, { status: 400 });
+      return Response.json({ status: true, data: { reference: ref, amount: tx.amount, currency: tx.currency, status: tx.status, metadata: { userId: tx.userId } } });
+    });
+    try {
+      const info = (await request(http).get('/api/credits/purchase').expect(200)).body;
+      expect(info).toMatchObject({ card: true, currency: 'NGN', pricePerCredit: 1600 });
+
+      const before = (await creditsOf('host'))!.balance;
+      const start = (await request(http).post('/api/credits/purchase').set(as('host')).send({ credits: 10 }).expect(201)).body;
+      expect(start.authorizationUrl).toContain('checkout.paystack.com');
+
+      // Bad signature: ignored.
+      const raw = JSON.stringify({ event: 'charge.success', data: { reference: start.reference } });
+      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', 'nope').set('Content-Type', 'application/json').send(raw).expect(401);
+      expect((await creditsOf('host'))!.balance).toBe(before);
+
+      // Signed webhook credits what was paid (₦8,000 = 5 credits), not what was asked.
+      const sig = createHmac('sha512', 'sk_test_e2e').update(raw).digest('hex');
+      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', sig).set('Content-Type', 'application/json').send(raw).expect(200);
+      expect((await creditsOf('host'))!.balance).toBe(before + 5);
+
+      // The return page and a replayed webhook add nothing more; someone else can't claim it.
+      expect((await request(http).post(`/api/credits/purchase/${start.reference}/verify`).set(as('host')).expect(200)).body).toEqual({ status: 'success', credits: 5 });
+      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', sig).set('Content-Type', 'application/json').send(raw).expect(200);
+      await request(http).post(`/api/credits/purchase/${start.reference}/verify`).set(as('bola')).expect(404);
+      expect((await creditsOf('host'))!.balance).toBe(before + 5);
+      // Only what was bought can be cashed out.
+      expect((await creditsOf('host'))!.cashable).toBe(5);
+
+      const history = (await request(http).get('/api/payments/history').set(as('host')).expect(200)).body;
+      expect(history[0]).toMatchObject({ kind: 'Credits bought', amount: 5, currency: 'credits' });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

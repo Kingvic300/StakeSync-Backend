@@ -22,7 +22,7 @@ export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'fee
   if (c.stakeMode === 'none') return 'Sponsor rewards split equally between everyone who completes';
   if (c.currency === 'credits') {
     return c.forfeitsToFinishers
-      ? 'Everyone who completes splits the credits people forfeit equally. Winnings are paid in credits'
+      ? `Of the credits people forfeit, Stake-Sync keeps ${pct(c.feeBps)} and everyone who completes splits the other ${pct(10_000 - c.feeBps)} equally. Winnings are paid in credits`
       : 'Forfeited credits are removed. Finishers get their own credits back';
   }
   return c.forfeitsToFinishers
@@ -33,10 +33,10 @@ export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'fee
 /** Every fee, in one sentence, for the rules people accept. */
 export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'stakeMode' | 'currency'>) {
   if (c.stakeMode === 'none') return 'No Stake-Sync fees.';
-  if (c.currency === 'credits') return 'No fees on credit challenges.';
+  const unit = c.currency === 'credits' ? 'credits' : 'stakes';
   const parts = [
     c.joinFeeBps ? `${pct(c.joinFeeBps)} joining fee on top of your stake (refunded if the challenge is cancelled)` : null,
-    c.feeBps ? `Stake-Sync keeps ${pct(c.feeBps)} of forfeited stakes and penalties` : null,
+    c.feeBps ? `Stake-Sync keeps ${pct(c.feeBps)} of forfeited ${unit} and penalties` : null,
   ].filter(Boolean);
   return parts.length ? `${parts.join('. ')}. Your own stake back and sponsor prizes are never charged.` : 'No Stake-Sync fees.';
 }
@@ -95,7 +95,7 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
       'A period can only count against you if the verifier records it as missed.',
       'If a verification provider is down, that period is protected and can never become a miss.',
       c.currency === 'credits'
-        ? 'Credits are not money. They can’t be withdrawn, sent or cashed out. Payouts follow these rules only.'
+        ? 'Credits can’t be sent to other people. Winnings stay credits; only credits you bought can ever be cashed out. Payouts follow these rules only.'
         : 'Stake-Sync cannot withdraw escrowed funds. Payouts follow these rules only.',
     ],
   };
