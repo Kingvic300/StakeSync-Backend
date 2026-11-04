@@ -20,7 +20,7 @@ run('API (e2e)', () => {
   let http: ReturnType<INestApplication<App>['getHttpServer']>;
   let logs: LogsService;
   const stamp = Date.now();
-  const email = `e2e${stamp}@example.com`;
+  const email = `e2e${stamp}@e2e.usestakesync.xyz`;
   const password = 'correct horse battery';
   let token = '';
 
@@ -51,12 +51,12 @@ run('API (e2e)', () => {
   });
 
   it('refuses common passwords', async () => {
-    const r = await request(http).post('/api/auth/signup').send({ name: 'Weak', email: `weak${stamp}@example.com`, password: 'password123', acceptTerms: true }).expect(400);
+    const r = await request(http).post('/api/auth/signup').send({ name: 'Weak', email: `weak${stamp}@e2e.usestakesync.xyz`, password: 'password123', acceptTerms: true }).expect(400);
     expect(r.body.code).toBe('weak_password');
   });
 
   it('needs the terms accepted to create an account', async () => {
-    const r = await request(http).post('/api/auth/signup').send({ name: 'No Terms', email: `noterms${stamp}@example.com`, password, acceptTerms: false }).expect(400);
+    const r = await request(http).post('/api/auth/signup').send({ name: 'No Terms', email: `noterms${stamp}@e2e.usestakesync.xyz`, password, acceptTerms: false }).expect(400);
     expect(r.body.code).toBe('terms_required');
   });
 
@@ -93,7 +93,7 @@ run('API (e2e)', () => {
   }, 30_000);
 
   it('locks an account after repeated wrong passwords', async () => {
-    const victim = `lock${stamp}@example.com`;
+    const victim = `lock${stamp}@e2e.usestakesync.xyz`;
     await request(http).post('/api/auth/signup').send({ name: 'Lock Me', email: victim, password, acceptTerms: true }).expect(201);
     for (let i = 0; i < 3; i++) await request(http).post('/api/auth/login').send({ email: victim, password: 'wrong password!' }).expect(401);
     const locked = await request(http).post('/api/auth/login').send({ email: victim, password }).expect(429);
@@ -123,7 +123,7 @@ run('API (e2e)', () => {
     const emailCode = /(\d{6})/.exec(String(sent.mock.calls.at(-1)?.[1]))![1];
     // Unknown emails get the same answer and no email.
     const calls = sent.mock.calls.length;
-    await request(http).post('/api/auth/admin/setup-code').send({ email: `nobody${stamp}@example.com` }).expect(200);
+    await request(http).post('/api/auth/admin/setup-code').send({ email: `nobody${stamp}@e2e.usestakesync.xyz` }).expect(200);
     expect(sent.mock.calls.length).toBe(calls);
     const login = await request(http).post('/api/auth/admin/login').send({ email, emailCode }).expect(200);
     expect(login.body.twoFactorRequired).toBe(true);
@@ -138,7 +138,7 @@ run('API (e2e)', () => {
     // The same code can't be used twice; a code is required; a wrong email looks like a wrong code.
     await request(http).post('/api/auth/admin/login').send({ email, code: totpCode(setup.body.secret) }).expect(401);
     await request(http).post('/api/auth/admin/login').send({ email }).expect(400);
-    const unknown = await request(http).post('/api/auth/admin/login').send({ email: `nobody${stamp}@example.com`, code: '123456' }).expect(401);
+    const unknown = await request(http).post('/api/auth/admin/login').send({ email: `nobody${stamp}@e2e.usestakesync.xyz`, code: '123456' }).expect(401);
     expect(unknown.body.message).toBe("That email and code don't match an admin account.");
     sent.mockRestore();
 

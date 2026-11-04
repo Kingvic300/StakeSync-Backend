@@ -10,6 +10,7 @@ import { AppModule } from '../src/app.module.js';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter.js';
 import { LogsService } from '../src/core/logs/logs.service.js';
 import { LifecycleService } from '../src/modules/challenges/lifecycle.service.js';
+import { CreditRequestsService } from '../src/modules/credits/credit-requests.service.js';
 import { StorageService } from '../src/core/storage.service.js';
 
 // Needs a throwaway Postgres: DATABASE_URL=postgresql://... npm run test:e2e
@@ -24,7 +25,7 @@ run('Welcome credits (e2e)', () => {
   const people: Record<string, { token: string; id: string }> = {};
 
   async function signup(name: string) {
-    const email = `${name}${stamp}@example.com`;
+    const email = `${name}${stamp}@e2e.usestakesync.xyz`;
     const r = await request(http).post('/api/auth/signup').send({ name, email, password, acceptTerms: true }).expect(201);
     const [{ id }] = await data.query<{ id: string }[]>('SELECT id FROM users WHERE email = $1', [email]);
     await data.query('UPDATE users SET email_verified_at = now() WHERE id = $1', [id]);
@@ -300,5 +301,72 @@ run('Welcome credits (e2e)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+  it('lets a member leave a challenge early, stopping their checks and forfeiting the whole stake', async () => {
+    const before = { bola: (await creditsOf('bola'))!.balance, chidi: (await creditsOf('chidi'))!.balance };
+    const slug = (await request(http).post('/api/challenges').set(as('host')).send(challenge('Leave Early')).expect(201)).body.id;
+    expect((await join('bola', slug, 30)).status).toBe(201);
+    expect((await join('chidi', slug, 30)).status).toBe(201);
+
+    const left = (await request(http).post(`/api/challenges/${slug}/leave`).set(as('bola')).expect(200)).body;
+    expect(left).toMatchObject({ status: 'failed', stakeRemaining: 0, penaltySoFar: 30 });
+    expect(left.leftAt).toBeTruthy();
+    expect((await request(http).post(`/api/challenges/${slug}/leave`).set(as('bola')).expect(409)).body.code).toBe('already_left');
+    // Someone who never joined has nothing to leave.
+    await request(http).post(`/api/challenges/${slug}/leave`).set(as('host')).expect(404);
+
+    // Run it to the end with every day verified for both: leaving still forfeits.
+    const [c] = await data.query<{ id: string }[]>('SELECT id FROM challenges WHERE slug = $1', [slug]);
+    await data.query(
+      "UPDATE challenges SET status = 'settling', starts_at = now() - interval '8 days', join_by = now() - interval '8 days', ends_at = now() - interval '1 day', dispute_window_secs = 0 WHERE id = $1",
+      [c.id],
+    );
+    const ps = await data.query<{ id: string; user_id: string }[]>('SELECT id, user_id FROM participants WHERE challenge_id = $1', [c.id]);
+    for (const p of ps) {
+      for (let period = 0; period < 7; period++) {
+        await data.query("INSERT INTO verifications (participant_id, challenge_id, user_id, period, state, provider, decided_at) VALUES ($1, $2, $3, $4, 'verified', 'photo', now())", [p.id, c.id, p.user_id, period]);
+      }
+    }
+    await (app.get(LifecycleService) as unknown as { settleOffChain: () => Promise<void> }).settleOffChain();
+
+    const rows = await data.query<{ user_id: string; status: string; completed: boolean }[]>('SELECT user_id, status, completed FROM participants WHERE challenge_id = $1', [c.id]);
+    expect(rows.find((r) => r.user_id === people.bola.id)).toMatchObject({ status: 'failed', completed: false });
+    // bola gets nothing back (30 stake + 0.60 fee gone). chidi pays the 0.60 fee, gets 30 back plus 40% of bola's 30.
+    expect(Math.round(((await creditsOf('bola'))!.balance - before.bola) * 100) / 100).toBe(-30.6);
+    expect(Math.round(((await creditsOf('chidi'))!.balance - before.chidi) * 100) / 100).toBe(11.4);
+  });
+
+  it('takes credit requests, one open at a time and three a month, and pays each approval once', async () => {
+    const start = (await creditsOf('host'))!.balance;
+    const svc = app.get(CreditRequestsService);
+    expect((await request(http).get('/api/credits/requests').set(as('host')).expect(200)).body).toMatchObject({ amounts: [25, 50, 100], left: 3, requests: [] });
+
+    await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 30, reason: 'For the weekend chess challenge' }).expect(400);
+    await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 50, reason: 'short' }).expect(400);
+
+    const first = (await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 50, reason: 'For the weekend chess challenge' }).expect(201)).body;
+    expect(first).toMatchObject({ amount: 50, status: 'pending', granted: null });
+    expect((await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 25, reason: 'Another one while waiting' }).expect(409)).body.code).toBe('request_open');
+
+    // Members can't decide requests.
+    await request(http).post(`/api/admin/credit-requests/${first.id}`).set(as('host')).send({ approve: true, note: 'Sure' }).expect(403);
+
+    // Granting less than asked adds exactly that, once.
+    await svc.decide(people.host.id, first.id, true, 'Here is half to start', 25);
+    await expect(svc.decide(people.host.id, first.id, true, 'Again')).rejects.toMatchObject({ code: 'already_decided' });
+    expect((await creditsOf('host'))!.balance).toBe(start + 25);
+    const history = (await request(http).get('/api/payments/history').set(as('host')).expect(200)).body;
+    expect([history[0].kind, history[0].amount]).toEqual(['Credits granted', 25]);
+    const queue = await svc.list('approved');
+    expect(queue.find((r) => r.id === first.id)).toMatchObject({ granted: 25, balance: start + 25, requestsTotal: 1 });
+
+    // A decline adds nothing; the third request of the month is the last.
+    const second = (await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 100, reason: 'Hosting a reading challenge' }).expect(201)).body;
+    await svc.decide(people.host.id, second.id, false, 'You still have plenty of credits');
+    expect((await creditsOf('host'))!.balance).toBe(start + 25);
+    const third = (await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 25, reason: 'One more for a duel' }).expect(201)).body;
+    await svc.decide(people.host.id, third.id, false, 'Not this time');
+    expect((await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 25, reason: 'And one more for luck' }).expect(429)).body.code).toBe('request_limit');
+    expect((await request(http).get('/api/credits/requests').set(as('host')).expect(200)).body).toMatchObject({ left: 0 });
   });
 });

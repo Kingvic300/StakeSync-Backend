@@ -26,6 +26,8 @@ const comingSoon = (f: KnowledgeFacts) =>
 - Every challenge is staked in credits for now. Each account gets ${f.welcomeCredits} free welcome credits at sign-up.
 - ${f.cardTopUp ? 'Buy more credits by card: Wallet → Buy credits, choose an amount, and pay on Paystack\'s secure page (card, bank transfer or USSD, in ' + f.cardTopUp + '). Credits land as soon as the payment is confirmed, usually within seconds. Paying from a crypto wallet is coming soon.' : 'Buying more credits (by card, or from a crypto wallet) is coming soon.'} Adding USDC, real-money stakes and sponsor pools are coming soon.
 - A wallet is only needed to buy credits once that opens. Joining a credit challenge never reads or charges your wallet.
+- Asking for more credits: Wallet → Ask for credits. Pick $25, $50 or $100 and say in a sentence what they're for. A person (an admin) approves or declines it, usually within a day, and you get a notification; they may grant less than asked. One request can be open at a time, up to 3 requests in 30 days, and you need a confirmed email.
+- Leaving a challenge: open the challenge → Leave challenge. Your whole stake is forfeited (it goes to the challenge's forfeit pool) and the joining fee isn't returned, however your days went so far. Checks stop at once, you stay listed as not finished, and you can't rejoin. It can't be undone. Leaving USDC challenges isn't available yet; no-stake challenges can be left any time with nothing lost.
 - Only credits you bought can be cashed out to a bank account, and that's coming soon too. Welcome credits and anything you win stay credits. Credits can't be sent to other people.
 `;
 

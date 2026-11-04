@@ -46,8 +46,8 @@ run('Download my data (e2e)', () => {
   let db: DataSource;
   const stamp = Date.now();
   const password = 'correct horse battery';
-  const a = { email: `export-a${stamp}@example.com`, token: '', id: '' };
-  const b = { email: `export-b${stamp}@example.com`, token: '', id: '' };
+  const a = { email: `export-a${stamp}@e2e.usestakesync.xyz`, token: '', id: '' };
+  const b = { email: `export-b${stamp}@e2e.usestakesync.xyz`, token: '', id: '' };
   let challengeSlug = '';
 
   const start = async () => {
