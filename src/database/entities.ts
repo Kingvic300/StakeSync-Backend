@@ -9,6 +9,7 @@ import { Announcement, OrgMember, Organization } from '../modules/organizations/
 import {
   ChainEvent,
   CreditEntry,
+  CreditRequest,
   LedgerEntry,
   Setting,
   SponsorContribution,
@@ -37,6 +38,7 @@ export const ENTITIES = [
   ProviderIncident,
   LedgerEntry,
   CreditEntry,
+  CreditRequest,
   SponsorContribution,
   ChainEvent,
   Setting,

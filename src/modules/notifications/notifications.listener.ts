@@ -50,7 +50,7 @@ export class NotificationsListener {
       title: 'Your credits are running low',
       body: paystackEnabled()
         ? `You have ${left} in credits left. Top up from your Wallet so you can keep joining challenges.`
-        : `You have ${left} in credits left. Buying more credits is coming soon. Finish your challenges to win more back.`,
+        : `You have ${left} in credits left. Ask for more from your Wallet (Ask for credits), or finish your challenges to win more back.`,
       href: '/wallet',
       dedupeKey: `credits-low:${e.userId}:${new Date().toISOString().slice(0, 10)}`,
       email: true,

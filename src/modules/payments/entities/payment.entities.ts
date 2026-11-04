@@ -61,7 +61,7 @@ export class LedgerEntry extends BaseEntity {
   externalRef: string | null;
 }
 
-export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'payout' | 'refund';
+export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'payout' | 'refund' | 'grant';
 
 /**
  * Welcome credits: play money for credit challenges. Never withdrawable, sendable or mixed with
@@ -86,6 +86,41 @@ export class CreditEntry extends BaseEntity {
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 160 })
   ref: string;
+}
+
+export type CreditRequestStatus = 'pending' | 'approved' | 'declined';
+
+/** A member asking for more credits; an admin approves (adding a 'grant' entry) or declines. */
+@Entity('credit_requests')
+@Index('UQ_credit_requests_one_pending', ['userId'], { unique: true, where: `"status" = 'pending'` })
+export class CreditRequest extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  /** Asked for, in the same 6-decimal units as credit entries. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  amount: bigint;
+
+  @Column({ type: 'varchar', length: 280 })
+  reason: string;
+
+  @Index()
+  @Column({ type: 'varchar', length: 10, default: 'pending' })
+  status: CreditRequestStatus;
+
+  /** What was actually added; an admin may grant less than asked. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, nullable: true, transformer: bigintColumn })
+  granted: bigint | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  decidedById: string | null;
+
+  @Column({ type: 'varchar', length: 280, nullable: true })
+  decisionNote: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  decidedAt: Date | null;
 }
 
 @Entity('sponsor_contributions')

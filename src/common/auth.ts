@@ -16,6 +16,8 @@ export const PERMISSIONS = {
   /** Server and error logs include IP addresses, so only security-facing roles see them. */
   view_logs: ['Super admin', 'Risk analyst'],
   moderate_reports: ['Super admin', 'Moderator'],
+  /** Approve or decline members' requests for more credits. */
+  grant_credits: ['Super admin', 'Support', 'Risk analyst'],
   manage_team: ['Super admin'],
   manage_settings: ['Super admin'],
 } as const satisfies Record<string, readonly AdminRole[]>;

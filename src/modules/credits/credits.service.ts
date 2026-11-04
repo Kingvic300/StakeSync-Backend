@@ -20,6 +20,7 @@ export const CREDIT_LABEL: Record<CreditKind, string> = {
   join_fee: 'Joining fee',
   payout: 'Credits returned',
   refund: 'Credits refunded',
+  grant: 'Credits granted',
 };
 
 /**
