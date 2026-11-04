@@ -1,0 +1,131 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectRepository } from '@nestjs/typeorm';
+import sharp from 'sharp';
+import { Repository } from 'typeorm';
+import { errMsg } from '../../common/errors.js';
+import { StorageService } from '../../core/storage.service.js';
+import { Challenge } from '../challenges/entities/challenge.entities.js';
+import { Organization } from '../organizations/entities/organization.entities.js';
+
+/** Card size the big messaging apps and social sites expect. */
+export const CARD = { width: 1200, height: 630 };
+/** Stake-Sync ground colour, behind organization logos. */
+const GROUND = { r: 241, g: 243, b: 246 };
+
+export interface Preview {
+  title: string;
+  description: string;
+  /** Absolute URL of a 1200×630 JPEG, or null for the default Stake-Sync card. */
+  image: string | null;
+}
+
+type Target = { kind: 'challenge'; c: Challenge } | { kind: 'org'; o: Organization } | null;
+
+const DEFAULT: Preview = {
+  title: 'Stake-Sync',
+  description: 'Put money behind your goals, prove you followed through, and earn rewards.',
+  image: null,
+};
+
+/**
+ * What a shared link looks like in WhatsApp, iMessage, Slack, X and the rest. Only shows what the
+ * person sharing could already show: invite links reveal their challenge or organization, public
+ * pages show themselves, private ones stay generic.
+ */
+@Injectable()
+export class PreviewsService {
+  private readonly log = new Logger('Previews');
+
+  constructor(
+    @InjectRepository(Challenge) private readonly challenges: Repository<Challenge>,
+    @InjectRepository(Organization) private readonly orgs: Repository<Organization>,
+    private readonly storage: StorageService,
+    private readonly config: ConfigService,
+  ) {}
+
+  /** The challenge or organization a shared path points at, if it may be shown. */
+  private async target(path: string): Promise<Target> {
+    const m = /^\/(i|join|c|orgs)\/([\w-]{1,120})\/?$/.exec(path.split('?')[0]);
+    if (!m) return null;
+    const [, kind, key] = m;
+    if (kind === 'i' || kind === 'join') {
+      // An invite code: the person sharing it is inviting you in, so its challenge or org shows.
+      const code = key.toUpperCase();
+      const c = await this.challenges.findOneBy({ inviteCode: code });
+      if (c && c.status !== 'cancelled' && !c.moderationHold) return { kind: 'challenge', c };
+      const o = await this.orgs.findOneBy({ inviteCode: code });
+      return o && o.verification !== 'rejected' ? { kind: 'org', o } : null;
+    }
+    if (kind === 'c') {
+      const c = await this.challenges.findOneBy({ slug: key });
+      return c && c.privacy === 'public' && !c.moderationHold && c.status !== 'cancelled' ? { kind: 'challenge', c } : null;
+    }
+    const o = await this.orgs.findOneBy({ slug: key });
+    return o && o.verification !== 'rejected' ? { kind: 'org', o } : null;
+  }
+
+  async forPath(path: string): Promise<Preview> {
+    const t = await this.target(path);
+    if (!t) return DEFAULT;
+    const api = (this.config.get<string>('apiUrl') ?? '').replace(/\/$/, '');
+    const image = `${api}/api/previews/image?path=${encodeURIComponent(path.split('?')[0])}`;
+    if (t.kind === 'challenge') {
+      const c = t.c;
+      return { title: `${c.title} · Stake-Sync`, description: c.summary || c.requirement, image: c.bannerUrl ? image : null };
+    }
+    const o = t.o;
+    return {
+      title: `Join ${o.name} on Stake-Sync`,
+      description: o.about?.trim() || `${o.name} runs challenges on Stake-Sync. Put something on your goals and prove you followed through.`,
+      image: o.avatarUrl ? image : null,
+    };
+  }
+
+  /** A 1200×630 JPEG: the challenge banner, or the organization logo on the brand ground. Null if there's nothing to show. */
+  async image(path: string): Promise<Buffer | null> {
+    const t = await this.target(path);
+    const url = t?.kind === 'challenge' ? t.c.bannerUrl : t?.kind === 'org' ? t.o.avatarUrl : null;
+    if (!url) return null;
+    const src = await this.load(url);
+    if (!src) return null;
+    if (t!.kind === 'challenge') {
+      return sharp(src, { failOn: 'error' }).rotate().resize(CARD.width, CARD.height, { fit: 'cover', position: 'attention' }).jpeg({ quality: 84, mozjpeg: true }).toBuffer();
+    }
+    // A logo, rounded, in the middle of the card.
+    const size = 380;
+    const mask = Buffer.from(`<svg width="${size}" height="${size}"><rect width="${size}" height="${size}" rx="${size * 0.22}" ry="${size * 0.22}"/></svg>`);
+    const logo = await sharp(src, { failOn: 'error' })
+      .rotate()
+      .resize(size, size, { fit: 'cover' })
+      .composite([{ input: mask, blend: 'dest-in' }])
+      .png()
+      .toBuffer();
+    return sharp({ create: { width: CARD.width, height: CARD.height, channels: 3, background: GROUND } })
+      .composite([{ input: logo, top: Math.round((CARD.height - size) / 2), left: Math.round((CARD.width - size) / 2) }])
+      .jpeg({ quality: 88, mozjpeg: true })
+      .toBuffer();
+  }
+
+  /** Our own uploads come straight from storage; other images (e.g. a Google photo) are fetched. */
+  private async load(url: string) {
+    try {
+      const key = this.storage.keyFromUrl(url);
+      if (key) {
+        const own = await this.storage.get(key).catch((e: unknown) => {
+          this.log.warn(`reading ${key} from storage: ${errMsg(e)}; trying its URL`);
+          return null;
+        });
+        if (own) return own;
+      }
+      if (!/^https?:\/\//.test(url)) return null;
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      return buf.length <= 10 * 1024 * 1024 ? buf : null;
+    } catch (e) {
+      this.log.warn(`preview image ${url}: ${errMsg(e)}`);
+      return null;
+    }
+  }
+}

@@ -3,12 +3,14 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { createHmac } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { DataSource } from 'typeorm';
 import { vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter.js';
 import { LogsService } from '../src/core/logs/logs.service.js';
 import { LifecycleService } from '../src/modules/challenges/lifecycle.service.js';
+import { StorageService } from '../src/core/storage.service.js';
 
 // Needs a throwaway Postgres: DATABASE_URL=postgresql://... npm run test:e2e
 const run = process.env.DATABASE_URL ? describe : describe.skip;
@@ -66,7 +68,17 @@ run('Welcome credits (e2e)', () => {
   }
 
   beforeAll(async () => {
-    Object.assign(process.env, { CHAIN_WORKERS: 'false', PAYSTACK_SECRET_KEY: 'sk_test_e2e', PAYSTACK_ENABLED: 'true', PAYSTACK_CURRENCY: 'NGN', CREDIT_PRICE: '1600' });
+    // Tests never touch real file storage: uploads go to a throwaway folder on disk.
+    Object.assign(process.env, {
+      CHAIN_WORKERS: 'false',
+      PAYSTACK_SECRET_KEY: 'sk_test_e2e',
+      PAYSTACK_ENABLED: 'true',
+      PAYSTACK_CURRENCY: 'NGN',
+      CREDIT_PRICE: '1600',
+      STORAGE_DRIVER: 'local',
+      STORAGE_LOCAL_DIR: `${tmpdir()}/stakesync-e2e-uploads`,
+      STORAGE_PUBLIC_URL: '',
+    });
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication({ rawBody: true }); // as in main.ts, for signed webhooks
     app.setGlobalPrefix('api');
@@ -112,6 +124,32 @@ run('Welcome credits (e2e)', () => {
       [1, 9, 16],
       [2, 17, 19],
     ]);
+  });
+
+  it('builds link previews: invites reveal their challenge, private pages stay generic, banners become 1200x630 cards', async () => {
+    const pub = (await request(http).post('/api/challenges').set(as('host')).send(challenge('Preview Public')).expect(201)).body.id;
+    const priv = (await request(http).post('/api/challenges').set(as('host')).send(challenge('Preview Private', { privacy: 'private' })).expect(201)).body.id;
+    const [{ invite_code: code }] = await data.query<{ invite_code: string }[]>('SELECT invite_code FROM challenges WHERE slug = $1', [priv]);
+
+    const fromInvite = (await request(http).get('/api/previews').query({ path: `/i/${code}` }).expect(200)).body;
+    expect(fromInvite).toMatchObject({ title: 'Preview Private · Stake-Sync', image: null });
+    expect((await request(http).get('/api/previews').query({ path: `/c/${priv}` }).expect(200)).body.title).toBe('Stake-Sync');
+    expect((await request(http).get('/api/previews').query({ path: `/c/${pub}` }).expect(200)).body.title).toBe('Preview Public · Stake-Sync');
+    expect((await request(http).get('/api/previews').query({ path: '/explore' }).expect(200)).body).toMatchObject({ title: 'Stake-Sync', image: null });
+    await request(http).get('/api/previews/image').query({ path: `/c/${pub}` }).expect(404);
+
+    // With a banner, the preview points at a generated card.
+    const sharp = (await import('sharp')).default;
+    const banner = await sharp({ create: { width: 1600, height: 900, channels: 3, background: '#2b54f5' } }).png().toBuffer();
+    const storage = app.get(StorageService);
+    const url = storage.url(await storage.put('public/banners', banner, 'image/png'));
+    await data.query('UPDATE challenges SET banner_url = $1 WHERE slug = $2', [url, pub]);
+    const withBanner = (await request(http).get('/api/previews').query({ path: `/c/${pub}` }).expect(200)).body;
+    expect(withBanner.image).toContain('/api/previews/image?path=');
+    const img = await request(http).get('/api/previews/image').query({ path: `/c/${pub}` }).buffer(true).expect(200);
+    expect(img.headers['content-type']).toBe('image/jpeg');
+    const meta = await sharp(img.body as Buffer).metadata();
+    expect([meta.width, meta.height]).toEqual([1200, 630]);
   });
 
   it('keeps credit challenges off the escrow with the same fees as USDC', async () => {

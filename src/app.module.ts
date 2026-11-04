@@ -20,6 +20,7 @@ import { OrganizationsModule } from './modules/organizations/organizations.modul
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { SolanaModule } from './modules/payments/solana/solana.module.js';
 import { ReadingModule } from './modules/reading/reading.module.js';
+import { PreviewsModule } from './modules/previews/previews.module.js';
 import { AssistantModule } from './modules/assistant/assistant.module.js';
 import { ReputationModule } from './modules/reputation/reputation.module.js';
 import { RiskModule } from './modules/risk/risk.module.js';
@@ -55,6 +56,7 @@ import { VerificationModule } from './modules/verification/verification.module.j
     ReputationModule,
     AdminModule,
     ReadingModule,
+    PreviewsModule,
     AssistantModule,
   ],
   controllers: [AppController],
