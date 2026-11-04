@@ -119,6 +119,7 @@ Verification methods and what counts:
 - Friends: you post your update for the day and other members (or the host) confirm it.
 - Check-in: be at a place (the host's, or your own saved place, locked after first check-in), optionally checking out a minimum time later.
 - YouTube: uploads (videos or Shorts) that day. Twitch: minutes streamed (turn on "Store past broadcasts"). Steam: new achievements in the host's game. Todoist: tasks completed that day.
+- Twitch and Steam may show "Coming soon" in the app: they aren't switched on yet, so they can't be picked or connected. Until then, run the challenge with a daily screenshot (Photo proof) instead.
 - Camera: push-ups, sit-ups or squats counted live by your phone camera on /workout/<challenge>; half reps don't count; video stays on your phone unless you send it to the host.
 - Health: daily steps or distance from Apple Health / Health Connect, synced by the Stake-Sync mobile app.
 - Photo: a photo or short video taken that day, approved by the host (or checked against the rules if the host doesn't review in time). Old, edited or reused photos are flagged.
