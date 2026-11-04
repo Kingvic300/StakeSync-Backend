@@ -27,6 +27,7 @@ import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.
 import { UsersService } from '../users/users.service.js';
 import { AuthToken, Session, type AuthTokenKind } from './entities/auth.entities.js';
 import { OAuthService, type OAuthProfile, type OAuthProvider } from './oauth.service.js';
+import { assertAllowedEmail } from '../../common/email-policy.js';
 
 export interface RequestContext {
   ip?: string;
@@ -77,6 +78,7 @@ export class AuthService {
   async signup(dto: { name: string; email: string; password: string; acceptTerms: boolean }, ctx: RequestContext) {
     if (dto.acceptTerms !== true) throw termsRequired();
     const email = dto.email.trim().toLowerCase();
+    assertAllowedEmail(email);
     assertStrongPassword(dto.password, email);
     if (await this.users.existsBy({ email })) {
       throw new AppError('email_taken', 'An account already uses this email. Sign in instead, or reset your password.', HttpStatus.CONFLICT);
@@ -228,6 +230,7 @@ export class AuthService {
     if (!user) {
       // A new account: the sign-up screen's terms checkbox must have been ticked before going to Google/GitHub.
       if (data.acceptTerms !== true) throw termsRequired();
+      if (profile.email) assertAllowedEmail(profile.email);
       user = await this.users.save(
         this.users.create({
           email: profile.email?.toLowerCase() ?? null,
