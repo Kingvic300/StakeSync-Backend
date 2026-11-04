@@ -135,6 +135,13 @@ export class ChallengesController {
     return this.participation.abandonJoin(user.id, id);
   }
 
+  /** Leave early and forfeit the stake. */
+  @Post('challenges/:id/leave')
+  @HttpCode(200)
+  leave(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.participation.leave(user.id, id);
+  }
+
   @Get('challenges/:id/progress')
   progress(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.participation.progress(user.id, id);

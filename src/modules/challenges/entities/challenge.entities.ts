@@ -338,6 +338,7 @@ export class ChallengeRule extends BaseEntity {
 
 export type ParticipantStatus = 'pending' | 'active' | 'completed' | 'failed' | 'refunded';
 
+
 @Entity('participants')
 @Unique(['challengeId', 'userId'])
 export class Participant extends BaseEntity {
@@ -418,6 +419,10 @@ export class Participant extends BaseEntity {
 
   @Column({ default: false })
   settled: boolean;
+
+  /** Set when the person left early. They stay listed, aren't checked again, and forfeit their stake. */
+  @Column({ type: 'timestamptz', nullable: true })
+  leftAt: Date | null;
 
   @Column({ type: 'boolean', nullable: true })
   completed: boolean | null;

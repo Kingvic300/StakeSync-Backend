@@ -186,10 +186,12 @@ export function participationView(c: Challenge, p: Participant, verifications: V
     return { day: i + 1, state: 'pending', note: v?.detail || undefined };
   });
   const ladder = c.penaltiesBps.map((b) => b / 100);
-  const currentPenalty = penalty(p.stake, p.missedCount, c.freeStrikes, ladder);
+  // Leaving forfeits the whole stake.
+  const currentPenalty = p.leftAt ? p.stake : penalty(p.stake, p.missedCount, c.freeStrikes, ladder);
   return {
     challengeId: c.slug,
     status: p.status,
+    leftAt: p.leftAt?.toISOString() ?? null,
     today: cur === null ? (now < c.startsAt ? 0 : c.periodCount) : cur + 1,
     days: c.mode === 'days' ? days : days.slice(0, cur === null ? c.periodCount : cur + 1),
     count: c.mode === 'count' ? p.progress : undefined,

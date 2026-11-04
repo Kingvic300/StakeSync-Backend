@@ -225,6 +225,37 @@ export class ParticipationService {
     return participationView(c, p, vs);
   }
 
+  /**
+   * Leaving early: checks stop at once and the person settles as not finished, so their whole
+   * stake is forfeited under the challenge's rules (the joining fee was never refundable).
+   * They stay on the participant list. USDC challenges can't do this yet: the escrow program has
+   * no leave instruction, so their stake settles by the rules as usual.
+   */
+  async leave(userId: string, slug: string) {
+    const c = await this.challengesService.bySlug(slug);
+    const p = await this.participants.findOneBy({ challengeId: c.id, userId });
+    if (!p || p.status === 'pending') throw notFound('participation');
+    if (p.leftAt) throw conflict('already_left', 'You already left this challenge.');
+    if (p.status !== 'active' || p.settled || !['open', 'live', 'settling'].includes(c.status)) {
+      throw conflict('cant_leave', 'Your result in this challenge is already decided, so there’s nothing to leave.');
+    }
+    if (c.onChain) {
+      throw conflict('leave_unavailable', 'Leaving USDC challenges isn’t available yet. Your stake stays in escrow and settles by the challenge’s rules.');
+    }
+    // The status check makes two taps (or a settlement running now) safe: only one update wins.
+    const res = await this.participants.update({ id: p.id, status: 'active', settled: false, leftAt: IsNull() }, { status: 'failed', leftAt: new Date() });
+    if (!res.affected) throw conflict('cant_leave', 'Your result in this challenge was decided just now, so there’s nothing to leave.');
+    const unit = c.currency === 'credits' ? ' in credits' : '';
+    await this.notifications.notify(userId, {
+      kind: 'penalty',
+      title: `You left ${c.title}`,
+      body: p.stake > 0n ? `Your $${toUsd(p.stake).toFixed(2)} stake${unit} is forfeited and goes to the challenge’s forfeit pool.` : 'Your checks have stopped. You can join other challenges any time.',
+      href: `/c/${c.slug}`,
+      dedupeKey: `left:${p.id}`,
+    });
+    return this.progress(userId, slug);
+  }
+
   /** Everything the person is in, newest first, with progress. */
   async mine(userId: string) {
     const ps = await this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true }, order: { createdAt: 'DESC' } });

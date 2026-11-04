@@ -377,7 +377,8 @@ export class VerificationService {
   private async strikeOut(participantId: string, missed: number) {
     const p = await this.participants.findOne({ where: { id: participantId }, relations: { challenge: true } });
     const c = p?.challenge;
-    if (!p || !c || p.settled || c.stakeMode !== 'none' || c.mode !== 'days') return;
+    // Someone who left stays out, even if a dispute is won later.
+    if (!p || !c || p.settled || p.leftAt || c.stakeMode !== 'none' || c.mode !== 'days') return;
     const out = missed > c.periodCount - c.requiredPeriods;
     if (out && p.status === 'active') await this.participants.update({ id: p.id, status: 'active' }, { status: 'failed' });
     else if (!out && p.status === 'failed') await this.participants.update({ id: p.id, status: 'failed', settled: false }, { status: 'active' });

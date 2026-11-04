@@ -102,7 +102,8 @@ export class LifecycleService {
       let forfeited = 0n;
       const results: { p: Participant; done: boolean; pen: bigint }[] = [];
       for (const p of ps) {
-        const done = completed(p.missedCount, c.periodCount, c.requiredPeriods);
+        // Leaving early forfeits the stake, however the days went before.
+        const done = !p.leftAt && completed(p.missedCount, c.periodCount, c.requiredPeriods);
         const pen = done ? penalty(p.stake, p.missedCount, c.freeStrikes, c.penaltiesBps.map((b) => b / 100)) : 0n;
         forfeited += forfeit(p.stake, done, pen);
         if (done) finishers++;
