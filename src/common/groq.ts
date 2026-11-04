@@ -5,7 +5,18 @@ import { AppError } from './errors.js';
 // Needs GROQ_API_KEY (console.groq.com/keys); GROQ_MODEL picks the model.
 const BASE = 'https://api.groq.com/openai/v1';
 /** Tried in order when GROQ_MODEL isn't set or Groq no longer offers it. */
-const PREFERRED = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'llama-3.1-8b-instant'];
+// Groq retired llama-3.3-70b-versatile (seen 2026-11-04), so gpt-oss leads.
+const PREFERRED = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'llama-3.1-8b-instant'];
+
+/**
+ * Reasoning models spend tokens thinking before they answer, and a short max_tokens can leave the
+ * answer empty. Keep their thinking light and out of the reply.
+ */
+function reasoningParams(m: string): Record<string, unknown> {
+  if (/gpt-oss/.test(m)) return { reasoning_effort: 'low', include_reasoning: false };
+  if (/qwen3/.test(m)) return { reasoning_effort: 'none' };
+  return {};
+}
 
 const log = new Logger('Groq');
 
@@ -70,6 +81,7 @@ export async function groqChat(messages: ChatMessage[], opts: Options = {}, retr
         messages,
         max_tokens: opts.maxTokens ?? 700,
         temperature: opts.temperature ?? 0.3,
+        ...reasoningParams(using),
         ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
@@ -90,10 +102,13 @@ export async function groqChat(messages: ChatMessage[], opts: Options = {}, retr
     } catch {
       /* not JSON */
     }
-    log.error(`Groq ${res.status}${code ? ` ${code}` : ''} (model ${using}): ${msg}`);
+    const retiredModel = res.status === 404 || /model_(not_found|decommissioned)|does not exist|decommissioned/i.test(`${code} ${msg}`);
+    // A retired model is switched below, so it's a warning, not an error.
+    if (retiredModel && !retried) log.warn(`Groq ${res.status}${code ? ` ${code}` : ''} (model ${using}): ${msg}`);
+    else log.error(`Groq ${res.status}${code ? ` ${code}` : ''} (model ${using}): ${msg}`);
     if (res.status === 401 || res.status === 403) throw new AppError('ai_off', 'The assistant isn’t set up correctly yet. Please try again later.', 503);
     // The model was retired or renamed: switch to one Groq offers and try once more.
-    if (!retried && (res.status === 404 || /model_(not_found|decommissioned)|does not exist|decommissioned/i.test(`${code} ${msg}`))) {
+    if (!retried && retiredModel) {
       const next = await pickModel(key, using);
       if (next) {
         model = next;
