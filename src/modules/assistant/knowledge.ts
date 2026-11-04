@@ -54,7 +54,7 @@ Signed in:
 - /explore: browse open challenges by category, stake, reward, verification method. Filter and sort (trending, starting soon, reward, new, participants).
 - /create: create a challenge.
 - /c/<challenge> : a challenge page: rules, verification matrix, join button, chat, leaderboard, your days, proof upload, disputes.
-- /leaderboard: people and organization leaderboards.
+- /leaderboard: people and organization leaderboards. People are ranked live, every day, by how many days they verified in the last 30 (then consistency, streak and commitment score), so you climb as you show up, not only when a challenge ends. "All time" ranks by challenges finished.
 - /wallet: balance, Add money, Withdraw, history, linked wallets.
 - /u/<handle>: a profile (achievements, active, history). Your own profile has a Settings tab (/u/<you>?tab=settings, or just /profile) for privacy, notifications and calendar reminders. "Edit profile" changes name, bio, photo and profile theme.
 - /disputes: your disputes.

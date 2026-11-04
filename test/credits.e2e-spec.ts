@@ -164,6 +164,28 @@ run('Welcome credits (e2e)', () => {
     expect(rows[3]).toEqual(['Welcome credits', 100, 'credits']);
   });
 
+  it('ranks people daily from verified days, without waiting for a challenge to end', async () => {
+    // A live challenge: dana verifies 3 of the last days, eve 1, and nothing has settled.
+    for (const name of ['dana', 'eve']) await signup(name);
+    const slug = (await request(http).post('/api/challenges').set(as('host')).send(challenge('Credit Live')).expect(201)).body.id;
+    expect((await join('dana', slug, 5)).status).toBe(201);
+    expect((await join('eve', slug, 5)).status).toBe(201);
+    const [c] = await data.query<{ id: string }[]>('SELECT id FROM challenges WHERE slug = $1', [slug]);
+    await data.query("UPDATE challenges SET status = 'live', starts_at = now() - interval '5 days', join_by = now() - interval '5 days', ends_at = now() + interval '2 days' WHERE id = $1", [c.id]);
+    const ps = await data.query<{ id: string; user_id: string }[]>('SELECT id, user_id FROM participants WHERE challenge_id = $1', [c.id]);
+    for (const p of ps) {
+      const days = p.user_id === people.dana.id ? [0, 1, 2] : [0];
+      for (const period of days) {
+        await data.query("INSERT INTO verifications (participant_id, challenge_id, user_id, period, state, provider, decided_at) VALUES ($1, $2, $3, $4, 'verified', 'photo', now())", [p.id, c.id, p.user_id, period]);
+      }
+    }
+    const board = (await request(http).get('/api/leaderboards/people').expect(200)).body as { person: { handle: string }; verified30: number; consistency: number }[];
+    const rank = (name: string) => board.findIndex((r) => r.person.handle === name || r.person.handle.startsWith(name));
+    expect(rank('dana')).toBeGreaterThanOrEqual(0);
+    expect(rank('eve')).toBeGreaterThan(rank('dana'));
+    expect(board[rank('dana')]).toMatchObject({ verified30: 3, consistency: 100 });
+  });
+
   it('sells credits by card through Paystack, once per payment, from the amount actually paid', async () => {
     // Paystack's API, as seen from the server. The "real" fetch handles everything else.
     const paid = new Map<string, { amount: number; currency: string; status: string; userId: string }>();

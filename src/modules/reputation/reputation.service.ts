@@ -88,20 +88,37 @@ export class ReputationService {
 
   // ---------- leaderboards ----------
 
+  /**
+   * Live, ranked daily: anyone who showed up in the last 30 days, ordered by days verified, then
+   * consistency, then current streak, then commitment score. Nobody waits for a challenge to end.
+   */
   async people(viewerId?: string) {
+    const recent = await this.recentDays();
     const users = await this.users
       .createQueryBuilder('u')
-      .where("u.status = 'active' AND (u.privacy->>'showOnLeaderboards')::boolean IS NOT FALSE AND u.score > :base", { base: BASE_SCORE })
-      .orderBy('u.score', 'DESC')
-      .take(100)
+      .where("u.status = 'active' AND (u.privacy->>'showOnLeaderboards')::boolean IS NOT FALSE")
+      .andWhere('(u.id = ANY(:active) OR u.score > :base)', { active: [...recent.keys()], base: BASE_SCORE })
       .getMany();
     if (!users.length) return [];
     const ids = users.map((u) => u.id);
+    const streaks = await this.streaks(ids);
+    const live = (id: string) => recent.get(id) ?? { verified: 0, missed: 0 };
+    const consistency = (id: string) => {
+      const r = live(id);
+      return r.verified + r.missed ? r.verified / (r.verified + r.missed) : 0;
+    };
+    users.sort(
+      (a, b) =>
+        live(b.id).verified - live(a.id).verified ||
+        consistency(b.id) - consistency(a.id) ||
+        (streaks.get(b.id) ?? 0) - (streaks.get(a.id) ?? 0) ||
+        b.score - a.score,
+    );
+    users.splice(100);
     const parts = await this.participants.find({ where: { userId: In(ids), status: In(['completed', 'failed']) }, relations: { challenge: true } });
     const memberships = await this.members.findBy({ userId: In(ids) });
     const orgs = memberships.length ? await this.orgs.findBy({ id: In(memberships.map((m) => m.orgId)), verification: 'verified' }) : [];
     const prev = (await this.settings.get<Record<string, number> | undefined>('leaderboard_prev')) ?? {};
-    const streaks = await this.streaks(ids);
     return users.map((u, i) => {
       const mine = parts.filter((p) => p.userId === u.id);
       const done = mine.filter((p) => p.completed);
@@ -115,12 +132,37 @@ export class ReputationService {
         completed: done.length,
         rate: mine.length ? Math.round((done.length / mine.length) * 1000) / 10 : 0,
         streak: streaks.get(u.id) ?? 0,
+        /** Days with at least one verified check in the last 30 days: what the ranking is built on. */
+        verified30: live(u.id).verified,
+        /** Verified share of decided days in the last 30 days, in percent. */
+        consistency: Math.round(consistency(u.id) * 100),
         top,
         org: org?.name,
         change: prev[u.id] ? prev[u.id] - (i + 1) : 0,
         you: u.id === viewerId || undefined,
       };
     });
+  }
+
+  /**
+   * Per person, over the last 30 days: calendar days with a verified check, and days with a proven
+   * miss and nothing verified. Days that are pending, protected (outage) or excused don't count.
+   */
+  private async recentDays() {
+    const rows: { user_id: string; verified: string; missed: string }[] = await this.verifications.query(
+      `WITH d AS (
+         SELECT v.user_id, v.state,
+                to_char((c.starts_at + (v.period * c.period_secs) * interval '1 second') AT TIME ZONE c.timezone, 'YYYY-MM-DD') AS day
+         FROM verifications v JOIN challenges c ON c.id = v.challenge_id
+         WHERE v.state IN ('verified', 'failed') AND c.mode = 'days'
+           AND c.starts_at + (v.period * c.period_secs) * interval '1 second' > now() - interval '30 days'
+       ), per_day AS (
+         SELECT user_id, day, bool_or(state = 'verified') AS ok FROM d GROUP BY user_id, day
+       )
+       SELECT user_id, COUNT(*) FILTER (WHERE ok) AS verified, COUNT(*) FILTER (WHERE NOT ok) AS missed
+       FROM per_day GROUP BY user_id HAVING COUNT(*) FILTER (WHERE ok) > 0`,
+    );
+    return new Map(rows.map((r) => [r.user_id, { verified: Number(r.verified), missed: Number(r.missed) }]));
   }
 
   /** Consecutive days, up to yesterday, with at least one verified day in any challenge. */
