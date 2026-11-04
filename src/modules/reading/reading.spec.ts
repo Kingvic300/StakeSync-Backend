@@ -63,3 +63,25 @@ describe('ReadingAdapter', () => {
     expect((await a.day(ctx([], to))).outcome).toBe('failed');
   });
 });
+
+describe('PDF chunks', () => {
+  it('splits a book into chunks of CHUNK_PAGES pages, keeping every page in order', async () => {
+    const { PDFDocument, StandardFonts } = await import('pdf-lib');
+    const { splitPdf, CHUNK_PAGES } = await import('./books.js');
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let i = 1; i <= 20; i++) doc.addPage([300, 400]).drawText(`Page ${i}`, { x: 40, y: 200, size: 24, font });
+    const chunks = await splitPdf(Buffer.from(await doc.save()));
+    expect(CHUNK_PAGES).toBe(8);
+    expect(chunks.map((c) => [c.index, c.firstPage, c.lastPage])).toEqual([
+      [0, 1, 8],
+      [1, 9, 16],
+      [2, 17, 20],
+    ]);
+    for (const c of chunks) {
+      const back = await PDFDocument.load(c.data);
+      expect(back.getPageCount()).toBe(c.lastPage - c.firstPage + 1);
+      expect(c.data.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    }
+  });
+});

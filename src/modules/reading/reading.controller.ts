@@ -85,6 +85,18 @@ export class ReadingController {
     res.send(b.data);
   }
 
+  /** A few pages of a PDF book. Readers fetch the chunk they're on and the next one, not the whole file. */
+  @Throttle({ default: { limit: 600, ttl: 3600_000 } })
+  @Get(':slug/chunks/:index')
+  async chunk(@CurrentUser() user: AuthUser, @Param('slug') slug: string, @Param('index', ParseIntPipe) index: number, @Res() res: Response) {
+    const c = await this.reading.chunk(user.id, slug, index);
+    res.setHeader('Content-Type', 'application/pdf');
+    // A chunk never changes, so the browser can keep it for the whole challenge.
+    res.setHeader('Cache-Control', 'private, max-age=604800, immutable');
+    res.setHeader('Content-Disposition', 'inline');
+    res.send(c.data);
+  }
+
   @Get(':slug/pages')
   pages(@CurrentUser() user: AuthUser, @Param('slug') slug: string, @Query('from', ParseIntPipe) from: number, @Query('to', ParseIntPipe) to: number) {
     return this.reading.pages(user.id, slug, from, to);

@@ -17,7 +17,7 @@ import { Achievement, ReputationRecord } from '../modules/reputation/entities/re
 import { RiskFlag, RiskSignal } from '../modules/risk/entities/risk.entities.js';
 import { ConnectedAccount, User, Wallet } from '../modules/users/entities/user.entities.js';
 import { IntegrationRequest } from '../modules/verification/entities/integration-request.entity.js';
-import { ReadingBook, ReadingProgress, ReadingQuiz } from '../modules/reading/reading.entities.js';
+import { ReadingBook, ReadingBookChunk, ReadingProgress, ReadingQuiz } from '../modules/reading/reading.entities.js';
 import { ProofSubmission, ProviderIncident, Verification } from '../modules/verification/entities/verification.entities.js';
 
 export const ENTITIES = [
@@ -58,6 +58,7 @@ export const ENTITIES = [
   ErrorGroup,
   IntegrationRequest,
   ReadingBook,
+  ReadingBookChunk,
   ReadingProgress,
   ReadingQuiz,
 ];

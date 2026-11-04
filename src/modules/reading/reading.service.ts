@@ -1,17 +1,17 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomToken } from '../../common/crypto.js';
-import { AppError, forbidden, notFound } from '../../common/errors.js';
+import { AppError, errMsg, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ProofSubmittedEvent } from '../../common/events.js';
 import { Challenge, Participant, type QuizQuestion, type ReadingConfig } from '../challenges/entities/challenge.entities.js';
 import { currentPeriod, periodEnd } from '../challenges/schedule.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { ProofSubmission } from '../verification/entities/verification.entities.js';
-import { bookFormat, bookPages, titleFromName } from './books.js';
+import { bookFormat, bookPages, CHUNK_PAGES, splitPdf, titleFromName } from './books.js';
 import { writeQuiz } from './quiz-ai.js';
-import { ReadingBook, ReadingProgress, ReadingQuiz } from './reading.entities.js';
+import { ReadingBook, ReadingBookChunk, ReadingProgress, ReadingQuiz } from './reading.entities.js';
 
 /** Seconds between "still reading?" checks. */
 export const CHECK_EVERY_SECS = 600;
@@ -24,8 +24,13 @@ const secsBetween = (a: Date, b: Date) => (b.getTime() - a.getTime()) / 1000;
 
 @Injectable()
 export class ReadingService {
+  private readonly log = new Logger('Reading');
+  /** Books being split right now, so two readers opening an old book don't split it twice. */
+  private readonly splitting = new Map<string, Promise<boolean>>();
+
   constructor(
     @InjectRepository(ReadingBook) private readonly books: Repository<ReadingBook>,
+    @InjectRepository(ReadingBookChunk) private readonly chunks: Repository<ReadingBookChunk>,
     @InjectRepository(ReadingProgress) private readonly progress: Repository<ReadingProgress>,
     @InjectRepository(ReadingQuiz) private readonly quizzes: Repository<ReadingQuiz>,
     @InjectRepository(Challenge) private readonly challenges: Repository<Challenge>,
@@ -44,7 +49,42 @@ export class ReadingService {
     const saved = await this.books.save(
       this.books.create({ ownerId: userId, title: titleFromName(file.originalname), format, pageCount: pages.length, sizeBytes: file.buffer.length, textPages, pages, data: file.buffer }),
     );
+    // Stored in small chunks too, so readers load a few pages at a time.
+    if (format === 'pdf') await this.storeChunks(saved.id, file.buffer);
     return this.bookView(saved);
+  }
+
+  /** Splits a PDF into chunks and stores them. False if the PDF can't be split (the reader then uses the whole file). */
+  private async storeChunks(bookId: string, data: Buffer) {
+    try {
+      const parts = await splitPdf(data);
+      for (const c of parts) {
+        await this.chunks
+          .createQueryBuilder()
+          .insert()
+          .values({ bookId, index: c.index, firstPage: c.firstPage, lastPage: c.lastPage, sizeBytes: c.data.length, data: c.data })
+          .orIgnore()
+          .execute();
+      }
+      return true;
+    } catch (e) {
+      this.log.warn(`splitting book ${bookId} failed: ${errMsg(e)}`);
+      return false;
+    }
+  }
+
+  /** Books uploaded before chunking are split the first time someone reads them. */
+  private ensureChunks(bookId: string) {
+    const running = this.splitting.get(bookId);
+    if (running) return running;
+    const job = (async () => {
+      if (await this.chunks.existsBy({ bookId })) return true;
+      const b = await this.books.findOne({ where: { id: bookId }, select: { id: true, format: true, data: true } });
+      if (!b || b.format !== 'pdf') return false;
+      return this.storeChunks(bookId, b.data);
+    })().finally(() => this.splitting.delete(bookId));
+    this.splitting.set(bookId, job);
+    return job;
   }
 
   /** A book its owner uploaded, for the create form. */
@@ -85,7 +125,8 @@ export class ReadingService {
     const now = new Date();
     const period = currentPeriod(c, now);
     const base = {
-      book: { title: cfg.bookTitle, format: book?.format ?? 'pdf', pageCount: cfg.pageCount },
+      // PDFs load chunk by chunk: chunk n holds pages n × chunkPages + 1 onwards.
+      book: { title: cfg.bookTitle, format: book?.format ?? 'pdf', pageCount: cfg.pageCount, ...(book?.format === 'pdf' ? { chunkPages: CHUNK_PAGES } : {}) },
       minMinutes: cfg.minMinutes,
       checkEverySecs: CHECK_EVERY_SECS,
       checkAnswerSecs: CHECK_ANSWER_SECS,
@@ -124,6 +165,18 @@ export class ReadingService {
     const b = await this.books.findOne({ where: { id: cfg.bookId }, select: { id: true, format: true, data: true, title: true } });
     if (!b) throw notFound('book');
     return b;
+  }
+
+  /** One chunk of a PDF book (a few pages), for people in the challenge and its host. */
+  async chunk(userId: string, slug: string, index: number) {
+    const { cfg } = await this.access(userId, slug);
+    const max = Math.ceil(cfg.pageCount / CHUNK_PAGES) - 1;
+    if (!Number.isInteger(index) || index < 0 || index > max) throw notFound('pages');
+    const find = () => this.chunks.findOne({ where: { bookId: cfg.bookId, index }, select: { id: true, index: true, data: true } });
+    let c = await find();
+    if (!c && (await this.ensureChunks(cfg.bookId))) c = await find();
+    if (!c) throw new AppError('no_chunks', 'This book can’t be loaded in parts. Loading the whole book instead.', HttpStatus.CONFLICT);
+    return c;
   }
 
   async pages(userId: string, slug: string, from: number, to: number) {

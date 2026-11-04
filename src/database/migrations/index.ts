@@ -9,6 +9,7 @@ import { IntegrationRequests1792170000000 } from './1792170000000-IntegrationReq
 import { WelcomeCredits1792694264377 } from './1792694264377-WelcomeCredits.js';
 import { OrgSponsorFee1792800000000 } from './1792800000000-OrgSponsorFee.js';
 import { ReadingAndThemes1793000000000 } from './1793000000000-ReadingAndThemes.js';
+import { ReadingBookChunks1793100000000 } from './1793100000000-ReadingBookChunks.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -21,4 +22,5 @@ export const MIGRATIONS = [
   WelcomeCredits1792694264377,
   OrgSponsorFee1792800000000,
   ReadingAndThemes1793000000000,
+  ReadingBookChunks1793100000000,
 ];

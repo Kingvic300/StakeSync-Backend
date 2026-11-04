@@ -96,6 +96,24 @@ run('Welcome credits (e2e)', () => {
     expect(me.interests).toHaveLength(12);
   });
 
+  it('stores an uploaded PDF book in 8-page chunks so readers load it a few pages at a time', async () => {
+    const { PDFDocument, StandardFonts } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let i = 1; i <= 19; i++) {
+      doc.addPage([400, 500]).drawText(`Page ${i}. ` + 'Differential equations describe how things change over time. '.repeat(3), { x: 20, y: 400, size: 9, font, maxWidth: 360 });
+    }
+    const pdf = Buffer.from(await doc.save());
+    const r = await request(http).post('/api/reading/books').set(as('host')).attach('file', pdf, { filename: 'mth202.pdf', contentType: 'application/pdf' }).expect(201);
+    expect(r.body).toMatchObject({ format: 'pdf', pageCount: 19 });
+    const rows = await data.query<{ index: number; first_page: number; last_page: number }[]>('SELECT index, first_page, last_page FROM reading_book_chunks WHERE book_id = $1 ORDER BY index', [r.body.id]);
+    expect(rows.map((c) => [c.index, c.first_page, c.last_page])).toEqual([
+      [0, 1, 8],
+      [1, 9, 16],
+      [2, 17, 19],
+    ]);
+  });
+
   it('keeps credit challenges off the escrow with the same fees as USDC', async () => {
     const r = await request(http).post('/api/challenges').set(as('host')).send(challenge('Credit Fees')).expect(201);
     expect(r.body).toMatchObject({ currency: 'credits', escrow: null, settingUp: false, fees: { joinPercent: 2, platformSharePercent: 60 } });

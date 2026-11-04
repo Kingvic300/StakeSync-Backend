@@ -38,6 +38,31 @@ export class ReadingBook extends BaseEntity {
   data: Buffer;
 }
 
+/** A few pages of a PDF book, stored on their own so the reader can load the book chunk by chunk. */
+@Entity('reading_book_chunks')
+@Unique(['bookId', 'index'])
+export class ReadingBookChunk extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  bookId: string;
+
+  /** 0-based: chunk n holds pages n × CHUNK_PAGES + 1 onwards. */
+  @Column({ type: 'int' })
+  index: number;
+
+  @Column({ type: 'int' })
+  firstPage: number;
+
+  @Column({ type: 'int' })
+  lastPage: number;
+
+  @Column({ type: 'int' })
+  sizeBytes: number;
+
+  @Column({ type: 'bytea', select: false })
+  data: Buffer;
+}
+
 /**
  * One person's reading on one day: active time (only counted while the reader is open and they
  * answer the "still reading?" check every 10 minutes), the pages they opened, and quiz tries.

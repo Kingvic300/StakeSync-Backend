@@ -1,7 +1,29 @@
 import mammoth from 'mammoth';
+import { PDFDocument } from 'pdf-lib';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { AppError } from '../../common/errors.js';
 import type { BookFormat } from './reading.entities.js';
+
+/** Pages per stored PDF chunk. The reader downloads one chunk at a time, not the whole book. */
+export const CHUNK_PAGES = 8;
+
+/**
+ * Splits a PDF into small PDFs of CHUNK_PAGES pages each, so the reader can show page 1 after
+ * downloading a few pages instead of the whole book. Pages are copied as they are (text stays
+ * selectable, scans stay sharp).
+ */
+export async function splitPdf(data: Buffer): Promise<{ index: number; firstPage: number; lastPage: number; data: Buffer }[]> {
+  const src = await PDFDocument.load(data, { updateMetadata: false });
+  const total = src.getPageCount();
+  const chunks: { index: number; firstPage: number; lastPage: number; data: Buffer }[] = [];
+  for (let start = 0, index = 0; start < total; start += CHUNK_PAGES, index++) {
+    const out = await PDFDocument.create({ updateMetadata: false });
+    const idx = Array.from({ length: Math.min(CHUNK_PAGES, total - start) }, (_, i) => start + i);
+    for (const p of await out.copyPages(src, idx)) out.addPage(p);
+    chunks.push({ index, firstPage: start + 1, lastPage: start + idx.length, data: Buffer.from(await out.save({ useObjectStreams: true })) });
+  }
+  return chunks;
+}
 
 /** Largest book we take, in bytes. */
 export const BOOK_MAX_BYTES = 30 * 1024 * 1024;
