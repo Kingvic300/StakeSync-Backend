@@ -25,6 +25,8 @@ import { leetcodeQuestion } from '../verification/clients/leetcode.js';
 import { ReadingBook } from '../reading/reading.entities.js';
 import { steamEnabled } from '../verification/clients/steam.js';
 import { twitchEnabled } from '../verification/clients/twitch.js';
+import { livePostPlatforms } from '../verification/clients/posts.js';
+import { healthEnabled } from '../../common/providers.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
 import { currentPeriod } from './schedule.js';
 import { challengeView, defaultUnit, person, requirementText } from './views.js';
@@ -53,7 +55,13 @@ function defaultConfig(c: CreateChallengeDto): VerificationConfig {
     if (p === 'todoist') out.todoist = { minTasks: 3, ...given.todoist };
     if (p === 'friends') out.friends = { minConfirms: 1, ...given.friends };
     if (p === 'checkin') out.checkin = { radiusM: 150, ...given.checkin };
-    if (p === 'post') out.post = { platforms: ['x', 'linkedin', 'bluesky', 'tiktok'], ...given.post };
+    if (p === 'post') {
+      const post = { platforms: livePostPlatforms(), ...given.post };
+      // Platforms that are switched off are dropped; a challenge on only those can't be checked.
+      const platforms = post.platforms.filter((x) => livePostPlatforms().includes(x));
+      if (!platforms.length) throw new AppError('provider_off', 'TikTok posts can’t be checked yet. Pick X, LinkedIn or Bluesky.');
+      out.post = { ...post, platforms };
+    }
     if (p === 'camera') out.camera = { exercise: 'pushups', reps: 100, ...given.camera };
     if (p === 'health') out.health = { metric: c.mode === 'count' ? 'distance' : 'steps', threshold: c.mode === 'count' ? 1000 : 10_000, ...given.health };
     if (p === 'photo') out.photo = { instructions: 'Show today’s progress clearly', ...given.photo };
@@ -158,6 +166,8 @@ export class ChallengesService {
     // Steam and Twitch need keys; until they're set those checks can't run, so don't take money on them.
     if (dto.providers.includes('steam') && !steamEnabled()) throw new AppError('provider_off', 'Steam checks aren’t switched on yet. Pick another way to check progress.');
     if (dto.providers.includes('twitch') && !twitchEnabled()) throw new AppError('provider_off', 'Twitch checks aren’t switched on yet. Pick another way to check progress.');
+    // Health data is read by the mobile app, which isn't out yet.
+    if (dto.providers.includes('health') && !healthEnabled()) throw new AppError('provider_off', 'Step and distance checks need the Stake-Sync mobile app, which is coming soon. Pick another way to check progress.');
     const credits = dto.currency === 'credits';
     if (credits && dto.stakeMode === 'none') throw new AppError('invalid_stake', 'Credit challenges need a stake. Set one, or choose no stake without credits.');
     // Members confirm each other's days, so the money on the line stays small.

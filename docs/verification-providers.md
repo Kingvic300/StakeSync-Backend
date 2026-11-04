@@ -23,6 +23,8 @@ Every integration here can be built and run on a free tier. Paid upgrades only m
 | **Health** | Steps or distance from Apple Health / Health Connect | Free: read on the device | Needs the mobile app to read and upload (`POST /verification/health/sync`) |
 | **Photo** | Anything without an integration. EXIF date check, duplicate detection across accounts, then human review | Free (storage: local disk or Cloudflare R2's free 10 GB) | Upload in the app |
 
+**Switched off for now.** Health stays off until the mobile app ships (`HEALTH_ENABLED=true` turns it on). TikTok posts stay off because TikTok's oEmbed stopped returning the author and caption on 2026-11-04, so a post can't be tied to a person (`TIKTOK_POSTS_ENABLED=true` turns it back on once a working source is in place). Both show as "Coming soon" in the app, read from `GET /verification/providers`, and new challenges can't use them.
+
 **Strava has been removed.** You asked to drop tools without a usable free tier. On top of that,
 new Strava API apps are limited to one athlete until Strava reviews them, and Strava's newer API
 terms restrict showing a person's Strava data to other users, which conflicts with leaderboards.

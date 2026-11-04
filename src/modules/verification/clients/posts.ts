@@ -14,6 +14,15 @@ export type PostPlatform = (typeof POST_PLATFORMS)[number];
 
 export const PLATFORM_LABELS: Record<PostPlatform, string> = { x: 'X', linkedin: 'LinkedIn', bluesky: 'Bluesky', tiktok: 'TikTok' };
 
+/**
+ * TikTok's oEmbed stopped returning the author and caption (checked 2026-11-04), so a post can't
+ * be tied to a person. Off until a working source is in place; TIKTOK_POSTS_ENABLED=true turns it back on.
+ */
+export const tiktokEnabled = () => process.env.TIKTOK_POSTS_ENABLED === 'true';
+
+/** Platforms a new post challenge may use. */
+export const livePostPlatforms = (): PostPlatform[] => POST_PLATFORMS.filter((p) => p !== 'tiktok' || tiktokEnabled());
+
 export interface PublicPost {
   platform: PostPlatform;
   /** Stable ID, used to stop one post counting twice. */
@@ -108,6 +117,7 @@ const decode = (s: string) =>
 /** Reads a public post from its link. */
 export async function fetchPost(raw: string): Promise<PublicPost> {
   const link = parsePostUrl(await expandShortLink(raw));
+  if (link.platform === 'tiktok' && !tiktokEnabled()) throw new AppError('provider_off', 'TikTok posts can’t be checked yet. Post on X, LinkedIn or Bluesky instead.');
   const missing = (e: unknown) => {
     if (e instanceof Error && /HTTP (400|404|410)/.test(e.message)) throw notPublic(PLATFORM_LABELS[link.platform]);
     throw e;

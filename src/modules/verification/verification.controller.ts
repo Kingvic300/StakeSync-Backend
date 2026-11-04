@@ -8,6 +8,8 @@ import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { ProofsService } from './proofs.service.js';
 import { steamEnabled } from './clients/steam.js';
 import { twitchEnabled } from './clients/twitch.js';
+import { tiktokEnabled } from './clients/posts.js';
+import { healthEnabled } from '../../common/providers.js';
 
 class PhotoDto {
   @IsString()
@@ -215,7 +217,7 @@ export class VerificationController {
   @Public()
   @Get('providers')
   providers() {
-    return { steam: steamEnabled(), twitch: twitchEnabled() };
+    return { steam: steamEnabled(), twitch: twitchEnabled(), health: healthEnabled(), tiktok: tiktokEnabled() };
   }
 
   @Throttle({ default: { limit: 20, ttl: 3600_000 } })

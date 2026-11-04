@@ -28,6 +28,9 @@ export const PROVIDER_LABELS: Record<ProviderKey | 'google' | PostPlatform, stri
   google: 'Google',
 };
 
+/** Health data comes from the mobile app, which isn't released. HEALTH_ENABLED=true turns it on. */
+export const healthEnabled = () => process.env.HEALTH_ENABLED === 'true';
+
 export const providerFromLabel = (label: string) =>
   (Object.entries(PROVIDER_LABELS).find(([, v]) => v.toLowerCase() === label.toLowerCase())?.[0] ?? label.toLowerCase()) as ProviderKey;
 
