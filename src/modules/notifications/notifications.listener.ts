@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import {
   Events,
   type ChallengeEvent,
+  type CreditsLowEvent,
   type DisputeEvent,
   type MessageEvent,
   type MoneyEvent,
@@ -18,6 +19,7 @@ import { Challenge, Participant } from '../challenges/entities/challenge.entitie
 import { Dispute } from '../disputes/entities/dispute.entity.js';
 import { User } from '../users/entities/user.entities.js';
 import { Verification } from '../verification/entities/verification.entities.js';
+import { paystackEnabled } from '../credits/paystack.service.js';
 import { MailService } from './mail.service.js';
 import { NotificationsService } from './notifications.service.js';
 
@@ -38,6 +40,23 @@ export class NotificationsListener {
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly mail: MailService,
   ) {}
+
+  /** A stake took their credits under the low mark: tell them in the app and by email, at most once a day. */
+  @OnEvent(Events.CreditsLow, { async: true })
+  async onCreditsLow(e: CreditsLowEvent) {
+    const left = `$${toUsd(e.balance).toFixed(2)}`;
+    await this.notifications.notify(e.userId, {
+      kind: 'problem',
+      title: 'Your credits are running low',
+      body: paystackEnabled()
+        ? `You have ${left} in credits left. Top up from your Wallet so you can keep joining challenges.`
+        : `You have ${left} in credits left. Buying more credits is coming soon. Finish your challenges to win more back.`,
+      href: '/wallet',
+      dedupeKey: `credits-low:${e.userId}:${new Date().toISOString().slice(0, 10)}`,
+      email: true,
+      emailAction: 'Open your Wallet',
+    });
+  }
 
   /** Welcome email for every new account, whichever way they signed up. */
   @OnEvent(Events.UserSignedUp, { async: true })

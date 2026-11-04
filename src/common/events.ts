@@ -21,7 +21,15 @@ export const Events = {
   Sponsored: 'payments.sponsored',
   MessagePosted: 'community.message_posted',
   Reported: 'community.reported',
+  /** A stake took someone's credits below LOW_CREDITS */
+  CreditsLow: 'credits.low',
 } as const;
+
+export interface CreditsLowEvent {
+  userId: string;
+  /** What's left, in 6-decimal units */
+  balance: bigint;
+}
 
 export interface PeriodDecidedEvent {
   verificationId: string;

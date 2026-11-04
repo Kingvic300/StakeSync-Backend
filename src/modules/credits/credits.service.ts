@@ -1,14 +1,17 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { OnEvent } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, LessThan, Repository, type EntityManager } from 'typeorm';
 import { AppError } from '../../common/errors.js';
-import { Events, type UserEvent } from '../../common/events.js';
+import { Events, type CreditsLowEvent, type UserEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
 import { CreditEntry, type CreditKind } from '../payments/entities/payment.entities.js';
 
 /** Every new account starts with this much, in dollars, to stake on credit challenges. */
 export const WELCOME_CREDITS = 100;
+
+/** Below this many credits (in dollars), people get a heads-up that they're running low. */
+export const LOW_CREDITS = 10;
 
 export const CREDIT_LABEL: Record<CreditKind, string> = {
   welcome: 'Welcome credits',
@@ -30,6 +33,7 @@ export class CreditsService {
   constructor(
     @InjectRepository(CreditEntry) private readonly entries: Repository<CreditEntry>,
     private readonly data: DataSource,
+    private readonly events: EventEmitter2,
   ) {}
 
   @OnEvent(Events.UserSignedUp, { async: true, promisify: true })
@@ -57,7 +61,8 @@ export class CreditsService {
    * a ref takes nothing more. `feeRef` must be unique per join, like `ref`.
    */
   async stake(userId: string, amount: bigint, ref: string, challengeId: string, fee = 0n, feeRef = `fee:${ref}`) {
-    return this.data.transaction(async (m) => {
+    const low = toUnits(LOW_CREDITS);
+    const left = await this.data.transaction(async (m) => {
       await m.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`credits:${userId}`]);
       const done = await m.findOneBy(CreditEntry, { ref });
       if (done) return;
@@ -72,7 +77,11 @@ export class CreditsService {
       }
       await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'staked', amount: -amount, ref }).execute();
       if (fee > 0n) await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'join_fee', amount: -fee, ref: feeRef }).execute();
+      // Only when this stake is what crossed the line, so it isn't repeated on every join.
+      const after = balance - amount - fee;
+      return balance >= low && after < low ? after : null;
     });
+    if (left !== null && left !== undefined) this.events.emit(Events.CreditsLow, { userId, balance: left } satisfies CreditsLowEvent);
   }
 
   /**

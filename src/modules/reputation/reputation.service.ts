@@ -115,15 +115,18 @@ export class ReputationService {
         b.score - a.score,
     );
     users.splice(100);
-    const parts = await this.participants.find({ where: { userId: In(ids), status: In(['completed', 'failed']) }, relations: { challenge: true } });
+    // Finished challenges set the completion numbers; everything they've joined (running too) says what they're best at.
+    const parts = await this.participants.find({ where: { userId: In(ids), status: In(['active', 'completed', 'failed']) }, relations: { challenge: true } });
     const memberships = await this.members.findBy({ userId: In(ids) });
     const orgs = memberships.length ? await this.orgs.findBy({ id: In(memberships.map((m) => m.orgId)), verification: 'verified' }) : [];
     const prev = (await this.settings.get<Record<string, number> | undefined>('leaderboard_prev')) ?? {};
     return users.map((u, i) => {
-      const mine = parts.filter((p) => p.userId === u.id);
+      const joined = parts.filter((p) => p.userId === u.id);
+      const mine = joined.filter((p) => p.status !== 'active');
       const done = mine.filter((p) => p.completed);
+      // Best at: weighted by verified days, so a category they actually show up for wins.
       const cats = new Map<string, number>();
-      for (const p of done) cats.set(p.challenge!.category, (cats.get(p.challenge!.category) ?? 0) + 1);
+      for (const p of joined) cats.set(p.challenge!.category, (cats.get(p.challenge!.category) ?? 0) + 1 + p.verifiedCount + (p.completed ? 10 : 0));
       const top = [...cats.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
       const org = orgs.find((o) => memberships.some((m) => m.userId === u.id && m.orgId === o.id));
       return {
@@ -204,6 +207,7 @@ export class ReputationService {
           slug: o.slug,
           person: { name: o.name, handle: o.slug, hue: o.hue, avatarUrl: o.avatarUrl },
           active: parts.filter((p) => p.status === 'active').length,
+          members: await this.members.countBy({ orgId: o.id }),
           rate: finished.length ? Math.round((finished.filter((p) => p.completed).length / finished.length) * 1000) / 10 : 0,
           challenges: cs.length,
           sponsored: toUsd(BigInt(sponsored?.sum ?? '0')),
