@@ -57,6 +57,11 @@ export interface ChainChallenge {
   feeBps: number;
   joinFeeBps: number;
   joinFees: BN;
+  /**
+   * Treasury recorded when the challenge was created; finalize can only pay this wallet. Only on
+   * accounts made by the upgraded program (and only once the IDL here includes it), so optional.
+   */
+  treasury?: PublicKey;
 }
 
 export interface ChainConfig {
@@ -267,12 +272,18 @@ export class SolanaService {
       .instruction();
   }
 
+  /** Pays the treasury the challenge was created with, which the program enforces. */
   async finalizeIxs(challenge: PublicKey) {
-    if (!this.treasury) throw unavailable();
-    const treasuryToken = this.ata(this.treasury);
+    // The challenge's recorded treasury when the program has one, else the configured wallet (what the
+    // pre-upgrade program pays). An all-zero key means the account predates the field.
+    const chain = await this.fetchChallenge(challenge);
+    const recorded = chain?.treasury && !chain.treasury.equals(PublicKey.default) ? chain.treasury : undefined;
+    const treasury = recorded ?? this.treasury;
+    if (!treasury) throw unavailable();
+    const treasuryToken = this.ata(treasury);
     const payer = this.requirePlatform().publicKey;
     return [
-      createAssociatedTokenAccountIdempotentInstruction(payer, treasuryToken, this.treasury, this.usdcMint, this.tokenProgram),
+      createAssociatedTokenAccountIdempotentInstruction(payer, treasuryToken, treasury, this.usdcMint, this.tokenProgram),
       await this.program.methods
         .finalize()
         .accountsPartial({

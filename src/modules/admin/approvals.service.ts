@@ -1,7 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
-import { AppError, conflict, notFound } from '../../common/errors.js';
+import { PERMISSIONS, type AdminRole, type Permission } from '../../common/auth.js';
+import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { AuditService } from '../../core/audit.service.js';
 import { SettingsService, type PenaltyStructure } from '../../core/settings.service.js';
 import { Session } from '../auth/entities/auth.entities.js';
@@ -17,6 +18,20 @@ const LABEL: Record<ApprovalAction, string> = {
   suspend_account: 'Suspend account',
   change_penalty_structures: 'Change penalty structure',
 };
+
+/**
+ * The permission the second approver must hold: the same one needed to take the action directly.
+ * A view-only or support role can't approve a suspension or a penalty change (audit H1).
+ */
+export const APPROVAL_PERMISSION: Record<ApprovalAction, Permission> = {
+  confirm_dispute_failure: 'decide_disputes',
+  restrict_account: 'restrict_accounts',
+  suspend_account: 'restrict_accounts',
+  change_penalty_structures: 'manage_settings',
+};
+
+export const canApprove = (action: ApprovalAction, role: AdminRole | undefined) =>
+  Boolean(role && (PERMISSIONS[APPROVAL_PERMISSION[action]] as readonly AdminRole[]).includes(role));
 
 /** Four-eyes rule: high-impact admin actions wait for a second admin (admin app, PRD §29). */
 @Injectable()
@@ -40,7 +55,7 @@ export class ApprovalsService {
     return { status: 'pending_approval' as const, approvalId: a.id };
   }
 
-  async pending() {
+  async pending(role?: AdminRole) {
     const rows = await this.approvals.find({ where: { status: 'pending' }, order: { createdAt: 'DESC' } });
     const users = rows.length ? await this.users.findBy({ id: In(rows.map((r) => r.requestedById)) }) : [];
     return rows.map((r) => ({
@@ -50,15 +65,20 @@ export class ApprovalsService {
       reason: r.reason,
       requestedBy: users.find((u) => u.id === r.requestedById)?.name ?? 'Unknown',
       requestedById: r.requestedById,
+      /** Whether the admin asking may be the second approver (their own requests aside). */
+      canApprove: canApprove(r.action, role),
       at: r.createdAt.toISOString(),
     }));
   }
 
-  async decide(adminId: string, id: string, approve: boolean) {
+  async decide(adminId: string, role: AdminRole | undefined, id: string, approve: boolean) {
     const a = await this.approvals.findOneBy({ id, status: 'pending' });
     if (!a) throw notFound('approval');
     if (a.requestedById === adminId) throw new AppError('same_admin', 'A different admin has to approve this. That’s the point of the four-eyes rule.', HttpStatus.FORBIDDEN);
-    await this.approvals.update({ id }, { status: approve ? 'approved' : 'declined', decidedById: adminId, decidedAt: new Date() });
+    if (!canApprove(a.action, role)) throw forbidden("Your admin role can't approve this. It needs someone who could take the action themselves.");
+    // Conditional, so two admins deciding at once can't both run the action.
+    const res = await this.approvals.update({ id, status: 'pending' }, { status: approve ? 'approved' : 'declined', decidedById: adminId, decidedAt: new Date() });
+    if (!res.affected) throw conflict('already_decided', 'Another admin decided this just now.');
     const requester = await this.users.findOneBy({ id: a.requestedById });
     await this.audit.log(adminId, `${approve ? 'Approved' : 'Declined'}: ${LABEL[a.action]}`, a.target, `Second approver for request by ${requester?.name ?? 'unknown'}`);
     if (approve) await this.execute(a, adminId);

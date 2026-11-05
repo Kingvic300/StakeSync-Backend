@@ -13,7 +13,7 @@ import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
 import { Dispute } from '../disputes/entities/dispute.entity.js';
 import { Organization } from '../organizations/entities/organization.entities.js';
-import { LedgerEntry } from '../payments/entities/payment.entities.js';
+import { CreditEntry, LedgerEntry, Purchase, SponsorContribution } from '../payments/entities/payment.entities.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { RiskFlag, RiskSignal } from '../risk/entities/risk.entities.js';
 import { RiskService } from '../risk/risk.service.js';
@@ -38,6 +38,9 @@ export class AdminService {
     @InjectRepository(RiskSignal) private readonly signals: Repository<RiskSignal>,
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
     @InjectRepository(AuditEntry) private readonly auditRows: Repository<AuditEntry>,
+    @InjectRepository(SponsorContribution) private readonly sponsorRows: Repository<SponsorContribution>,
+    @InjectRepository(CreditEntry) private readonly creditRows: Repository<CreditEntry>,
+    @InjectRepository(Purchase) private readonly purchaseRows: Repository<Purchase>,
     private readonly solana: SolanaService,
     private readonly risk: RiskService,
     private readonly settings: SettingsService,
@@ -296,7 +299,9 @@ export class AdminService {
 
     const explorer = (a: string) => `https://explorer.solana.com/address/${a}${this.solana.cluster === 'mainnet-beta' ? '' : `?cluster=${this.solana.cluster}`}`;
     const fees = await this.settings.fees();
+    const liquidity = await this.liquidity(explorer);
     return {
+      liquidity,
       cluster: this.solana.cluster,
       wallet: wallet ? { address: wallet.toBase58(), explorer: explorer(wallet.toBase58()), usdc: usdc === null ? null : toUsd(usdc) } : null,
       // The program only pays the treasury it has on record; the API's setting must match it.
@@ -329,6 +334,151 @@ export class AdminService {
         forfeitShare: toUsd(total(c) - join(c)),
         finishers: c.finisherCount ?? 0,
       })),
+    };
+  }
+
+  /**
+   * What the platform's own hot wallet holds against what it owes. Organization sponsor fees wait
+   * there until each challenge ends (then go to the treasury, or back if it's cancelled), so its USDC
+   * must cover them. Also flags card payments that need a manual check.
+   */
+  private async liquidity(explorer: (a: string) => string) {
+    const platform = this.solana.platform?.publicKey ?? null;
+    const [usdc, sol, held, purchases] = await Promise.all([
+      platform ? this.solana.tokenAccountBalance(this.solana.ata(platform)).catch(() => null) : Promise.resolve(null),
+      platform ? this.solana.connection.getBalance(platform).catch(() => null) : Promise.resolve(null),
+      this.sponsorRows.createQueryBuilder('s').select('COALESCE(SUM(s.fee), 0)', 'sum').addSelect('COUNT(*)', 'n').where("s.fee_status = 'held'").getRawOne<{ sum: string; n: string }>(),
+      this.purchaseRows.createQueryBuilder('p').select('p.status', 'status').addSelect('COUNT(*)', 'n').where("p.status IN ('pending', 'mismatch')").groupBy('p.status').getRawMany<{ status: string; n: string }>(),
+    ]);
+    const owed = BigInt(held?.sum ?? '0');
+    return {
+      platformWallet: platform ? { address: platform.toBase58(), explorer: explorer(platform.toBase58()), usdc: usdc === null ? null : toUsd(usdc), sol: sol === null ? null : sol / 1e9 } : null,
+      sponsorFeesHeld: { amount: toUsd(owed), count: Number(held?.n ?? 0) },
+      /** null when the balance couldn't be read. */
+      covered: usdc === null ? null : usdc >= owed,
+      purchasesPending: Number(purchases.find((r) => r.status === 'pending')?.n ?? 0),
+      purchasesNeedingCheck: Number(purchases.find((r) => r.status === 'mismatch')?.n ?? 0),
+    };
+  }
+
+  /**
+   * Every way Stake-Sync earns, by stream. Real money (USDC): joining fees and the platform share of
+   * forfeits (paid by the escrow program at settlement), and organization sponsor fees. Credits: the
+   * joining fees and forfeits credit challenges keep. Card sales: what Paystack collected for credits,
+   * in its own currency. Currencies are never added together.
+   */
+  async revenue() {
+    const since30 = Date.now() - 30 * DAY;
+    const months = Array.from({ length: 12 }, (_, i) => {
+      const d = new Date();
+      d.setUTCDate(1);
+      d.setUTCMonth(d.getUTCMonth() - (11 - i));
+      return { key: d.toISOString().slice(0, 7), label: d.toLocaleString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' }) };
+    });
+    const monthOf = (d: Date | null | undefined) => d?.toISOString().slice(0, 7) ?? '';
+
+    const [onChain, sponsorFees, creditChallenges, cards, heldInEscrow, sponsorHeld] = await Promise.all([
+      this.challenges.find({ where: { status: 'ended', platformRevenue: Not(IsNull()) }, order: { settledAt: 'DESC' } }),
+      this.sponsorRows.find({ where: { feeStatus: 'paid' }, order: { updatedAt: 'DESC' } }),
+      this.creditRows
+        .createQueryBuilder('e')
+        .innerJoin(Challenge, 'c', 'c.id = e.challenge_id')
+        .select('c.id', 'id')
+        .addSelect('c.slug', 'slug')
+        .addSelect('c.title', 'title')
+        .addSelect('c.settled_at', 'settledAt')
+        .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'join_fee'), 0)`, 'joinFees')
+        .addSelect('COALESCE(-SUM(e.amount), 0)', 'net')
+        .where("c.status = 'ended' AND c.currency = 'credits'")
+        .groupBy('c.id')
+        .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; joinFees: string; net: string }>(),
+      this.purchaseRows.find({ where: { status: 'paid' }, order: { settledAt: 'DESC' } }),
+      this.participants
+        .createQueryBuilder('p')
+        .innerJoin('p.challenge', 'c')
+        .select('COALESCE(SUM(p.join_fee), 0)', 'sum')
+        .where('c.on_chain = true AND c.status IN (:...open)', { open: ['open', 'live', 'settling'] })
+        .andWhere("p.status = 'active'")
+        .getRawOne<{ sum: string }>(),
+      this.sponsorRows.createQueryBuilder('s').select('COALESCE(SUM(s.fee), 0)', 'sum').where("s.fee_status = 'held'").getRawOne<{ sum: string }>(),
+    ]);
+
+    type Item = { at: Date | null; join: bigint; kept: bigint };
+    const usdcChallenges: Item[] = onChain.map((c) => ({ at: c.settledAt, join: c.platformJoinFees ?? 0n, kept: (c.platformRevenue ?? 0n) - (c.platformJoinFees ?? 0n) }));
+    const credit: Item[] = creditChallenges.map((r) => {
+      const net = BigInt(r.net);
+      const join = BigInt(r.joinFees);
+      return { at: r.settledAt ? new Date(r.settledAt) : null, join, kept: net > join ? net - join : 0n };
+    });
+    const sum = <T>(list: T[], f: (x: T) => bigint, recent = false, at: (x: T) => Date | null = () => null) =>
+      list.filter((x) => !recent || (at(x)?.getTime() ?? 0) > since30).reduce((s, x) => s + f(x), 0n);
+    const itemAt = (x: Item) => x.at;
+    const feeAt = (s: SponsorContribution) => s.updatedAt;
+    const cardAt = (p: Purchase) => p.settledAt;
+    const major = (minor: bigint) => Number(minor) / 100;
+
+    const currencies = [...new Set(cards.map((p) => p.currency))];
+    const stream = (key: string, label: string, unit: string, note: string, all: bigint, last30: bigint, money: (n: bigint) => number = toUsd) => ({
+      key,
+      label,
+      unit,
+      note,
+      allTime: money(all),
+      last30: money(last30),
+    });
+    const streams = [
+      stream('usdc_join', 'Joining fees', 'USDC', 'Fee on top of every stake, paid to the treasury when the challenge settles.', sum(usdcChallenges, (x) => x.join), sum(usdcChallenges, (x) => x.join, true, itemAt)),
+      stream('usdc_forfeit', 'Share of forfeits', 'USDC', 'The platform share of stakes and penalties lost by people who missed, plus forfeits nobody won.', sum(usdcChallenges, (x) => x.kept), sum(usdcChallenges, (x) => x.kept, true, itemAt)),
+      stream('usdc_sponsor', 'Sponsor fees', 'USDC', 'Fee organizations pay on top of a sponsorship, released once the challenge ends.', sum(sponsorFees, (s) => s.fee), sum(sponsorFees, (s) => s.fee, true, feeAt)),
+      stream('credit_join', 'Joining fees', 'credits', 'Fees on credit stakes. Credits are play money and never cash out.', sum(credit, (x) => x.join), sum(credit, (x) => x.join, true, itemAt)),
+      stream('credit_forfeit', 'Forfeits kept', 'credits', 'Credit stakes lost and not won back by finishers, including the cut on 1-on-1s.', sum(credit, (x) => x.kept), sum(credit, (x) => x.kept, true, itemAt)),
+      ...currencies.map((cur) => {
+        const mine = cards.filter((p) => p.currency === cur);
+        return {
+          ...stream(`card_${cur.toLowerCase()}`, 'Credit sales by card', cur, `Collected by Paystack for ${mine.length} purchase${mine.length === 1 ? '' : 's'}. Paystack holds the money until it settles to the company bank account.`, sum(mine, (p) => p.paidMinor ?? 0n), sum(mine, (p) => p.paidMinor ?? 0n, true, cardAt), major),
+          count: mine.length,
+        };
+      }),
+    ];
+
+    const monthly = months.map((m) => {
+      const inM = <T>(list: T[], at: (x: T) => Date | null) => list.filter((x) => monthOf(at(x)) === m.key);
+      const u = inM(usdcChallenges, itemAt);
+      const cr = inM(credit, itemAt);
+      return {
+        month: m.label,
+        usdcJoin: toUsd(sum(u, (x) => x.join)),
+        usdcForfeit: toUsd(sum(u, (x) => x.kept)),
+        usdcSponsor: toUsd(sum(inM(sponsorFees, feeAt), (s) => s.fee)),
+        creditJoin: toUsd(sum(cr, (x) => x.join)),
+        creditForfeit: toUsd(sum(cr, (x) => x.kept)),
+        card: Object.fromEntries(currencies.map((cur) => [cur, major(sum(inM(cards, cardAt).filter((p) => p.currency === cur), (p) => p.paidMinor ?? 0n))])),
+      };
+    });
+
+    const recent = [
+      ...onChain.map((c) => ({ at: c.settledAt?.toISOString() ?? null, kind: 'Challenge settled', title: c.title, href: `/challenges?c=${c.slug}`, amount: toUsd(c.platformRevenue ?? 0n), unit: 'USDC' })),
+      ...creditChallenges.map((r) => ({ at: r.settledAt ? new Date(r.settledAt).toISOString() : null, kind: 'Credit challenge settled', title: r.title, href: `/challenges?c=${r.slug}`, amount: toUsd(BigInt(r.net) > 0n ? BigInt(r.net) : 0n), unit: 'credits' })),
+      ...sponsorFees.map((s) => ({ at: s.updatedAt.toISOString(), kind: 'Sponsor fee released', title: 'Organization sponsorship', href: null, amount: toUsd(s.fee), unit: 'USDC' })),
+      ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Card purchase', title: `${toUsd(p.credits)} credits`, href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
+    ]
+      .filter((r) => r.amount > 0)
+      .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
+      .slice(0, 60);
+
+    const total = (unit: string, key: 'allTime' | 'last30') => streams.filter((x) => x.unit === unit).reduce((n, x) => n + x[key], 0);
+    return {
+      totals: [
+        { unit: 'USDC', allTime: total('USDC', 'allTime'), last30: total('USDC', 'last30') },
+        ...currencies.map((cur) => ({ unit: cur, allTime: total(cur, 'allTime'), last30: total(cur, 'last30') })),
+        { unit: 'credits', allTime: total('credits', 'allTime'), last30: total('credits', 'last30') },
+      ],
+      streams,
+      monthly,
+      currencies,
+      /** Earned but not yet paid out to the treasury. */
+      pending: { joinFeesInEscrow: toUsd(BigInt(heldInEscrow?.sum ?? '0')), sponsorFeesHeld: toUsd(BigInt(sponsorHeld?.sum ?? '0')) },
+      recent,
     };
   }
 

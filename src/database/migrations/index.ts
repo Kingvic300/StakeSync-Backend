@@ -17,6 +17,7 @@ import { ParticipantRepo1793500000000 } from './1793500000000-ParticipantRepo.js
 import { ChatJoinLines1793600000000 } from './1793600000000-ChatJoinLines.js';
 import { JoinRequests1793700000000 } from './1793700000000-JoinRequests.js';
 import { PerformanceIndexes1793800000000 } from './1793800000000-PerformanceIndexes.js';
+import { MoneyIntegrity1793900000000 } from './1793900000000-MoneyIntegrity.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -37,4 +38,5 @@ export const MIGRATIONS = [
   ChatJoinLines1793600000000,
   JoinRequests1793700000000,
   PerformanceIndexes1793800000000,
+  MoneyIntegrity1793900000000,
 ];

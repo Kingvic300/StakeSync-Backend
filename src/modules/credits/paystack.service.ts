@@ -1,12 +1,18 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Repository } from 'typeorm';
+import { DataSource, LessThan, Repository } from 'typeorm';
 import { AppError, errMsg, notFound, unavailable } from '../../common/errors.js';
 import { toUsd, USDC } from '../../common/money.js';
+import { LogsService } from '../../core/logs/logs.service.js';
+import { Purchase } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { CreditsService } from './credits.service.js';
+
+/** Pending checkouts older than this are given up on by the reconciliation sweep. */
+const EXPIRE_AFTER_MS = 48 * 3600_000;
 
 const BASE = 'https://api.paystack.co';
 /** Smallest and largest card top-up, in credits (1 credit = $1). */
@@ -48,19 +54,28 @@ interface PaystackTx {
   metadata?: { userId?: string } | string | null;
 }
 
+/** Thrown when what Paystack collected doesn't match the purchase we recorded. Never retried. */
+const mismatch = () =>
+  new AppError('payment_mismatch', 'This payment needs a manual check. Email stakesync2@gmail.com with its reference.', HttpStatus.CONFLICT);
+
 /**
- * Card top-ups through Paystack. Credits are only added after we read the transaction back from
- * Paystack with the secret key, and they're worked out from the amount actually paid, so a
- * tampered checkout can't buy more than it paid for. Each reference credits once.
+ * Card top-ups through Paystack. Paystack holds the naira; we only add credits. Every checkout is
+ * recorded first as a `Purchase` with the price locked in. Credits are added only after we read the
+ * transaction back from Paystack with the secret key and it matches that record exactly: reference,
+ * owner, currency and amount. Each purchase credits once.
  */
 @Injectable()
 export class PaystackService {
   private readonly log = new Logger('Paystack');
+  private sweeping = false;
 
   constructor(
     private readonly credits: CreditsService,
     private readonly config: ConfigService,
+    private readonly logs: LogsService,
+    private readonly data: DataSource,
     @InjectRepository(User) private readonly users: Repository<User>,
+    @InjectRepository(Purchase) private readonly purchases: Repository<Purchase>,
   ) {}
 
   private secret() {
@@ -106,51 +121,133 @@ export class PaystackService {
     if (!user.email || !user.emailVerifiedAt) throw new AppError('email_required', 'Confirm your email first. Paystack sends your receipt there.', HttpStatus.FORBIDDEN);
     const { currency, minorPerCredit } = creditPrice();
     const reference = `ss_${randomUUID().replace(/-/g, '')}`;
+    const amountMinor = minorPerCredit * BigInt(credits);
+    // Recorded before the checkout exists, so settlement compares against what we asked for.
+    const purchase = await this.purchases.save(
+      this.purchases.create({ userId, reference, currency, amountMinor, credits: BigInt(credits) * USDC, status: 'pending', paidMinor: null, detail: null, settledAt: null }),
+    );
     const appUrl = this.config.get<string>('appUrl') ?? '';
-    const data = await this.call<{ authorization_url: string; reference: string }>('/transaction/initialize', {
-      method: 'POST',
-      body: JSON.stringify({
-        email: user.email,
-        amount: (minorPerCredit * BigInt(credits)).toString(),
-        currency,
-        reference,
-        // Paystack adds ?trxref=…&reference=… when it sends the person back.
-        callback_url: `${appUrl}/wallet`,
-        metadata: { userId, credits, cancel_action: `${appUrl}/wallet` },
-      }),
-    });
-    return { authorizationUrl: data.authorization_url, reference: data.reference };
+    try {
+      const data = await this.call<{ authorization_url: string; reference: string }>('/transaction/initialize', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: user.email,
+          amount: amountMinor.toString(),
+          currency,
+          reference,
+          // Paystack adds ?trxref=…&reference=… when it sends the person back.
+          callback_url: `${appUrl}/wallet`,
+          metadata: { userId, credits, cancel_action: `${appUrl}/wallet` },
+        }),
+      });
+      return { authorizationUrl: data.authorization_url, reference };
+    } catch (e) {
+      await this.purchases.update({ id: purchase.id, status: 'pending' }, { status: 'failed', detail: 'Checkout could not be opened.' });
+      throw e;
+    }
   }
 
   /**
-   * Reads the transaction from Paystack and adds the credits if it succeeded. Idempotent. With
-   * `userId`, only the person who paid can check it.
+   * Reads the transaction from Paystack and adds the credits if it succeeded and matches the
+   * recorded purchase exactly. Idempotent. With `userId`, only the person who paid can check it.
    */
   async settle(reference: string, userId?: string) {
     if (!/^[\w.=-]{6,100}$/.test(reference)) throw notFound('payment');
+    const purchase = await this.purchases.findOneBy({ reference });
+    if (!purchase || (userId && purchase.userId !== userId)) throw notFound('payment');
+    if (purchase.status === 'paid') return { status: 'success' as const, credits: toUsd(purchase.credits) };
+    if (purchase.status === 'mismatch') throw mismatch();
+
     const tx = await this.call<PaystackTx>(`/transaction/verify/${encodeURIComponent(reference)}`);
-    const meta = typeof tx.metadata === 'string' ? (JSON.parse(tx.metadata || '{}') as { userId?: string }) : (tx.metadata ?? {});
-    const owner = meta.userId;
-    if (!owner || (userId && owner !== userId)) throw notFound('payment');
-    if (tx.status !== 'success') return { status: tx.status === 'abandoned' || tx.status === 'failed' ? ('failed' as const) : ('pending' as const) };
-    const { currency, minorPerCredit } = creditPrice();
-    if (tx.currency.toUpperCase() !== currency) {
-      this.log.error(`payment ${reference} in ${tx.currency}, expected ${currency}: not credited`);
-      throw new AppError('payment_mismatch', 'This payment needs a manual check. Email stakesync2@gmail.com with its reference.', HttpStatus.CONFLICT);
+    let meta: { userId?: string } = {};
+    try {
+      meta = typeof tx.metadata === 'string' ? (JSON.parse(tx.metadata || '{}') as { userId?: string }) : (tx.metadata ?? {});
+    } catch {
+      meta = {};
     }
-    if (!(await this.users.existsBy({ id: owner }))) throw notFound('account');
-    const units = creditsFor(BigInt(tx.amount), minorPerCredit);
-    if (units > 0n) await this.credits.add(owner, 'purchase', units, `paystack:${reference}`);
-    return { status: 'success' as const, credits: toUsd(units) };
+    if (tx.reference !== reference) throw notFound('payment');
+    if (tx.status !== 'success') {
+      // 'abandoned' means the checkout is still open and can be paid later; only a hard failure is final.
+      if (tx.status === 'failed' || tx.status === 'reversed') {
+        await this.purchases.update({ id: purchase.id, status: 'pending' }, { status: 'failed', detail: `Paystack: ${tx.status}` });
+        return { status: 'failed' as const };
+      }
+      return { status: tx.status === 'abandoned' ? ('failed' as const) : ('pending' as const) };
+    }
+
+    const paid = BigInt(tx.amount);
+    const problems = [
+      meta.userId !== purchase.userId && 'owner',
+      tx.currency?.toUpperCase() !== purchase.currency && 'currency',
+      paid !== purchase.amountMinor && 'amount',
+    ].filter(Boolean);
+    if (problems.length) {
+      const detail = `Paid ${paid} ${tx.currency}, expected ${purchase.amountMinor} ${purchase.currency}; mismatch on ${problems.join(', ')}`;
+      await this.purchases.update({ id: purchase.id, status: 'pending' }, { status: 'mismatch', paidMinor: paid, detail: detail.slice(0, 300) });
+      this.logs.security('payment_mismatch', `Paystack payment ${reference} doesn't match its purchase: not credited`, {}, { reference, userId: purchase.userId, problems });
+      this.log.error(`payment ${reference}: ${detail}`);
+      throw mismatch();
+    }
+
+    await this.data.transaction(async (m) => {
+      // Only one settlement wins; a replayed webhook or a second tab finds it already paid.
+      const res = await m.update(Purchase, { id: purchase.id, status: 'pending' }, { status: 'paid', paidMinor: paid, settledAt: new Date() });
+      if (res.affected) await this.credits.add(purchase.userId, 'purchase', purchase.credits, `paystack:${reference}`, null, m);
+    });
+    return { status: 'success' as const, credits: toUsd(purchase.credits) };
   }
 
-  /** Signed webhook: charge.success settles the payment (read back from Paystack, not trusted as sent). */
+  /**
+   * Signed webhook: charge.success settles the payment (read back from Paystack, not trusted as sent).
+   * A permanent problem (unknown reference, mismatch) is acknowledged so Paystack stops sending it;
+   * anything transient fails the request, so Paystack retries it.
+   */
   async webhook(raw: Buffer | undefined, signature: string | undefined) {
-    if (!raw || !validSignature(raw, signature, this.secret())) throw new AppError('bad_signature', 'Invalid signature.', HttpStatus.UNAUTHORIZED);
-    const event = JSON.parse(raw.toString('utf8')) as { event?: string; data?: { reference?: string } };
-    if (event.event === 'charge.success' && event.data?.reference) {
-      await this.settle(event.data.reference).catch((e) => this.log.warn(`webhook ${event.data!.reference}: ${errMsg(e)}`));
+    if (!raw || !validSignature(raw, signature, this.secret())) {
+      this.logs.security('paystack_bad_signature', 'Paystack webhook with an invalid signature');
+      throw new AppError('bad_signature', 'Invalid signature.', HttpStatus.UNAUTHORIZED);
+    }
+    let event: { event?: string; data?: { reference?: string } };
+    try {
+      event = JSON.parse(raw.toString('utf8')) as typeof event;
+    } catch {
+      return { received: true };
+    }
+    const reference = event.data?.reference;
+    if (event.event === 'charge.success' && reference) {
+      try {
+        await this.settle(reference);
+      } catch (e) {
+        const status = e instanceof HttpException ? e.getStatus() : 500;
+        this.log.warn(`webhook ${reference}: ${errMsg(e)}`);
+        if (status >= 500) throw e;
+      }
     }
     return { received: true };
+  }
+
+  /**
+   * Reconciliation: re-checks checkouts still pending with Paystack, so a missed or failed webhook
+   * never leaves a paid purchase without its credits. Gives up on ones open for 48 hours.
+   */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async reconcile() {
+    if (!paystackEnabled() || this.sweeping) return;
+    this.sweeping = true;
+    try {
+      const due = await this.purchases.find({ where: { status: 'pending', createdAt: LessThan(new Date(Date.now() - 2 * 60_000)) }, order: { createdAt: 'ASC' }, take: 50 });
+      for (const p of due) {
+        try {
+          const r = await this.settle(p.reference);
+          if (r.status !== 'success' && Date.now() - p.createdAt.getTime() > EXPIRE_AFTER_MS) {
+            await this.purchases.update({ id: p.id, status: 'pending' }, { status: 'expired', detail: 'Not paid within 48 hours.' });
+          }
+        } catch (e) {
+          this.log.warn(`reconcile ${p.reference}: ${errMsg(e)}`);
+        }
+      }
+    } finally {
+      this.sweeping = false;
+    }
   }
 }

@@ -3,7 +3,7 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
-import { In, LessThan, LessThanOrEqual, Repository } from 'typeorm';
+import { In, LessThan, LessThanOrEqual, Repository, type EntityManager } from 'typeorm';
 import { Events, type ChallengeEvent, type ParticipantEvent } from '../../common/events.js';
 import { completed, distribute, duelOutcome, forfeit, isDuel, penalty } from '../../common/settlement-math.js';
 import { CreditsService } from '../credits/credits.service.js';
@@ -89,44 +89,53 @@ export class LifecycleService {
     for (const c of done) await this.challenges.update({ id: c.id }, { status: 'settling' });
   }
 
-  /** No-money and credit challenges settle here, with the same rules the program uses. */
+  /**
+   * No-money and credit challenges settle here, with the same rules the program uses. Each challenge
+   * settles in one database transaction with its row locked: results, payouts and the "ended" status
+   * commit together or not at all, so a crash can't leave finishers unpaid or split the pot over
+   * only some of them (audit M2). Notifications go out after the commit.
+   */
   private async settleOffChain() {
     const list = await this.challenges.findBy({ status: 'settling', onChain: false });
     for (const c of list) {
       if (new Date() < settleAfter(c)) continue;
       const open = await this.verifications.countBy({ challengeId: c.id, state: In(['pending', 'unavailable', 'disputed']) });
       if (open || !(await this.verification.isComplete(c))) continue;
-      // 'failed' and unsettled: struck out of a no-stake challenge before the end.
-      const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'failed']), settled: false });
-      if (isDuel(c)) {
-        await this.settleDuel(c, ps);
-        continue;
-      }
-      let finishers = 0;
-      let forfeited = 0n;
-      const results: { p: Participant; done: boolean; pen: bigint }[] = [];
-      for (const p of ps) {
-        // Leaving early forfeits the stake, however the days went before.
-        const done = !p.leftAt && completed(p.missedCount, c.periodCount, c.requiredPeriods);
-        const pen = done ? penalty(p.stake, p.missedCount, c.freeStrikes, c.penaltiesBps.map((b) => b / 100)) : 0n;
-        forfeited += forfeit(p.stake, done, pen);
-        if (done) finishers++;
-        results.push({ p, done, pen });
-        await this.participants.update({ id: p.id }, { settled: true, completed: done, penalty: pen, status: done ? 'completed' : 'failed' });
-      }
-      const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.forfeitsToFinishers);
-      // Credits pay out straight into the balance; there's nothing to claim. Forfeits nobody wins are gone.
-      if (c.currency === 'credits') {
-        for (const { p, pen } of results.filter((r) => r.done)) {
-          const payout = p.stake - pen + d.rewardPerFinisher;
-          await this.participants.update({ id: p.id }, { claimable: payout, claimed: true });
-          if (payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id);
+      const settled = await this.challenges.manager.transaction(async (m) => {
+        // Another run (or instance) settling the same challenge waits here, then finds it ended.
+        const locked = await m.findOne(Challenge, { where: { id: c.id, status: 'settling' }, lock: { mode: 'pessimistic_write' } });
+        if (!locked) return null;
+        // 'failed' and unsettled: struck out of a no-stake challenge before the end.
+        const ps = await m.findBy(Participant, { challengeId: c.id, status: In(['active', 'failed']), settled: false });
+        if (isDuel(c)) return this.settleDuel(c, ps, m);
+        let finishers = 0;
+        let forfeited = 0n;
+        const results: { p: Participant; done: boolean; pen: bigint }[] = [];
+        for (const p of ps) {
+          // Leaving early forfeits the stake, however the days went before.
+          const done = !p.leftAt && completed(p.missedCount, c.periodCount, c.requiredPeriods);
+          const pen = done ? penalty(p.stake, p.missedCount, c.freeStrikes, c.penaltiesBps.map((b) => b / 100)) : 0n;
+          forfeited += forfeit(p.stake, done, pen);
+          if (done) finishers++;
+          results.push({ p, done, pen });
+          await m.update(Participant, { id: p.id }, { settled: true, completed: done, penalty: pen, status: done ? 'completed' : 'failed' });
         }
-      }
-      for (const { p } of results) {
+        const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.forfeitsToFinishers);
+        // Credits pay out straight into the balance; there's nothing to claim. Forfeits nobody wins are gone.
+        if (c.currency === 'credits') {
+          for (const { p, pen } of results.filter((r) => r.done)) {
+            const payout = p.stake - pen + d.rewardPerFinisher;
+            await m.update(Participant, { id: p.id }, { claimable: payout, claimed: true });
+            if (payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id, m);
+          }
+        }
+        await m.update(Challenge, { id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: finishers, rewardPerFinisher: d.rewardPerFinisher });
+        return ps;
+      });
+      if (!settled) continue;
+      for (const p of settled) {
         this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
       }
-      await this.challenges.update({ id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: finishers, rewardPerFinisher: d.rewardPerFinisher });
       this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
     }
   }
@@ -134,13 +143,13 @@ export class LifecycleService {
   /**
    * A 1-on-1: whoever has more verified days (or more progress, in count mode) takes the other's
    * stake, less Stake-Sync's 20% of what they won. Same score: both get their stake back. Strikes
-   * and penalties don't apply; it's head to head.
+   * and penalties don't apply; it's head to head. Runs inside the caller's settlement transaction.
    */
-  private async settleDuel(c: Challenge, ps: Participant[]) {
+  private async settleDuel(c: Challenge, ps: Participant[], m: EntityManager) {
     const score = (p: Participant) => (c.mode === 'days' ? p.verifiedCount : p.progress);
     const pay = async (p: Participant, payout: bigint, won: boolean) => {
-      await this.participants.update({ id: p.id }, { settled: true, completed: won, penalty: p.stake > payout ? p.stake - payout : 0n, status: won ? 'completed' : 'failed', claimable: payout, claimed: true });
-      if (c.currency === 'credits' && payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id);
+      await m.update(Participant, { id: p.id }, { settled: true, completed: won, penalty: p.stake > payout ? p.stake - payout : 0n, status: won ? 'completed' : 'failed', claimable: payout, claimed: true });
+      if (c.currency === 'credits' && payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id, m);
     };
     let winner: Participant | null = null;
     if (ps.length === 1) {
@@ -154,9 +163,8 @@ export class LifecycleService {
       await pay(a, r.payouts[0], r.winner === null ? !(a.leftAt && b.leftAt) : r.winner === 0);
       await pay(b, r.payouts[1], r.winner === null ? !(a.leftAt && b.leftAt) : r.winner === 1);
     }
-    for (const p of ps) this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
-    await this.challenges.update({ id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: winner ? 1 : ps.length, rewardPerFinisher: 0n });
-    this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
+    await m.update(Challenge, { id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: winner ? 1 : ps.length, rewardPerFinisher: 0n });
+    return ps;
   }
 
   /** Wallet joins that were never signed: check the chain once, then let them go. */

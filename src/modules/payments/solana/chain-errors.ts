@@ -21,6 +21,7 @@ const MESSAGES: Partial<Record<(typeof STAKE_SYNC_ERRORS)[keyof typeof STAKE_SYN
   TooLateToCancel: 'This challenge has started, so it can’t be cancelled.',
   CannotReclaim: 'Sponsorship can only be taken back if the challenge was cancelled or nobody finished.',
   NotOpen: 'This challenge isn’t open for that right now.',
+  TooManyDisputes: 'You already have 3 days under review. Wait for those to be decided first.',
 };
 
 /** Converts a failed chain call into something safe to show. Re-throws AppErrors unchanged. */

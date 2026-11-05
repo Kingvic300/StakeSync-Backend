@@ -115,6 +115,8 @@ run('API (e2e)', () => {
 
   it('keeps admin endpoints away from member tokens', () => request(http).get('/api/admin/overview').set('Authorization', `Bearer ${token}`).expect(403));
 
+  let adminToken = '';
+
   it('requires two-step verification for admins, then shows the server and error logs', async () => {
     await app.get(DataSource).query(`UPDATE users SET admin_role = 'Super admin', locked_until = NULL, failed_logins = 0 WHERE email = $1`, [email]);
     // No passwords: an admin without an authenticator app signs in once with an emailed setup code.
@@ -135,6 +137,7 @@ run('API (e2e)', () => {
     const setup = await request(http).post('/api/auth/admin/2fa/setup').set('Authorization', `Bearer ${login.body.accessToken}`).expect(200);
     const enabled = await request(http).post('/api/auth/admin/2fa/enable').set('Authorization', `Bearer ${login.body.accessToken}`).send({ code: totpCode(setup.body.secret) }).expect(200);
     const admin = enabled.body.accessToken;
+    adminToken = admin;
     // The same code can't be used twice; a code is required; a wrong email looks like a wrong code.
     await request(http).post('/api/auth/admin/login').send({ email, code: totpCode(setup.body.secret) }).expect(401);
     await request(http).post('/api/auth/admin/login').send({ email }).expect(400);
@@ -167,4 +170,17 @@ run('API (e2e)', () => {
     const again = await request(http).get('/api/admin/errors?q=Payout').set('Authorization', `Bearer ${admin}`).expect(200);
     expect(again.body[0].status).toBe('open'); // it came back, so it reopens
   });
+
+  // Revenue streams stay apart by currency; the treasury reads balances from Solana, so it gets more time.
+  it('shows revenue by stream and the hot wallet’s obligations to finance admins only', async () => {
+    const admin = adminToken;
+    expect(admin).not.toBe('');
+    const revenue = (await request(http).get('/api/admin/revenue').set('Authorization', `Bearer ${admin}`).expect(200)).body;
+    expect(revenue.streams.map((x: { key: string }) => x.key)).toEqual(expect.arrayContaining(['usdc_join', 'usdc_forfeit', 'usdc_sponsor', 'credit_join', 'credit_forfeit']));
+    expect(revenue.monthly).toHaveLength(12);
+    expect(revenue.totals.map((t: { unit: string }) => t.unit)).toEqual(expect.arrayContaining(['USDC', 'credits']));
+    const treasury = (await request(http).get('/api/admin/treasury').set('Authorization', `Bearer ${admin}`).expect(200)).body;
+    expect(treasury.liquidity).toMatchObject({ sponsorFeesHeld: { amount: 0 }, purchasesNeedingCheck: expect.any(Number) });
+    await request(http).get('/api/admin/revenue').set('Authorization', `Bearer ${token}`).expect(403);
+  }, 30_000);
 });

@@ -252,17 +252,18 @@ run('Welcome credits (e2e)', () => {
     expect(board[rank('dana')]).toMatchObject({ verified30: 3, consistency: 100 });
   });
 
-  it('sells credits by card through Paystack, once per payment, from the amount actually paid', async () => {
+  it('sells credits by card through Paystack, once per payment, only when the payment matches the purchase', async () => {
     // Paystack's API, as seen from the server. The "real" fetch handles everything else.
     const paid = new Map<string, { amount: number; currency: string; status: string; userId: string }>();
+    let tamper = true;
     const real = globalThis.fetch;
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (!url.startsWith('https://api.paystack.co')) return real(input, init);
       if (url.endsWith('/transaction/initialize')) {
         const b = JSON.parse(String(init!.body)) as { reference: string; amount: string; currency: string; metadata: { userId: string } };
-        // The person then pays less than asked on a tampered checkout: 8,000 instead of 16,000.
-        paid.set(b.reference, { amount: Number(b.amount) / 2, currency: b.currency, status: 'success', userId: b.metadata.userId });
+        // The first checkout is tampered with: ₦8,000 paid instead of ₦16,000.
+        paid.set(b.reference, { amount: Number(b.amount) / (tamper ? 2 : 1), currency: b.currency, status: 'success', userId: b.metadata.userId });
         return Response.json({ status: true, data: { authorization_url: `https://checkout.paystack.com/${b.reference}`, reference: b.reference } });
       }
       const ref = decodeURIComponent(url.split('/transaction/verify/')[1] ?? '');
@@ -270,38 +271,57 @@ run('Welcome credits (e2e)', () => {
       if (!tx) return Response.json({ status: false, message: 'Transaction reference not found' }, { status: 400 });
       return Response.json({ status: true, data: { reference: ref, amount: tx.amount, currency: tx.currency, status: tx.status, metadata: { userId: tx.userId } } });
     });
+    const hook = (reference: string) => {
+      const raw = JSON.stringify({ event: 'charge.success', data: { reference } });
+      return { raw, sig: createHmac('sha512', 'sk_test_e2e').update(raw).digest('hex') };
+    };
     try {
       const info = (await request(http).get('/api/credits/purchase').expect(200)).body;
       expect(info).toMatchObject({ card: true, currency: 'NGN', pricePerCredit: 1600 });
 
       const before = (await creditsOf('host'))!.balance;
-      const start = (await request(http).post('/api/credits/purchase').set(as('host')).send({ credits: 10 }).expect(201)).body;
-      expect(start.authorizationUrl).toContain('checkout.paystack.com');
+      const bad = (await request(http).post('/api/credits/purchase').set(as('host')).send({ credits: 10 }).expect(201)).body;
+      expect(bad.authorizationUrl).toContain('checkout.paystack.com');
+      const [row] = await data.query<{ status: string; amount_minor: string }[]>('SELECT status, amount_minor FROM purchases WHERE reference = $1', [bad.reference]);
+      expect(row).toEqual({ status: 'pending', amount_minor: '1600000' });
 
-      // Bad signature: ignored.
-      const raw = JSON.stringify({ event: 'charge.success', data: { reference: start.reference } });
-      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', 'nope').set('Content-Type', 'application/json').send(raw).expect(401);
+      // Bad signature: refused.
+      const h1 = hook(bad.reference);
+      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', 'nope').set('Content-Type', 'application/json').send(h1.raw).expect(401);
+      // Signed, but the amount doesn't match the purchase: acknowledged, nothing credited, flagged.
+      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', h1.sig).set('Content-Type', 'application/json').send(h1.raw).expect(200);
       expect((await creditsOf('host'))!.balance).toBe(before);
+      await request(http).post(`/api/credits/purchase/${bad.reference}/verify`).set(as('host')).expect(409);
+      expect((await data.query<{ status: string }[]>('SELECT status FROM purchases WHERE reference = $1', [bad.reference]))[0].status).toBe('mismatch');
 
-      // Signed webhook credits what was paid (₦8,000 = 5 credits), not what was asked.
-      const sig = createHmac('sha512', 'sk_test_e2e').update(raw).digest('hex');
-      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', sig).set('Content-Type', 'application/json').send(raw).expect(200);
-      expect((await creditsOf('host'))!.balance).toBe(before + 5);
+      // An honest checkout credits exactly what was bought, once.
+      tamper = false;
+      const good = (await request(http).post('/api/credits/purchase').set(as('host')).send({ credits: 10 }).expect(201)).body;
+      const h2 = hook(good.reference);
+      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', h2.sig).set('Content-Type', 'application/json').send(h2.raw).expect(200);
+      expect((await creditsOf('host'))!.balance).toBe(before + 10);
 
       // The return page and a replayed webhook add nothing more; someone else can't claim it.
-      expect((await request(http).post(`/api/credits/purchase/${start.reference}/verify`).set(as('host')).expect(200)).body).toEqual({ status: 'success', credits: 5 });
-      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', sig).set('Content-Type', 'application/json').send(raw).expect(200);
-      await request(http).post(`/api/credits/purchase/${start.reference}/verify`).set(as('bola')).expect(404);
-      expect((await creditsOf('host'))!.balance).toBe(before + 5);
+      expect((await request(http).post(`/api/credits/purchase/${good.reference}/verify`).set(as('host')).expect(200)).body).toEqual({ status: 'success', credits: 10 });
+      await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', h2.sig).set('Content-Type', 'application/json').send(h2.raw).expect(200);
+      await request(http).post(`/api/credits/purchase/${good.reference}/verify`).set(as('bola')).expect(404);
+      expect((await creditsOf('host'))!.balance).toBe(before + 10);
       // Only what was bought can be cashed out.
-      expect((await creditsOf('host'))!.cashable).toBe(5);
+      expect((await creditsOf('host'))!.cashable).toBe(10);
 
       const history = (await request(http).get('/api/payments/history').set(as('host')).expect(200)).body;
-      expect(history[0]).toMatchObject({ kind: 'Credits bought', amount: 5, currency: 'credits' });
+      expect(history[0]).toMatchObject({ kind: 'Credits bought', amount: 10, currency: 'credits' });
     } finally {
       spy.mockRestore();
     }
   });
+
+  it('keeps the money tables append-only, even for a direct database write', async () => {
+    const [entry] = await data.query<{ id: string }[]>('SELECT id FROM credit_entries LIMIT 1');
+    await expect(data.query(`UPDATE credit_entries SET amount = 999999999 WHERE id = $1`, [entry.id])).rejects.toThrow(/append-only/);
+    await expect(data.query(`DELETE FROM credit_entries WHERE id = $1`, [entry.id])).rejects.toThrow(/append-only/);
+  });
+
   it('lets a member leave a challenge early, stopping their checks and forfeiting the whole stake', async () => {
     const before = { bola: (await creditsOf('bola'))!.balance, chidi: (await creditsOf('chidi'))!.balance };
     const slug = (await request(http).post('/api/challenges').set(as('host')).send(challenge('Leave Early')).expect(201)).body.id;

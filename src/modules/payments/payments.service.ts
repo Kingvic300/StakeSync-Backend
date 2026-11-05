@@ -3,7 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
 import { randomUUID } from 'node:crypto';
-import { In, IsNull, LessThan, Not, Repository } from 'typeorm';
+import { In, IsNull, LessThan, MoreThan, Not, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type MoneyEvent } from '../../common/events.js';
 import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, toUsd } from '../../common/money.js';
@@ -211,6 +211,9 @@ export class PaymentsService {
     const balance = await this.solana.usdcBalance(owner);
     if (balance < amount + fee) throw new AppError('insufficient_balance', `You need $${toUsd(amount + fee - balance).toFixed(2)} more. Add money and try again.`, HttpStatus.PAYMENT_REQUIRED);
 
+    // Unconfirmed sponsorships are cheap to create; keep them few so they can't pile up.
+    const open = await this.sponsors.countBy({ sponsorUserId: userId, challengeId: c.id, status: 'pending', createdAt: MoreThan(new Date(Date.now() - 30 * 60_000)) });
+    if (open >= 3) throw conflict('too_many_pending', 'You have sponsorships waiting for your wallet. Finish or wait for those first.');
     const contribution = await this.sponsors.save(this.sponsors.create({ challengeId: c.id, sponsorUserId: userId, orgId, wallet: wallet.address, amount, fee, status: 'pending' }));
     const platform = this.solana.requirePlatform().publicKey;
     const ixs = [await this.solana.sponsorIx(new PublicKey(c.challengePda), owner, amount), ...(fee > 0n ? this.solana.usdcTransferIxs(owner, platform, fee, platform) : [])];
@@ -218,24 +221,43 @@ export class PaymentsService {
     return { status: 'needs_signature' as const, contributionId: contribution.id, fee: toUsd(fee), ...(await this.solana.buildForWallet(ixs)) };
   }
 
-  async confirmSponsor(contributionId: string, signature: string, userId?: string) {
-    const s = await this.sponsors.findOneBy({ id: contributionId, ...(userId ? { sponsorUserId: userId } : {}) });
+  /**
+   * Confirms a sponsorship from its transaction. The signature must belong to this contribution
+   * alone (unique in the database) and the transaction must have moved at least the amount from the
+   * sponsor's wallet into this challenge's vault. Otherwise one real sponsorship could confirm many
+   * and each would get its fee refunded from the platform wallet (audit C1).
+   */
+  async confirmSponsor(contributionId: string, signature: string, userId: string) {
+    const s = await this.sponsors.findOneBy({ id: contributionId, sponsorUserId: userId });
     if (!s) throw notFound('sponsorship');
-    if (s.status === 'confirmed') return { status: 'sponsored' as const };
-    if (userId) {
-      try {
-        await this.solana.confirmExternal(signature);
-      } catch (e) {
-        await this.sponsors.update({ id: s.id }, { status: 'failed' });
-        throw chainFailure(e);
-      }
+    if (s.status === 'confirmed') {
+      if (s.signature === signature) return { status: 'sponsored' as const };
+      throw conflict('already_confirmed', 'This sponsorship is already confirmed with another transaction.');
+    }
+    if (await this.sponsors.exists({ where: [{ signature, id: Not(s.id) }, { feeSignature: signature, id: Not(s.id) }] })) {
+      throw conflict('signature_used', 'That transaction is already recorded for another sponsorship.');
+    }
+    try {
+      if (!(await this.solana.confirmExternal(signature))) return { status: 'pending' as const };
+    } catch (e) {
+      await this.sponsors.update({ id: s.id, status: 'pending' }, { status: 'failed' });
+      throw chainFailure(e);
     }
     const c = await this.challenges.findOneByOrFail({ id: s.challengeId });
-    await this.sponsors.update({ id: s.id }, { status: 'confirmed', signature });
-    const chain = await this.solana.fetchChallenge(new PublicKey(c.challengePda!));
+    if (!c.challengePda || !(await this.solana.verifyUsdcTransfer(signature, new PublicKey(s.wallet), new PublicKey(c.challengePda), s.amount))) {
+      throw new AppError('transfer_mismatch', 'That transaction isn’t this sponsorship. If money left your wallet, contact support with the transaction link.');
+    }
+    try {
+      const res = await this.sponsors.update({ id: s.id, status: In(['pending', 'failed']) }, { status: 'confirmed', signature });
+      if (!res.affected) return { status: 'sponsored' as const }; // confirmed by a parallel request
+    } catch (e) {
+      if ((e as { code?: string }).code === '23505') throw conflict('signature_used', 'That transaction is already recorded for another sponsorship.');
+      throw e;
+    }
+    const chain = await this.solana.fetchChallenge(new PublicKey(c.challengePda));
     if (chain) await this.challenges.update({ id: c.id }, { sponsorPool: BigInt(chain.sponsorPool.toString()) });
     await this.ledger.createQueryBuilder().insert().values({ userId: s.sponsorUserId, challengeId: c.id, kind: 'sponsored', amount: -s.amount, signature, status: 'confirmed', ref: `sponsor:${signature}` }).orIgnore().execute();
-    await this.worker.recordSponsorFee(s, signature);
+    await this.worker.recordSponsorFee({ ...s, status: 'confirmed', signature }, signature);
     this.events.emit(Events.Sponsored, { userId: s.sponsorUserId, challengeId: c.id, amount: s.amount, signature } satisfies MoneyEvent);
     return { status: 'sponsored' as const };
   }
@@ -317,6 +339,8 @@ export class PaymentsService {
     if (row.status === 'confirmed') return { status: 'sent' as const };
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw notFound('wallet');
+    // One transaction confirms one transfer.
+    if (await this.ledger.existsBy({ kind: 'sent', signature, id: Not(row.id) })) throw conflict('signature_used', 'That transaction is already recorded for another transfer.');
     try {
       if (!(await this.solana.confirmExternal(signature))) {
         await this.ledger.update({ id: row.id }, { signature }); // shows in history as pending, not lost

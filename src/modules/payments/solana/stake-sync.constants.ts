@@ -76,4 +76,6 @@ export const STAKE_SYNC_ERRORS = {
   6032: 'CannotReclaim',
   6033: 'ZeroAmount',
   6034: 'Overflow',
+  6035: 'TooManyDisputes',
+  6036: 'WrongTreasury',
 } as const;

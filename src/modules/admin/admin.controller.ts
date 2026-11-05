@@ -344,14 +344,14 @@ export class AdminController {
 
   @Admin()
   @Get('approvals')
-  pending() {
-    return this.approvals.pending();
+  pending(@CurrentUser() user: AuthUser) {
+    return this.approvals.pending(user.adminRole);
   }
 
   @Admin()
   @Post('approvals/:id')
   decideApproval(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ApproveDto) {
-    return this.approvals.decide(user.id, id, dto.approve);
+    return this.approvals.decide(user.id, user.adminRole, id, dto.approve);
   }
 
   // ---------- reports ----------
@@ -443,6 +443,12 @@ export class AdminController {
   @Get('treasury')
   treasury() {
     return this.admin.treasury();
+  }
+
+  @Admin('view_finance')
+  @Get('revenue')
+  revenue() {
+    return this.admin.revenue();
   }
 
   // ---------- server and error logs ----------

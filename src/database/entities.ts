@@ -11,6 +11,7 @@ import {
   CreditEntry,
   CreditRequest,
   LedgerEntry,
+  Purchase,
   Setting,
   SponsorContribution,
 } from '../modules/payments/entities/payment.entities.js';
@@ -41,6 +42,7 @@ export const ENTITIES = [
   LedgerEntry,
   CreditEntry,
   CreditRequest,
+  Purchase,
   SponsorContribution,
   ChainEvent,
   Setting,

@@ -51,9 +51,12 @@ export class CreditsService {
     return BigInt(r?.sum ?? '0');
   }
 
-  /** Idempotent: a ref that's already recorded is left alone. */
-  async add(userId: string, kind: CreditKind, amount: bigint, ref: string, challengeId: string | null = null) {
-    await this.entries.createQueryBuilder().insert().values({ userId, challengeId, kind, amount, ref }).orIgnore().execute();
+  /**
+   * Idempotent: a ref that's already recorded is left alone. Pass `manager` to write inside a
+   * caller's transaction, so the entry commits or rolls back with the rest of the settlement.
+   */
+  async add(userId: string, kind: CreditKind, amount: bigint, ref: string, challengeId: string | null = null, manager: EntityManager = this.entries.manager) {
+    await manager.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind, amount, ref }).orIgnore().execute();
   }
 
   /**

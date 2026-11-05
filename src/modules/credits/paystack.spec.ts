@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
-import { creditsFor, validSignature } from './paystack.service.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { USDC } from '../../common/money.js';
+import { creditsFor, PaystackService, validSignature } from './paystack.service.js';
 
 describe('Paystack credit top-ups', () => {
   it('turns the amount paid into credits at the set price, rounding down', () => {
@@ -18,5 +19,89 @@ describe('Paystack credit top-ups', () => {
     expect(validSignature(Buffer.from(raw.toString().replace('ss_1', 'ss_2')), sig, 'sk_test')).toBe(false);
     expect(validSignature(raw, undefined, 'sk_test')).toBe(false);
     expect(validSignature(raw, 'short', 'sk_test')).toBe(false);
+  });
+});
+
+describe('Paystack settlement against the recorded purchase (audit H4, M1)', () => {
+  const env = { ...process.env };
+  beforeEach(() => {
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test';
+    process.env.PAYSTACK_ENABLED = 'true';
+    process.env.PAYSTACK_CURRENCY = 'NGN';
+    process.env.CREDIT_PRICE = '1600';
+  });
+  afterEach(() => {
+    process.env = { ...env };
+    vi.restoreAllMocks();
+  });
+
+  /** Paystack's verify endpoint returns `tx`; the purchase was for 10 credits at ₦1,600. */
+  function setup(tx: Record<string, unknown> | null, status = 'pending') {
+    const purchase = { id: 'p1', userId: 'u1', reference: 'ss_ref123', currency: 'NGN', amountMinor: 1_600_000n, credits: 10n * USDC, status, createdAt: new Date() };
+    const updates: unknown[][] = [];
+    const purchases = {
+      findOneBy: vi.fn(async ({ reference }: { reference: string }) => (reference === purchase.reference ? purchase : null)),
+      update: vi.fn(async (...a: unknown[]) => (updates.push(a), { affected: 1 })),
+    };
+    const added: unknown[][] = [];
+    const credits = { add: vi.fn(async (...a: unknown[]) => void added.push(a)) };
+    const m = { update: vi.fn(async (_e: unknown, where: { status: string }) => ({ affected: purchase.status === where.status ? ((purchase.status = 'paid'), 1) : 0 })) };
+    const data = { transaction: vi.fn(async (fn: (x: typeof m) => Promise<unknown>) => fn(m)) };
+    const logs = { security: vi.fn() };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      tx ? Response.json({ status: true, data: { reference: purchase.reference, ...tx } }) : Response.json({ status: false, message: 'down' }, { status: 502 }),
+    );
+    const s = new PaystackService(credits as never, { get: () => '' } as never, logs as never, data as never, {} as never, purchases as never);
+    return { s, purchase, added, updates, logs };
+  }
+
+  const ok = { status: 'success', amount: 1_600_000, currency: 'NGN', metadata: { userId: 'u1' } };
+
+  it('credits the quoted amount once, however often it is checked', async () => {
+    const { s, added } = setup(ok);
+    expect(await s.settle('ss_ref123', 'u1')).toEqual({ status: 'success', credits: 10 });
+    expect(await s.settle('ss_ref123')).toEqual({ status: 'success', credits: 10 });
+    expect(added).toHaveLength(1);
+    expect(added[0].slice(0, 4)).toEqual(['u1', 'purchase', 10n * USDC, 'paystack:ss_ref123']);
+  });
+
+  it.each([
+    ['underpaid', { ...ok, amount: 800_000 }],
+    ['overpaid', { ...ok, amount: 3_200_000 }],
+    ['wrong currency', { ...ok, currency: 'USD' }],
+    ['someone else in the metadata', { ...ok, metadata: { userId: 'u2' } }],
+  ])('credits nothing when %s, and flags it', async (_, tx) => {
+    const { s, added, updates, logs } = setup(tx);
+    await expect(s.settle('ss_ref123')).rejects.toMatchObject({ response: { code: 'payment_mismatch' } });
+    expect(added).toHaveLength(0);
+    expect(updates[0][1]).toMatchObject({ status: 'mismatch' });
+    expect(logs.security).toHaveBeenCalledWith('payment_mismatch', expect.any(String), {}, expect.anything());
+  });
+
+  it('ignores references we never issued and other people checking yours', async () => {
+    const { s, added } = setup(ok);
+    await expect(s.settle('ss_unknown1')).rejects.toMatchObject({ response: { code: 'not_found' } });
+    await expect(s.settle('ss_ref123', 'u2')).rejects.toMatchObject({ response: { code: 'not_found' } });
+    expect(added).toHaveLength(0);
+  });
+
+  it('leaves an unpaid checkout pending', async () => {
+    const { s, added } = setup({ ...ok, status: 'ongoing' });
+    expect(await s.settle('ss_ref123')).toEqual({ status: 'pending' });
+    expect(added).toHaveLength(0);
+  });
+
+  const signed = (body: object) => {
+    const raw = Buffer.from(JSON.stringify(body));
+    return [raw, createHmac('sha512', 'sk_test').update(raw).digest('hex')] as const;
+  };
+
+  it('webhook: fails when Paystack is unreachable so it retries, but acknowledges permanent problems', async () => {
+    const down = setup(null);
+    await expect(down.s.webhook(...signed({ event: 'charge.success', data: { reference: 'ss_ref123' } }))).rejects.toMatchObject({ status: 502 });
+    const unknown = setup(ok);
+    await expect(unknown.s.webhook(...signed({ event: 'charge.success', data: { reference: 'ss_nobody1' } }))).resolves.toEqual({ received: true });
+    await expect(unknown.s.webhook(Buffer.from('{}'), 'forged')).rejects.toMatchObject({ status: 401 });
+    expect(unknown.added).toHaveLength(0);
   });
 });

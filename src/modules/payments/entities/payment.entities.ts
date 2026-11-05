@@ -88,6 +88,50 @@ export class CreditEntry extends BaseEntity {
   ref: string;
 }
 
+export type PurchaseStatus = 'pending' | 'paid' | 'failed' | 'mismatch' | 'expired';
+
+/**
+ * A card top-up started through Paystack. Written before the checkout opens, with the price locked
+ * in, so settlement can check the payment against exactly what we asked for: reference, owner,
+ * currency and amount. Each purchase credits once (pending → paid is a conditional update).
+ */
+@Entity('purchases')
+export class Purchase extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 100 })
+  reference: string;
+
+  @Column({ type: 'varchar', length: 8 })
+  currency: string;
+
+  /** What Paystack must collect, in the currency's subunit (kobo for NGN). */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  amountMinor: bigint;
+
+  /** Credits quoted at checkout, in 6-decimal units. This is what gets added, never a recalculation. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  credits: bigint;
+
+  /** What Paystack reported as paid, once read back. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, nullable: true, transformer: bigintColumn })
+  paidMinor: bigint | null;
+
+  @Index()
+  @Column({ type: 'varchar', length: 10, default: 'pending' })
+  status: PurchaseStatus;
+
+  /** Why it failed or needs a manual check. */
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  detail: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  settledAt: Date | null;
+}
+
 export type CreditRequestStatus = 'pending' | 'approved' | 'declined';
 
 /** A member asking for more credits; an admin approves (adding a 'grant' entry) or declines. */
