@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { steamAchievements } from '../clients/steam.js';
-import { todoistCompleted } from '../clients/todoist.js';
+import { steamAchievements, steamPlaytime } from '../clients/steam.js';
+import { todoistCompleted, type CompletedTask } from '../clients/todoist.js';
 import { twitchStreams } from '../clients/twitch.js';
 import { youtubeUploads } from '../clients/youtube.js';
 import { plural, type AdapterContext, type CountResult, type DayResult, type VerificationAdapter } from './adapter.js';
@@ -52,6 +52,24 @@ export class TwitchAdapter implements VerificationAdapter {
   }
 }
 
+/** Three or more achievements inside one minute look like an unlocker tool; none of that burst counts. */
+export function withoutBursts<T extends { at: Date }>(list: T[], windowMs = 60_000, size = 3) {
+  const sorted = [...list].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const burst = new Set<T>();
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1].at.getTime() - sorted[i].at.getTime() <= windowMs) j++;
+    if (j - i + 1 >= size) for (let k = i; k <= j; k++) burst.add(sorted[k]);
+  }
+  return sorted.filter((a) => !burst.has(a));
+}
+
+/** With fair-play checks on, only tasks created before the day began count: no making and ticking off busywork. */
+function fairTasks(ctx: AdapterContext, tasks: CompletedTask[]) {
+  if (!ctx.challenge.verificationConfig.strict) return tasks;
+  return tasks.filter((t) => !t.addedAt || t.addedAt < ctx.from);
+}
+
 /** New achievements in the host's chosen Steam game; ones unlocked before joining never count. */
 @Injectable()
 export class SteamAdapter implements VerificationAdapter {
@@ -62,8 +80,8 @@ export class SteamAdapter implements VerificationAdapter {
   }
 
   async baseline(ctx: AdapterContext) {
-    const r = await steamAchievements(ctx.externalId!, this.appId(ctx));
-    return { steamUnlocked: r.unlocked.map((a) => a.name) };
+    const [r, played] = await Promise.all([steamAchievements(ctx.externalId!, this.appId(ctx)), steamPlaytime(ctx.externalId!, this.appId(ctx))]);
+    return { steamUnlocked: r.unlocked.map((a) => a.name), ...(played !== null ? { steamPlaytime: played } : {}) };
   }
 
   private async fresh(ctx: AdapterContext) {
@@ -74,7 +92,20 @@ export class SteamAdapter implements VerificationAdapter {
 
   async day(ctx: AdapterContext): Promise<DayResult> {
     const { game, list } = await this.fresh(ctx);
-    const today = list.filter((a) => a.at >= ctx.from && a.at < ctx.to);
+    let today = list.filter((a) => a.at >= ctx.from && a.at < ctx.to);
+    if (ctx.challenge.verificationConfig.strict) {
+      // Unlocker tools grant many achievements in the same few seconds; real play spreads them out.
+      today = withoutBursts(today);
+      // And the game has to have actually been played since the last check.
+      const played = await steamPlaytime(ctx.externalId!, this.appId(ctx));
+      const before = ctx.participant.baseline.steamPlaytime as number | undefined;
+      const patch = played !== null ? { steamPlaytime: played } : {};
+      if (played !== null && before !== undefined && played <= before) {
+        return { outcome: 'failed', detail: `No playtime recorded in ${game} that day`, baselinePatch: patch };
+      }
+      if (today.length) return { outcome: 'verified', detail: `${plural(today.length, 'achievement')} in ${game}`, evidence: { achievements: today, playtime: played }, units: today.length, baselinePatch: patch };
+      return { outcome: 'failed', detail: `No new achievements in ${game}`, baselinePatch: patch };
+    }
     if (today.length) return { outcome: 'verified', detail: `${plural(today.length, 'achievement')} in ${game}`, evidence: { achievements: today }, units: today.length };
     return { outcome: 'failed', detail: `No new achievements in ${game}` };
   }
@@ -92,13 +123,13 @@ export class TodoistAdapter implements VerificationAdapter {
 
   async day(ctx: AdapterContext): Promise<DayResult> {
     const min = ctx.challenge.verificationConfig.todoist?.minTasks ?? 3;
-    const done = await todoistCompleted(ctx.token!, ctx.from, ctx.to);
+    const done = fairTasks(ctx, await todoistCompleted(ctx.token!, ctx.from, ctx.to));
     if (done.length >= min) return { outcome: 'verified', detail: `${plural(done.length, 'task')} done`, evidence: { tasks: done.slice(0, 20).map((t) => t.content.slice(0, 80)) }, units: done.length };
     return { outcome: 'failed', detail: `${done.length} of ${plural(min, 'task')} done in Todoist` };
   }
 
   async count(ctx: AdapterContext): Promise<CountResult> {
-    const done = await todoistCompleted(ctx.token!, ctx.from, ctx.to);
+    const done = fairTasks(ctx, await todoistCompleted(ctx.token!, ctx.from, ctx.to));
     return { total: done.length, detail: plural(done.length, 'task') + ' done' };
   }
 }

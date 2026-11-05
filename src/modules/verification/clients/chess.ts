@@ -11,6 +11,17 @@ export interface ChessGame {
   /** win, loss or draw, from the person's side */
   result: 'win' | 'loss' | 'draw';
   rated: boolean;
+  /** Full moves played (0 when the site didn't say) */
+  moves: number;
+  /** The other player's username, lower case */
+  opponent: string;
+}
+
+/** Full moves in a PGN: "1. e4 e5 2. Nf3" is 2. Move numbers with "..." are continuations, not new moves. */
+export function pgnMoves(pgn: string | undefined) {
+  if (!pgn) return 0;
+  const body = pgn.replace(/\[[^\]]*\]/g, '').replace(/\{[^}]*\}/g, '');
+  return (body.match(/(^|\s)\d+\.(?!\.)/g) ?? []).length;
 }
 
 const notFound = (e: unknown) => e instanceof Error && /HTTP 404/.test(e.message);
@@ -53,7 +64,7 @@ export async function chesscomGames(username: string, from: Date, to: Date): Pro
   while (cur < to) {
     const mm = String(cur.getUTCMonth() + 1).padStart(2, '0');
     const res = await fetchJson<{
-      games: { url: string; end_time: number; rated: boolean; white: { username: string; result: string }; black: { username: string; result: string } }[];
+      games: { url: string; end_time: number; rated: boolean; pgn?: string; white: { username: string; result: string }; black: { username: string; result: string } }[];
     }>(`https://api.chess.com/pub/player/${encodeURIComponent(me)}/games/${cur.getUTCFullYear()}/${mm}`, { headers: UA, provider: 'chesscom' }).catch(async (e: unknown) => {
       if (!notFound(e)) return blocked('chesscom', e);
       // Chess.com also answers 404 ("An internal error has occurred") for some live accounts'
@@ -65,9 +76,10 @@ export async function chesscomGames(username: string, from: Date, to: Date): Pro
       const at = new Date(g.end_time * 1000);
       if (at < from || at >= to) continue;
       const side = g.white.username.toLowerCase() === me ? g.white : g.black;
+      const other = side === g.white ? g.black : g.white;
       // Chess.com results: "win", or a reason for the loss/draw (checkmated, resigned, agreed, stalemate, ...).
       const draw = ['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient'].includes(side.result);
-      out.push({ id: g.url.split('/').pop() ?? g.url, endedAt: at, result: side.result === 'win' ? 'win' : draw ? 'draw' : 'loss', rated: g.rated });
+      out.push({ id: g.url.split('/').pop() ?? g.url, endedAt: at, result: side.result === 'win' ? 'win' : draw ? 'draw' : 'loss', rated: g.rated, moves: pgnMoves(g.pgn), opponent: other.username.toLowerCase() });
     }
     cur.setUTCMonth(cur.getUTCMonth() + 1);
   }
@@ -97,7 +109,7 @@ export async function lichessUser(username: string): Promise<LichessUser | null>
 /** Games that ended in [from, to), newest first (at most 300). */
 export async function lichessGames(username: string, from: Date, to: Date): Promise<ChessGame[]> {
   const me = username.toLowerCase();
-  const q = new URLSearchParams({ since: String(from.getTime()), until: String(to.getTime()), max: '300', moves: 'false' });
+  const q = new URLSearchParams({ since: String(from.getTime()), until: String(to.getTime()), max: '300', moves: 'true', clocks: 'false', evals: 'false', opening: 'false' });
   const text = await fetchText(`https://lichess.org/api/games/user/${encodeURIComponent(me)}?${q}`, {
     headers: { ...UA, Accept: 'application/x-ndjson' },
     provider: 'lichess',
@@ -109,13 +121,15 @@ export async function lichessGames(username: string, from: Date, to: Date): Prom
   const out: ChessGame[] = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
-    const g = JSON.parse(line) as { id: string; rated: boolean; lastMoveAt: number; status: string; winner?: 'white' | 'black'; players: { white: { user?: { id: string } } } };
+    const g = JSON.parse(line) as { id: string; rated: boolean; lastMoveAt: number; status: string; winner?: 'white' | 'black'; moves?: string; players: { white?: { user?: { id: string } }; black?: { user?: { id: string } } } };
     // Aborted games never really started.
     if (g.status === 'aborted' || g.status === 'started' || g.status === 'created') continue;
     const at = new Date(g.lastMoveAt);
     if (at < from || at >= to) continue;
-    const color = g.players.white.user?.id === me ? 'white' : 'black';
-    out.push({ id: g.id, endedAt: at, result: !g.winner ? 'draw' : g.winner === color ? 'win' : 'loss', rated: g.rated });
+    const color = g.players.white?.user?.id === me ? 'white' : 'black';
+    const plies = g.moves ? g.moves.trim().split(/\s+/).length : 0;
+    const opponent = (color === 'white' ? g.players.black?.user?.id : g.players.white?.user?.id) ?? 'anonymous';
+    out.push({ id: g.id, endedAt: at, result: !g.winner ? 'draw' : g.winner === color ? 'win' : 'loss', rated: g.rated, moves: Math.ceil(plies / 2), opponent });
   }
   return out;
 }

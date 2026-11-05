@@ -1,3 +1,5 @@
+import { RiskSignal } from '../risk/entities/risk.entities.js';
+import { isDuel } from '../../common/settlement-math.js';
 import { JoinRequestsService } from '../requests/join-requests.service.js';
 import { CryptoService } from '../../core/crypto.service.js';
 import { repoInfo } from '../verification/clients/github.js';
@@ -46,6 +48,7 @@ export class ParticipationService {
     @InjectRepository(OrgMember) private readonly members: Repository<OrgMember>,
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
     @InjectRepository(ProofSubmission) private readonly proofs: Repository<ProofSubmission>,
+    @InjectRepository(RiskSignal) private readonly signals: Repository<RiskSignal>,
     private readonly challengesService: ChallengesService,
     private readonly risk: RiskService,
     private readonly solana: SolanaService,
@@ -76,6 +79,25 @@ export class ParticipationService {
       }
     }
     return missing;
+  }
+
+  /**
+   * A 1-on-1 between two accounts that share a device, network or funding source is one person
+   * playing both sides, so the second one can't join.
+   */
+  private async assertNotLinkedOpponent(c: Challenge, userId: string) {
+    if (!isDuel(c)) return;
+    const others = (await this.participants.find({ where: { challengeId: c.id, status: In(['active', 'pending']) }, select: { userId: true } })).map((p) => p.userId).filter((id) => id !== userId);
+    if (!others.length) return;
+    const linked = await this.signals.exists({
+      where: [
+        { userId, linkedUserId: In(others), kind: In(['shared_device', 'shared_ip', 'shared_funding']) },
+        { userId: In(others), linkedUserId: userId, kind: In(['shared_device', 'shared_ip', 'shared_funding']) },
+      ],
+    });
+    if (linked) {
+      throw new AppError('linked_accounts', 'This account shares a device, network or wallet funding with the other player, so it can’t take them on in a 1-on-1. Ask a different friend.', HttpStatus.FORBIDDEN);
+    }
   }
 
   /**
@@ -120,6 +142,7 @@ export class ParticipationService {
     const missing = await this.requirements(c, userId);
     if (missing.length) throw new AppError('connections_required', `${missing.map((m) => m.how).join('. ')} to join.`, HttpStatus.FORBIDDEN, { missing });
     const repo = await this.ownRepo(c, userId, dto.repo);
+    await this.assertNotLinkedOpponent(c, userId);
 
     const stake = c.stakeMode === 'none' ? 0n : c.stakeMode === 'fixed' ? c.stakeMin : toUnits(dto.stake ?? 0);
     if (stake < c.stakeMin || stake > c.stakeMax) {

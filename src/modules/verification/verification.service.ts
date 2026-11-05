@@ -1,3 +1,4 @@
+import { fetchPost } from './clients/posts.js';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
@@ -43,6 +44,29 @@ type Combined = { kind: 'result'; result: DayResult } | { kind: 'unavailable'; a
  * the challenge's adapters. Provider failures are retried with backoff and, if they last, the period
  * is excused: a technical failure never becomes a user failure.
  */
+/**
+ * Whether a video or post is still up: YouTube's and the platforms' embed lookups answer 404 (or
+ * 401/403 for private) once it's gone. Null when the site can't be reached right now.
+ */
+async function stillPublic(provider: string, url: string): Promise<boolean | null> {
+  const lookup =
+    provider === 'youtube'
+      ? `https://www.youtube.com/oembed?${new URLSearchParams({ url, format: 'json' })}`
+      : null;
+  try {
+    if (lookup) {
+      const res = await fetch(lookup, { signal: AbortSignal.timeout(10_000) });
+      if (res.ok) return true;
+      return [401, 403, 404, 410].includes(res.status) ? false : null;
+    }
+    await fetchPost(url);
+    return true;
+  } catch (e) {
+    // fetchPost says "not public" for posts that are gone; anything else is the site being down.
+    return e instanceof AppError && e.code === 'post_not_found' ? false : null;
+  }
+}
+
 @Injectable()
 export class VerificationService {
   private readonly log = new Logger('Verification');
@@ -100,10 +124,51 @@ export class VerificationService {
       await this.proofService.purgeOldVideos();
       await this.runDays();
       await this.runCounts();
+      await this.recheckRemoved();
     } catch (e) {
       this.log.error('Verification tick failed', e instanceof Error ? e.stack : e);
     } finally {
       this.running = false;
+    }
+  }
+
+  // ---------- fair play: proof taken down after it counted ----------
+
+  /**
+   * Before a fair-play challenge pays out, every video and post that counted is looked up again.
+   * One that was deleted or made private since doesn't count: the day becomes a miss (which the
+   * person can dispute). Each one is checked once; an unreachable site is tried again later.
+   */
+  private async recheckRemoved() {
+    const settling = (await this.challenges.findBy({ status: 'settling' })).filter((c) => c.verificationConfig.strict && c.providers.some((p) => p === 'youtube' || p === 'post'));
+    if (!settling.length) return;
+    const rows = await this.verifications.find({
+      where: { challengeId: In(settling.map((c) => c.id)), state: 'verified', provider: In(['youtube', 'post']) },
+      take: 200,
+    });
+    for (const row of rows.filter((r) => !r.evidence?.rechecked)) {
+      const links = row.provider === 'youtube'
+        ? ((row.evidence.videos as { id: string }[] | undefined) ?? []).map((v) => `https://www.youtube.com/watch?v=${v.id}`)
+        : ((row.evidence.posts as { url?: string }[] | undefined) ?? []).map((p) => p.url).filter((u): u is string => Boolean(u));
+      let gone: boolean | null = false;
+      for (const url of links) {
+        const up = await stillPublic(row.provider, url);
+        if (up === null) gone = null;
+        else if (!up) {
+          gone = true;
+          break;
+        }
+      }
+      if (gone === null) continue; // couldn't tell; next tick
+      if (!gone) {
+        await this.save(row, { evidence: { ...row.evidence, rechecked: true } });
+        continue;
+      }
+      const c = settling.find((x) => x.id === row.challengeId)!;
+      const p = await this.participants.findOneBy({ id: row.participantId });
+      if (!p) continue;
+      const what = row.provider === 'youtube' ? 'video' : 'post';
+      await this.decide(c, p, row, 'failed', `The ${what} that counted for this day was deleted or made private before the challenge paid out. Dispute it if that’s wrong.`, { ...row.evidence, rechecked: true, removed: true });
     }
   }
 

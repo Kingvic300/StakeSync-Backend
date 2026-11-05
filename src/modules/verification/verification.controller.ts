@@ -279,6 +279,12 @@ export class VerificationController {
     return this.proofs.syncHealth(user.id, dto);
   }
 
+  /** Today's code to show in the photo, for challenges with fair-play checks. */
+  @Get('proofs/:challengeId/code')
+  photoCode(@CurrentUser() user: AuthUser, @Param('challengeId') challengeId: string) {
+    return this.proofs.todayCode(user.id, challengeId);
+  }
+
   @Get('proofs/:challengeId')
   mine(@CurrentUser() user: AuthUser, @Param('challengeId') challengeId: string) {
     return this.proofs.mine(user.id, challengeId);

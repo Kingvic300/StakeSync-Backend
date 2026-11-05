@@ -1,5 +1,6 @@
+import { CryptoService } from '../../core/crypto.service.js';
 import { isDuel } from '../../common/settlement-math.js';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import exifr from 'exifr';
@@ -70,6 +71,7 @@ export const REVIEW_HOURS = 24;
 
 /** The spot-check flag: a person looks, but nothing about the proof itself looked wrong. */
 const RANDOM_CHECK = 'Random quality check';
+const MUTUAL_ONLY = 'Only confirmed by members they confirm back';
 
 /** Days a proof video is kept after it's decided. */
 export const VIDEO_KEEP_DAYS = 14;
@@ -93,7 +95,24 @@ export class ProofsService {
     private readonly notifications: NotificationsService,
     // Last, so tests that build the service by position keep working.
     @InjectRepository(ConnectedAccount) private readonly connections: Repository<ConnectedAccount>,
+    @Optional() private readonly crypto?: CryptoService,
   ) {}
+
+  /**
+   * With fair-play checks on, each photo day has a 4-digit code that must appear in the photo
+   * (written on paper, or on another screen). It can't be known ahead of time, so old photos and
+   * photos taken for someone else don't pass.
+   */
+  photoCode(c: Challenge, period: number) {
+    if (!c.verificationConfig.strict || !this.crypto) return null;
+    return String(parseInt(this.crypto.hmac(`photo-code:${c.id}:${period}`).slice(0, 8), 16) % 10_000).padStart(4, '0');
+  }
+
+  /** Today's photo code, for the person about to take their photo. */
+  async todayCode(userId: string, slug: string) {
+    const { c, period } = await this.target(userId, slug, 'photo');
+    return { day: period + 1, code: this.photoCode(c, period) };
+  }
 
   /** The active participation and the period proof is for: today, or yesterday within the grace window. */
   private async target(userId: string, slug: string, kind: ProviderKey) {
@@ -136,7 +155,7 @@ export class ProofsService {
     }
     const key = await this.storage.put('proofs', clean, 'image/jpeg');
     const saved = await this.proofs.save(
-      this.proofs.create({ userId, participantId: p.id, challengeId: c.id, period, kind: 'photo', fileKey: key, note: note.slice(0, 500), phash, takenAt, flags, status: 'pending_review' }),
+      this.proofs.create({ userId, participantId: p.id, challengeId: c.id, period, kind: 'photo', fileKey: key, note: note.slice(0, 500), phash, takenAt, flags, status: 'pending_review', payload: { ...(this.photoCode(c, period) ? { code: this.photoCode(c, period) } : {}) } }),
     );
     if (metadata.length) await this.reportFakePhoto(c, userId, saved.id, period + 1, metadata);
     this.events.emit(Events.ProofSubmitted, { proofId: saved.id, userId, challengeId: c.id } satisfies ProofSubmittedEvent);
@@ -253,11 +272,17 @@ export class ProofsService {
     if (!confirm && reason.trim().length < 3) throw new AppError('reason_needed', 'Say briefly why you don’t think it happened. They’ll see it.');
     const votes = { ...((r.payload.votes ?? {}) as Record<string, { confirm: boolean; at: string; reason?: string }>), [userId]: { confirm, at: new Date().toISOString(), ...(reason.trim() ? { reason: reason.trim().slice(0, 300) } : {}) } };
     const need = c.verificationConfig.friends?.minConfirms ?? 1;
-    const yes = Object.values(votes).filter((v) => v.confirm).length;
+    // Fair play: two people who keep confirming each other's days count for less. Once someone has
+    // confirmed three of yours, their confirmations of you need someone else (or the host) as well.
+    const mutual = c.verificationConfig.strict ? await this.mutualVoters(c.id, r.userId, Object.keys(votes)) : new Set<string>();
+    const yes = Object.entries(votes).filter(([who, v]) => v.confirm && !mutual.has(who)).length;
+    const mutualYes = Object.entries(votes).filter(([who, v]) => v.confirm && mutual.has(who)).length;
     const no = Object.values(votes).length - yes;
     // The host's word settles it; otherwise it takes enough members, and more of them than the other side.
     const host = await this.hosts(c, userId);
-    const status = host ? (confirm ? 'approved' : 'rejected') : yes >= need && yes > no ? 'approved' : no >= need && no > yes ? 'rejected' : 'pending_review';
+    const status = host ? (confirm ? 'approved' : 'rejected') : yes >= need && yes > no ? 'approved' : no >= need && no > yes + mutualYes ? 'rejected' : 'pending_review';
+    // Only vouched for by people they vouch for back: flagged, so it isn't approved just by waiting.
+    if (status === 'pending_review' && mutualYes && !yes && !r.flags.includes(MUTUAL_ONLY)) await this.proofs.update({ id: r.id }, { flags: [...r.flags, MUTUAL_ONLY] });
     const decided = status !== 'pending_review';
     await this.proofs.update(
       { id: r.id, status: 'pending_review' },
@@ -270,6 +295,15 @@ export class ProofsService {
       },
     );
     return { status, confirms: yes, denies: no, needed: need };
+  }
+
+  /** Of these voters, the ones whose own days the claimant has confirmed at least three times in this challenge. */
+  private async mutualVoters(challengeId: string, claimant: string, voters: string[]) {
+    if (!voters.length) return new Set<string>();
+    const theirs = await this.proofs.find({ where: { challengeId, kind: 'claim', userId: In(voters) }, select: { userId: true, payload: true }, take: 2000 });
+    const count = new Map<string, number>();
+    for (const t of theirs) if ((t.payload.votes as Record<string, { confirm: boolean }> | undefined)?.[claimant]?.confirm) count.set(t.userId, (count.get(t.userId) ?? 0) + 1);
+    return new Set([...count].filter(([, n]) => n >= 3).map(([id]) => id));
   }
 
   // ---------- location check-in ----------
@@ -303,6 +337,11 @@ export class ProofsService {
     if (at.accuracy < 1) flags.push('Location accuracy looks simulated');
     const earlier = await this.proofs.find({ where: { participantId: p.id, kind: 'checkin' }, select: { id: true, payload: true, period: true }, take: 500 });
     if (earlier.some((e) => e.period !== period && e.payload.lat === at.lat && e.payload.lng === at.lng)) flags.push('Exactly the same location as an earlier day');
+    // Fair play: the exact same point as another member's check-in means a shared, faked location.
+    if (c.verificationConfig.strict) {
+      const others = await this.proofs.find({ where: { challengeId: c.id, kind: 'checkin', userId: Not(userId) }, select: { id: true, payload: true }, take: 2000 });
+      if (others.some((e) => e.payload.lat === at.lat && e.payload.lng === at.lng)) flags.push('Exactly the same location as another member’s check-in');
+    }
     const saved = await this.proofs.save(
       this.proofs.create({
         userId,
@@ -332,7 +371,8 @@ export class ProofsService {
     if (pace > MAX_PACE[exercise]) flags.push(`${dto.reps} reps in ${dto.durationSec} seconds, faster than people can do them`);
     if (dto.angles.length < dto.reps * 4) flags.push('Movement trace too short for the number of reps');
     // A small random sample is checked by a person even when nothing looks wrong.
-    const audit = !flags.length && randomInt(100) < 5;
+    // With fair-play checks on, one set in four is looked at (the app attaches the clip).
+    const audit = !flags.length && randomInt(100) < (c.verificationConfig.strict ? 25 : 5);
     if (audit) flags.push(RANDOM_CHECK);
     const saved = await this.proofs.save(
       this.proofs.create({
@@ -591,7 +631,10 @@ export class ProofsService {
       let reason: string;
       let payload = p.payload;
       if (!suspicious(p.flags)) {
-        if (this.reviewDeadline(c, p.period) > now) continue;
+        // A photo with a daily code needs a person to read the code: when the host doesn't look in
+        // time, it waits in Stake-Sync's review queue until the final cutoff before the rule check.
+        const needsPerson = Boolean(p.payload?.code) || (isDuel(c) && p.kind !== 'camera');
+        if ((needsPerson ? this.finalCutoff(c) : this.reviewDeadline(c, p.period)) > now) continue;
         // The host didn't look: check it against the challenge's rules instead of waving it through.
         const review = reviewAgainstRules(p, c, p.kind === 'photo' && p.fileKey && p.payload.media !== 'video' ? await this.imageFacts(p.fileKey) : null);
         approve = review.passed;
@@ -708,6 +751,8 @@ export class ProofsService {
       media: r.payload?.media === 'video' ? ('video' as const) : r.kind === 'photo' ? ('photo' as const) : null,
       hasClip: Boolean(r.payload?.clipKey),
       autoReview: (r.payload?.autoReview as AutoReviewView | undefined) ?? null,
+      /** The code the photo should show, for whoever reviews it */
+      code: (r.payload?.code as string | undefined) ?? undefined,
     };
   }
 }

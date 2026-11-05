@@ -3,6 +3,11 @@ import type { ChessConfig } from '../../challenges/entities/challenge.entities.j
 import { chesscomGames, lichessGames, type ChessGame } from '../clients/chess.js';
 import { plural, type AdapterContext, type CountResult, type DayResult, type VerificationAdapter } from './adapter.js';
 
+/** With fair-play checks on: games shorter than this many moves don't count. */
+const FAIR_MIN_MOVES = 10;
+/** With fair-play checks on: games against one opponent that count in a day. */
+const FAIR_SAME_OPPONENT = 2;
+
 /** Finished games on Chess.com or Lichess. Creators can ask for rated games or wins only. */
 abstract class ChessAdapter implements VerificationAdapter {
   abstract readonly key: 'chesscom' | 'lichess';
@@ -15,8 +20,17 @@ abstract class ChessAdapter implements VerificationAdapter {
 
   private async qualifying(ctx: AdapterContext) {
     const cfg = this.config(ctx);
-    const games = await this.games(ctx.account!, ctx.from, ctx.to);
-    return games.filter((g) => (!cfg.ratedOnly || g.rated) && (!cfg.winsOnly || g.result === 'win'));
+    const games = (await this.games(ctx.account!, ctx.from, ctx.to)).filter((g) => (!cfg.ratedOnly || g.rated) && (!cfg.winsOnly || g.result === 'win'));
+    if (!ctx.challenge.verificationConfig.strict) return games;
+    // Fair play: instant resigns and abandoned games don't count, and nor does farming one opponent
+    // (often your own second account): at most two games against the same person count a day.
+    const perOpponent = new Map<string, number>();
+    return games.filter((g) => {
+      if (g.moves > 0 && g.moves < FAIR_MIN_MOVES) return false;
+      const n = (perOpponent.get(g.opponent) ?? 0) + 1;
+      perOpponent.set(g.opponent, n);
+      return n <= FAIR_SAME_OPPONENT;
+    });
   }
 
   private noun(ctx: AdapterContext) {

@@ -32,6 +32,8 @@ const strip = <T extends Raw>(o: T) => Object.fromEntries(Object.entries(o).filt
 export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
   const c = obj(input) ?? {};
   const out: VerificationConfig = {};
+  const strict = bool(c.strict, 'Fair-play checks');
+  if (strict) out.strict = true;
   const gh = obj(c.github);
   if (gh) {
     const repo = gh.repo;

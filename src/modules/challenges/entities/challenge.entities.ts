@@ -23,6 +23,13 @@ export type ChallengeStatus = 'pending_chain' | 'open' | 'live' | 'settling' | '
 
 /** Per-provider settings that define what counts (PRD §31: meaningful criteria, not raw counts). */
 export interface VerificationConfig {
+  /**
+   * Fair-play checks, on for challenges created since they were added: short or repeated chess
+   * games, Todoist tasks made on the day, Steam achievement bursts, a daily code in photos, more
+   * camera audits, friends vouching for each other, deleted videos and posts, self-transfers on
+   * Solana, and implausible WakaTime days. Off for older challenges, whose rules were already accepted.
+   */
+  strict?: boolean;
   github?: {
     minChangedLines?: number;
     countPullRequests?: boolean;

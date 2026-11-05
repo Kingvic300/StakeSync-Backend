@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { localDate } from '../../challenges/schedule.js';
-import { wakatimeDailySeconds } from '../clients/wakatime.js';
+import { wakatimeDailySeconds, wakatimeDay } from '../clients/wakatime.js';
 import type { AdapterContext, CountResult, DayResult, VerificationAdapter } from './adapter.js';
+
+/** With fair-play checks on, a day over this many minutes (14 hours) goes to the host. */
+const FAIR_MAX_MINUTES = 14 * 60;
 
 /** Tracked coding time. Harder to fake than commit counts, and a good partner to GitHub. */
 @Injectable()
@@ -12,11 +15,18 @@ export class WakatimeAdapter implements VerificationAdapter {
     const min = ctx.challenge.verificationConfig.wakatime?.minMinutes ?? 30;
     // Periods are calendar days in the challenge timezone; WakaTime reports days in the person's timezone.
     const date = localDate(ctx.from, ctx.challenge.timezone);
-    const days = await wakatimeDailySeconds(ctx.token!, date, date);
-    const minutes = Math.round((days.get(date) ?? 0) / 60);
-    return minutes >= min
-      ? { outcome: 'verified', detail: `${minutes} minutes of tracked coding`, evidence: { date, minutes }, units: minutes }
-      : { outcome: 'failed', detail: `${minutes} of ${min} minutes of tracked coding`, evidence: { date, minutes } };
+    const day = await wakatimeDay(ctx.token!, date);
+    const minutes = Math.round(day.seconds / 60);
+    if (minutes < min) return { outcome: 'failed', detail: `${minutes} of ${min} minutes of tracked coding`, evidence: { date, minutes } };
+    // Fair play: a day nobody could really code, or time that didn't come from an editor, waits for the host.
+    const review = !ctx.challenge.verificationConfig.strict
+      ? undefined
+      : minutes > FAIR_MAX_MINUTES
+        ? `${Math.round(minutes / 60)} hours of coding tracked in one day`
+        : day.unknownShare > 0.5
+          ? 'Most of this time wasn’t tracked by a code editor'
+          : undefined;
+    return { outcome: 'verified', detail: `${minutes} minutes of tracked coding`, evidence: { date, minutes, editors: day.editors }, units: minutes, review };
   }
 
   async count(ctx: AdapterContext): Promise<CountResult> {

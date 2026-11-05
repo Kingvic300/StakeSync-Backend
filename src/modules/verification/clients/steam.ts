@@ -40,6 +40,16 @@ export async function steamPlayer(id: string): Promise<SteamPlayer | null> {
   return r.response.players[0] ?? null;
 }
 
+/** Minutes played in one game, ever (0 if it's hidden or not owned). Steam updates it when a session ends. */
+export async function steamPlaytime(id: string, appId: number) {
+  type Owned = { response: { games?: { appid: number; playtime_forever: number }[] } };
+  const r = await fetchJson<Owned>(
+    `${API}/IPlayerService/GetOwnedGames/v1/?${new URLSearchParams({ key: key(), steamid: id, include_played_free_games: '1', 'appids_filter[0]': String(appId) })}`,
+    { provider: 'steam' },
+  ).catch((): Owned => ({ response: {} }));
+  return r.response.games?.find((g) => g.appid === appId)?.playtime_forever ?? null;
+}
+
 /** Achievements unlocked in one game, with unlock times. Private game details read as none. */
 export async function steamAchievements(id: string, appId: number) {
   type Stats = { playerstats: { success: boolean; gameName?: string; achievements?: { apiname: string; achieved: number; unlocktime: number }[] } };

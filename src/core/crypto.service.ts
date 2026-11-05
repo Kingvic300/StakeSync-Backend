@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { decrypt, encrypt } from '../common/crypto.js';
 
 /** Encryption at rest for OAuth tokens and admin TOTP secrets (PRD §30). */
@@ -29,5 +29,10 @@ export class CryptoService {
 
   openText(sealed: string) {
     return this.open(sealed).toString('utf8');
+  }
+
+  /** A keyed hash nobody can work out ahead of time (daily photo codes). */
+  hmac(text: string) {
+    return createHmac('sha256', Buffer.from(this.key, 'base64')).update(text).digest('hex');
   }
 }

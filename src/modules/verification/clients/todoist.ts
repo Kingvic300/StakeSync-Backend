@@ -12,6 +12,8 @@ export interface CompletedTask {
   id: string;
   content: string;
   completedAt: Date;
+  /** When the task was created, when Todoist says */
+  addedAt?: Date;
   projectId?: string;
 }
 
@@ -21,11 +23,11 @@ export async function todoistCompleted(token: string, since: Date, until: Date, 
   let cursor: string | null = null;
   do {
     const q = new URLSearchParams({ since: since.toISOString(), until: until.toISOString(), limit: '200', ...(projectId ? { project_id: projectId } : {}), ...(cursor ? { cursor } : {}) });
-    const r: { items: { id: string; content: string; completed_at: string; project_id?: string }[]; next_cursor: string | null } = await fetchJson(
+    const r: { items: { id: string; content: string; completed_at: string; added_at?: string; project_id?: string }[]; next_cursor: string | null } = await fetchJson(
       `${API}/tasks/completed/by_completion_date?${q}`,
       { headers: { Authorization: `Bearer ${token}` }, provider: 'todoist' },
     );
-    out.push(...r.items.map((t) => ({ id: t.id, content: t.content, completedAt: new Date(t.completed_at), projectId: t.project_id })));
+    out.push(...r.items.map((t) => ({ id: t.id, content: t.content, completedAt: new Date(t.completed_at), addedAt: t.added_at ? new Date(t.added_at) : undefined, projectId: t.project_id })));
     cursor = r.next_cursor;
   } while (cursor && out.length < 1000);
   return out;

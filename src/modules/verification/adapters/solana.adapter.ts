@@ -37,6 +37,11 @@ export class SolanaAdapter implements VerificationAdapter {
           if (s.blockTime >= toSec) continue;
           if (s.blockTime < fromSec) return out;
           if (activity === 'transaction') {
+            if (ctx.challenge.verificationConfig.strict) {
+              // Fair play: sending SOL back to yourself, or a memo on its own, isn't activity.
+              const tx = await conn.getParsedTransaction(s.signature, { maxSupportedTransactionVersion: 0 });
+              if (!tx || this.selfOnly(tx, ctx.wallet!)) continue;
+            }
             out.push({ signature: s.signature, at: new Date(s.blockTime * 1000), programs: [] });
             continue;
           }
@@ -52,6 +57,23 @@ export class SolanaAdapter implements VerificationAdapter {
       throw new ProviderUnavailable('solana', e instanceof Error ? e.message : 'rpc error');
     }
     return out;
+  }
+
+  /**
+   * A transaction that only moves SOL between this wallet and itself, or only posts a memo or
+   * sets compute budget. Anything touching another account or a real program is real activity.
+   */
+  private selfOnly(tx: ParsedTransactionWithMeta, wallet: string) {
+    const trivial = new Set(['11111111111111111111111111111111', 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', 'Memo1UhkJRfHyvLMcVucJwxXeuD728EVVDDwQDHYD', 'ComputeBudget111111111111111111111111111111']);
+    const ixs = tx.transaction.message.instructions;
+    if (!ixs.length) return true;
+    return ixs.every((ix) => {
+      if (!trivial.has(ix.programId.toBase58())) return false;
+      const info = 'parsed' in ix && ix.parsed && typeof ix.parsed === 'object' ? (ix.parsed as { type?: string; info?: { source?: string; destination?: string } }) : null;
+      // A system transfer counts only when it goes to someone else.
+      if (info?.type === 'transfer') return info.info?.source === wallet && info.info?.destination === wallet;
+      return ix.programId.toBase58() !== '11111111111111111111111111111111' || !info;
+    });
   }
 
   /** Program deploys and upgrades signed with this wallet as the upgrade authority. */
