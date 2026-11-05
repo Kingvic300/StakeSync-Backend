@@ -1,3 +1,4 @@
+import { DUEL_FEE_BPS, isDuel } from '../../common/settlement-math.js';
 import { sha256Hex } from '../../common/crypto.js';
 import { toUsd } from '../../common/money.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
@@ -18,7 +19,11 @@ function canonical(v: unknown): string {
 
 const pct = (bps: number) => `${bps / 100}%`;
 
-export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode' | 'currency'>) {
+export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode' | 'currency' | 'participantLimit' | 'privacy'>) {
+  if (isDuel(c)) {
+    if (c.stakeMode === 'none') return 'Whoever has more verified days wins. A draw is a draw';
+    return `Whoever has more verified days takes the other person’s stake, and Stake-Sync keeps ${pct(DUEL_FEE_BPS)} of what they won. You can only win as much as you staked. A draw returns both stakes, and leaving early loses`;
+  }
   if (c.stakeMode === 'none') return 'Sponsor rewards split equally between everyone who completes';
   if (c.currency === 'credits') {
     return c.forfeitsToFinishers

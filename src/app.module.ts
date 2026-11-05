@@ -14,6 +14,7 @@ import { AdminModule } from './modules/admin/admin.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { ChallengesModule } from './modules/challenges/challenges.module.js';
 import { CommunityModule } from './modules/community/community.module.js';
+import { RequestsModule } from './modules/requests/requests.module.js';
 import { DisputesModule } from './modules/disputes/disputes.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { OrganizationsModule } from './modules/organizations/organizations.module.js';
@@ -52,6 +53,7 @@ import { VerificationModule } from './modules/verification/verification.module.j
     VerificationModule,
     PaymentsModule,
     CommunityModule,
+    RequestsModule,
     DisputesModule,
     ReputationModule,
     AdminModule,

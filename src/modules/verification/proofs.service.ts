@@ -1,3 +1,4 @@
+import { isDuel } from '../../common/settlement-math.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -484,7 +485,7 @@ export class ProofsService {
   // ---------- review (challenge host) ----------
 
   /** The creator, or for an organization's challenge its owners and admins (same rule as managing it). */
-  private async hosts(c: Challenge, userId: string) {
+  async hosts(c: Challenge, userId: string) {
     if (c.creatorId === userId) return true;
     if (!c.orgId) return false;
     const m = await this.orgMembers.findOneBy({ orgId: c.orgId, userId });
@@ -532,6 +533,8 @@ export class ProofsService {
         detail: v.detail,
         evidence: v.evidence,
         decided: v.decidedAt?.toISOString() ?? null,
+        // An automatic result held for the host to look at (a big paste, code matching another member).
+        review: v.state === 'pending' && typeof v.evidence?.review === 'string' ? { reason: v.evidence.review as string, by: v.nextAttemptAt?.toISOString() ?? null } : null,
         user: who(v.userId),
         mine: v.userId === userId,
       })),
@@ -555,7 +558,7 @@ export class ProofsService {
   }
 
   /** Hosts have this long after a day ends to review its proofs; after that clean ones are checked against the rules. */
-  private reviewDeadline(c: Challenge, period: number) {
+  reviewDeadline(c: Challenge, period: number) {
     const byWindow = periodEnd(c, period).getTime() + REVIEW_HOURS * 3600_000;
     return new Date(Math.min(byWindow, this.finalCutoff(c).getTime()));
   }
@@ -648,6 +651,10 @@ export class ProofsService {
     if (p.userId === userId) throw forbidden('You can’t review your own submission.');
     const c = await this.challenges.findOneBy({ id: p.challengeId });
     if (!c || !(await this.hosts(c, userId))) throw forbidden('Only the challenge host can review submissions.');
+    // In a 1-on-1 the host is the other side, so they can't judge their opponent's proof. It goes to Stake-Sync's review queue instead.
+    if (isDuel(c) && (await this.participants.existsBy({ challengeId: c.id, userId }))) {
+      throw forbidden('You’re competing in this 1-on-1, so Stake-Sync reviews the other person’s proof instead of you.');
+    }
     return this.review(userId, id, approve, reason);
   }
 

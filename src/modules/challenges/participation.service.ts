@@ -1,3 +1,6 @@
+import { JoinRequestsService } from '../requests/join-requests.service.js';
+import { CryptoService } from '../../core/crypto.service.js';
+import { repoInfo } from '../verification/clients/github.js';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -44,6 +47,8 @@ export class ParticipationService {
     private readonly notifications: NotificationsService,
     private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
+    private readonly crypto: CryptoService,
+    private readonly joinRequests: JoinRequestsService,
   ) {}
 
   /** What stands between this person and joining, so the app can show it before they try. */
@@ -67,13 +72,36 @@ export class ParticipationService {
     return missing;
   }
 
+  /**
+   * For GitHub challenges where each member uses their own repository: checks the one they named
+   * is on their connected GitHub account, so nobody counts someone else's commits.
+   */
+  private async ownRepo(c: Challenge, userId: string, given?: string) {
+    if (!c.verificationConfig.github?.ownRepo) return null;
+    const repo = given
+      ?.trim()
+      .replace(/^(https?:\/\/)?(www\.)?github\.com\//i, '')
+      .replace(/\.git$|\/+$/g, '');
+    if (!repo || !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repo) || repo.includes('..')) {
+      throw new AppError('repo_required', 'Enter the GitHub repository you’ll push to, like your-name/leetcode.');
+    }
+    const conn = await this.connections.findOneBy({ userId, provider: 'github', status: 'active' });
+    if (!conn?.accessToken) throw new AppError('connections_required', 'Connect your GitHub account to join.', HttpStatus.FORBIDDEN);
+    const info = await repoInfo(this.crypto.openText(conn.accessToken), repo).catch(() => null);
+    if (!info) throw new AppError('repo_not_found', `We can’t find ${repo} on GitHub. Check the name, and that your connected account can see it.`);
+    if (info.owner.login.toLowerCase() !== conn.username.toLowerCase()) {
+      throw new AppError('repo_not_yours', `${info.full_name} belongs to ${info.owner.login}. Use a repository on your own account (${conn.username}).`);
+    }
+    return info.full_name;
+  }
+
   async join(userId: string, slug: string, dto: JoinDto) {
     const c = await this.challengesService.visible(slug, userId, dto.code);
     if (c.moderationHold) throw conflict('challenge_paused', 'This challenge is paused while we review it. Try again later.');
     if (c.status === 'pending_chain') throw conflict('setting_up', 'This challenge is still being set up. Try again in a minute.');
     if (c.status !== 'open' || new Date() >= c.joinBy) throw conflict('join_closed', 'Joining has closed for this challenge.');
-    if (c.privacy === 'private' && dto.code !== c.inviteCode && !(await this.challengesService.canManage(c, userId))) {
-      throw new AppError('invite_required', 'This challenge is invite-only. Ask the host for the invite code or link.', HttpStatus.FORBIDDEN);
+    if (c.privacy === 'private' && dto.code !== c.inviteCode && !(await this.challengesService.canManage(c, userId)) && !(await this.joinRequests.approvedFor(c.id, userId))) {
+      throw new AppError('invite_required', 'This challenge is invite-only. Use the host’s invite code, or ask to join and wait for them to accept.', HttpStatus.FORBIDDEN);
     }
     if (c.privacy === 'org' && c.orgId && !(await this.members.existsBy({ orgId: c.orgId, userId }))) {
       throw new AppError('members_only', 'This challenge is for members of the hosting organization. Join it with their invite code first.', HttpStatus.FORBIDDEN);
@@ -85,6 +113,7 @@ export class ParticipationService {
     await this.risk.assertCanJoin(userId, c.verificationLevel);
     const missing = await this.requirements(c, userId);
     if (missing.length) throw new AppError('connections_required', `${missing.map((m) => m.how).join('. ')} to join.`, HttpStatus.FORBIDDEN, { missing });
+    const repo = await this.ownRepo(c, userId, dto.repo);
 
     const stake = c.stakeMode === 'none' ? 0n : c.stakeMode === 'fixed' ? c.stakeMin : toUnits(dto.stake ?? 0);
     if (stake < c.stakeMin || stake > c.stakeMax) {
@@ -93,6 +122,7 @@ export class ParticipationService {
 
     const existing = await this.participants.findOneBy({ challengeId: c.id, userId });
     if (existing && existing.status !== 'pending') throw conflict('already_joined', 'You’re already in this challenge.');
+    if (existing) existing.repo = repo;
 
     if (c.currency === 'credits') {
       // A retried join whose credits were already taken just finishes, keeping what was charged.
@@ -103,7 +133,7 @@ export class ParticipationService {
       // Same model as USDC: the joining fee is paid on top of the stake, in credits.
       const fee = joinFee(stake, c.joinFeeBps);
       const p = await this.participants.save(
-        Object.assign(existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() }), { stake, joinFee: fee }),
+        Object.assign(existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date(), repo }), { stake, joinFee: fee }),
       );
       try {
         await this.credits.stake(userId, stake, `stake:${p.id}`, c.id, fee, `joinfee:${p.id}`);
@@ -116,7 +146,7 @@ export class ParticipationService {
     }
 
     if (!c.onChain) {
-      const p = existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() });
+      const p = existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date(), repo });
       await this.activate(c, await this.participants.save(p), null);
       return { status: 'active' as const };
     }
@@ -146,7 +176,7 @@ export class ParticipationService {
 
     const p =
       existing ??
-      this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date() });
+      this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date(), repo });
     Object.assign(p, { wallet: wallet.address, walletKind: wallet.kind, stake, joinFee: fee, participantPda: this.solana.pdas.participant(new PublicKey(c.challengePda!), owner).toBase58() });
     await this.participants.save(p);
 
@@ -221,7 +251,8 @@ export class ParticipationService {
     const c = await this.challengesService.bySlug(slug);
     const p = await this.participants.findOneBy({ challengeId: c.id, userId });
     if (!p || p.status === 'pending') throw notFound('participation');
-    const vs = await this.verifications.findBy({ participantId: p.id });
+    // Only what the day grid shows: evidence can be large and isn't needed here.
+    const vs = await this.verifications.find({ where: { participantId: p.id }, select: { id: true, participantId: true, period: true, state: true, detail: true } });
     return participationView(c, p, vs);
   }
 
@@ -259,11 +290,15 @@ export class ParticipationService {
   /** Everything the person is in, newest first, with progress. */
   async mine(userId: string) {
     const ps = await this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true }, order: { createdAt: 'DESC' } });
-    const vs = ps.length ? await this.verifications.findBy({ participantId: In(ps.map((p) => p.id)) }) : [];
-    const views = await this.challengesService.views(ps.map((p) => p.challenge!));
+    const [vs, views] = await Promise.all([
+      ps.length ? this.verifications.find({ where: { participantId: In(ps.map((p) => p.id)) }, select: { id: true, participantId: true, period: true, state: true, detail: true } }) : [],
+      this.challengesService.views(ps.map((p) => p.challenge!)),
+    ]);
+    const byParticipant = new Map<string, typeof vs>();
+    for (const v of vs) byParticipant.set(v.participantId, [...(byParticipant.get(v.participantId) ?? []), v]);
     return ps.map((p, i) => ({
       challenge: views[i],
-      participation: participationView(p.challenge!, p, vs.filter((v) => v.participantId === p.id)),
+      participation: participationView(p.challenge!, p, byParticipant.get(p.id) ?? []),
     }));
   }
 

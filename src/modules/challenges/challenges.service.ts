@@ -1,3 +1,4 @@
+import { JoinRequestsService } from '../requests/join-requests.service.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -127,6 +128,7 @@ export class ChallengesService {
     private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
     @InjectRepository(ReadingBook) private readonly books: Repository<ReadingBook>,
+    private readonly joinRequests: JoinRequestsService,
   ) {}
 
   // ---------- creation (PRD §8) ----------
@@ -199,6 +201,8 @@ export class ChallengesService {
     // Credit stakes never touch the escrow.
     const onChain = !credits && (dto.stakeMode !== 'none' || pledge > 0n);
     if (onChain && !realMoneyEnabled()) throw new AppError('real_money_off', REAL_MONEY_OFF, HttpStatus.FORBIDDEN);
+    // The escrow program pays out group-style; winner-takes-all 1-on-1s settle off-chain, in credits.
+    if (onChain && dto.format === 'duel') throw new AppError('duel_credits_only', '1-on-1s use credits for now. Switch the stake to credits, or make it a group challenge.', HttpStatus.FORBIDDEN);
 
     return {
       title: dto.title.trim(),
@@ -235,6 +239,7 @@ export class ChallengesService {
       difficulty: dto.difficulty ?? (dto.duration <= 14 ? 'Hard' : 'Steady'),
       verificationLevel: levelFor(credits ? 0 : Number(stakeMax / USDC), Number(pledge / USDC)),
       forfeitsToFinishers: dto.forfeits ?? true,
+      chatEnabled: dto.chat ?? true,
       // Credits follow the same fee model as USDC (joining fee + platform share of forfeits).
       ...(await this.feesFor()),
       onChain,
@@ -329,6 +334,8 @@ export class ChallengesService {
     if (!viewerId) return false;
     if (c.creatorId === viewerId) return true;
     if (await this.participants.existsBy({ challengeId: c.id, userId: viewerId })) return true;
+    // Asked to join and the host said yes.
+    if (await this.joinRequests.approvedFor(c.id, viewerId)) return true;
     if (c.orgId && (await this.members.existsBy({ orgId: c.orgId, userId: viewerId }))) {
       if (c.privacy === 'org') return true;
       const m = await this.members.findOneBy({ orgId: c.orgId, userId: viewerId });
@@ -378,7 +385,23 @@ export class ChallengesService {
   }
 
   async detail(slug: string, viewerId?: string, code?: string) {
-    const c = await this.visible(slug, viewerId, code);
+    const found = await this.bySlug(slug);
+    // A private challenge you can't see yet: just enough to ask the host to let you in.
+    if (!(await this.canView(found, viewerId, code))) {
+      if (found.privacy !== 'private' || !['open', 'pending_chain'].includes(found.status)) throw notFound('challenge');
+      const creator = await this.users.findOneByOrFail({ id: found.creatorId });
+      return {
+        locked: true as const,
+        id: found.slug,
+        title: found.title,
+        category: found.category,
+        durationDays: found.durationDays,
+        startsAt: found.startsAt.toISOString(),
+        creator: person(creator),
+        request: await this.joinRequests.statusFor('challenge', found.id, viewerId),
+      };
+    }
+    const c = found;
     // Everything else about the page is independent, so it loads in one round trip.
     const [creator, org, me, manage] = await Promise.all([
       this.users.findOneByOrFail({ id: c.creatorId }),
@@ -565,12 +588,16 @@ export class ChallengesService {
     return this.view(saved, userId);
   }
 
-  async update(userId: string, slug: string, dto: { summary?: string }) {
+  async update(userId: string, slug: string, dto: { summary?: string; chat?: boolean }) {
     const c = await this.bySlug(slug);
     if (!(await this.canManage(c, userId))) throw forbidden();
-    // Rules are locked into the escrow; only the summary and banner can change (PRD §7).
+    // Rules are locked into the escrow; only the summary, banner and chat setting can change (PRD §7).
     if (dto.summary !== undefined) c.summary = dto.summary.trim();
+    const chatChanged = dto.chat !== undefined && dto.chat !== c.chatEnabled;
+    if (dto.chat !== undefined) c.chatEnabled = dto.chat;
     await this.challenges.save(c);
+    // People with the chat open see it switch off (or back on) straight away.
+    if (chatChanged) this.events.emit('community.live', { room: `challenge:${c.id}`, event: 'chat_settings', payload: { enabled: c.chatEnabled } });
     return this.view(c, userId);
   }
 

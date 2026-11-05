@@ -1,3 +1,4 @@
+import { isDuel } from '../../common/settlement-math.js';
 import { Injectable } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -86,6 +87,19 @@ export class NotificationsListener {
       emailAction: 'Open the challenge',
       dedupeKey: `joined:${p.id}`,
     });
+    // The host hears about each person who joins (not about themselves).
+    if (c.creatorId !== p.userId) {
+      const who = await this.users.findOneBy({ id: p.userId });
+      const count = await this.participants.countBy({ challengeId: c.id, status: 'active' });
+      await this.notifications.notify(c.creatorId, {
+        kind: 'activity',
+        title: `${who?.name ?? 'Someone'} joined ${c.title}`,
+        body: `${count} ${count === 1 ? 'person is' : 'people are'} in now.`,
+        href: `/c/${c.slug}`,
+        dedupeKey: `host-joined:${p.id}`,
+        quiet: true,
+      });
+    }
   }
 
   @OnEvent(Events.PeriodDecided, { async: true })
@@ -168,6 +182,17 @@ export class NotificationsListener {
     const [c, p] = await Promise.all([this.challenges.findOneBy({ id: e.challengeId }), this.participants.findOneBy({ id: e.participantId })]);
     if (!c || !p) return;
     const credits = c.currency === 'credits';
+    if (isDuel(c)) {
+      const unit = credits ? ' in credits' : '';
+      const won = p.completed && p.claimable !== null && p.claimable > p.stake;
+      const [title, body] = won
+        ? [`You won ${c.title}`, `You were more consistent. ${usd(p.claimable!)}${unit} is in your balance: your stake back plus your winnings, less Stake-Sync’s 20%.`]
+        : p.completed
+          ? [`${c.title} ended in a draw`, p.stake > 0n ? `You were just as consistent as each other, so you both get your ${usd(p.stake)}${unit} stake back.` : 'You were just as consistent as each other.']
+          : [`You lost ${c.title}`, p.stake > 0n ? `The other person had more verified days, so they take your stake${p.claimable ? ` (${usd(p.claimable)}${unit} came back to you)` : ''}. Days you think were wrong can still be disputed until the window closes.` : 'The other person had more verified days. There’s always a rematch.'];
+      await this.notifications.notify(p.userId, { kind: p.completed ? 'completed' : 'activity', title, body, href: `/c/${c.slug}`, email: true, emailAction: 'See your results', dedupeKey: `settled:${p.id}` });
+      return;
+    }
     if (p.completed) {
       await this.notifications.notify(p.userId, {
         kind: 'completed',

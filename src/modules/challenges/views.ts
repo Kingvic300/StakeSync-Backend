@@ -131,6 +131,7 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     penalties: ladderPct.filter((p) => p > 0),
     penaltyStructure: c.penaltyPreset,
     forfeitsToFinishers: c.forfeitsToFinishers,
+    chatEnabled: c.chatEnabled,
     startsAt: localDate(c.startsAt, c.timezone),
     joinBy: localDate(new Date(c.joinBy.getTime() - 1), c.timezone),
     startsAtIso: c.startsAt.toISOString(),
@@ -192,6 +193,8 @@ export function participationView(c: Challenge, p: Participant, verifications: V
     challengeId: c.slug,
     status: p.status,
     leftAt: p.leftAt?.toISOString() ?? null,
+    /** Their own GitHub repository, when the challenge has each member use one. */
+    repo: p.repo ?? undefined,
     today: cur === null ? (now < c.startsAt ? 0 : c.periodCount) : cur + 1,
     days: c.mode === 'days' ? days : days.slice(0, cur === null ? c.periodCount : cur + 1),
     count: c.mode === 'count' ? p.progress : undefined,

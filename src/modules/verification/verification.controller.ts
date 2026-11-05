@@ -5,6 +5,7 @@ import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import type { Response } from 'express';
 import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
+import { VerificationService } from './verification.service.js';
 import { ProofsService } from './proofs.service.js';
 import { steamEnabled } from './clients/steam.js';
 import { twitchEnabled } from './clients/twitch.js';
@@ -196,9 +197,23 @@ const image = new ParseFilePipeBuilder()
   .addMaxSizeValidator({ maxSize: 12 * 1024 * 1024 })
   .build();
 
+/** Confirming a held automatic day needs no reason; rejecting one should give it. */
+class CheckDecisionDto {
+  @IsBoolean()
+  approve: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+}
+
 @Controller('verification')
 export class VerificationController {
-  constructor(private readonly proofs: ProofsService) {}
+  constructor(
+    private readonly proofs: ProofsService,
+    private readonly verification: VerificationService,
+  ) {}
 
   @Throttle({ default: { limit: 20, ttl: 3600_000 } })
   @Post('proofs/photo')
@@ -282,6 +297,12 @@ export class VerificationController {
   }
 
   @Throttle({ default: { limit: 50, ttl: 3600_000 } })
+  /** The host confirms or rejects a day held for review (a big paste, code matching another member). */
+  @Post('checks/:id/decide')
+  decideCheck(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CheckDecisionDto) {
+    return this.verification.hostDecide(user.id, id, dto.approve, dto.reason);
+  }
+
   @Post('checks/:id/report')
   reportCheck(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReportDto) {
     return this.proofs.hostReport(user.id, id, dto.reason.trim());

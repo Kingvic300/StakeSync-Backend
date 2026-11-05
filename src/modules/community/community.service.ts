@@ -1,5 +1,5 @@
-import { Injectable } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, LessThan, MoreThan, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
@@ -39,6 +39,7 @@ export class CommunityService {
   /** Chat is for the people in the challenge and its hosts. */
   async access(slug: string, userId: string) {
     const c = await this.challengesService.bySlug(slug);
+    if (!c.chatEnabled) throw new AppError('chat_off', 'The host turned off chat for this challenge.', HttpStatus.FORBIDDEN);
     const moderator = await this.isModerator(c, userId);
     const member = await this.participants.existsBy({ challengeId: c.id, userId, status: In(['active', 'completed', 'failed']) });
     if (!member && !moderator) throw forbidden('Join this challenge to read and post in its chat.');
@@ -97,6 +98,7 @@ export class CommunityService {
         replyTo: m.replyToId ?? undefined,
         // The file itself comes from GET /messages/:id/image; the size lets the app hold its space while it loads.
         image: m.image ? { w: m.image.w, h: m.image.h } : undefined,
+        kind: m.kind === 'joined' ? ('joined' as const) : undefined,
         edited: Boolean(m.editedAt) || undefined,
         reactions: [...grouped.values()],
       };
@@ -113,6 +115,16 @@ export class CommunityService {
     return users
       .map((u) => ({ ...person(u), host: u.id === c.creatorId || undefined }))
       .sort((a, b) => Number(Boolean(b.host)) - Number(Boolean(a.host)) || a.name.localeCompare(b.name));
+  }
+
+  /** "Tolu joined" in the chat, for everyone in it, live. */
+  @OnEvent(Events.ParticipantJoined, { async: true })
+  async joinedLine(e: { participantId: string; challengeId: string; userId: string }) {
+    const c = await this.challenges.findOneBy({ id: e.challengeId });
+    if (!c?.chatEnabled) return;
+    const m = await this.messages.save(this.messages.create({ challengeId: c.id, authorId: e.userId, body: '', kind: 'joined', mentions: [] }));
+    const [view] = await this.views([m], e.userId);
+    this.events.emit('community.live', { room: `challenge:${c.id}`, event: 'message', payload: view });
   }
 
   /** How someone shows in the chat, for "Tolu is typing". */

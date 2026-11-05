@@ -20,8 +20,10 @@ import { ConnectedAccount, User, Wallet } from '../modules/users/entities/user.e
 import { IntegrationRequest } from '../modules/verification/entities/integration-request.entity.js';
 import { ReadingBook, ReadingBookChunk, ReadingProgress, ReadingQuiz } from '../modules/reading/reading.entities.js';
 import { ProofSubmission, ProviderIncident, Verification } from '../modules/verification/entities/verification.entities.js';
+import { JoinRequest } from '../modules/requests/join-request.entity.js';
 
 export const ENTITIES = [
+  JoinRequest,
   User,
   ConnectedAccount,
   Wallet,

@@ -94,8 +94,8 @@ export class OrganizationsController {
 
   @OptionalAuth()
   @Get('orgs')
-  directory() {
-    return this.orgs.directory();
+  directory(@CurrentUser() user?: AuthUser) {
+    return this.orgs.directory(user?.id);
   }
 
   @Throttle({ default: { limit: 3, ttl: 3600_000 } })

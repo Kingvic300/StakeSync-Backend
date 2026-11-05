@@ -1,3 +1,4 @@
+import { JoinRequestsService } from '../requests/join-requests.service.js';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -44,6 +45,7 @@ export class OrganizationsService {
     private readonly notifications: NotificationsService,
     private readonly mail: MailService,
     private readonly audit: AuditService,
+    private readonly joinRequests: JoinRequestsService,
     config: ConfigService,
   ) {
     this.adminUrl = (config.get<string>('adminUrl') ?? '').replace(/\/$/, '');
@@ -127,12 +129,17 @@ export class OrganizationsService {
 
   /** `knownRole`: the viewer's role when the caller already has it, to skip looking it up. */
   async view(o: Organization, viewerId?: string, knownRole?: OrgRole | null) {
-    const [role, members, challenges, sponsored] = await Promise.all([
+    const [role, members, challenges, sponsored, request] = await Promise.all([
       knownRole !== undefined ? knownRole : this.role(o.id, viewerId),
       this.members.countBy({ orgId: o.id }),
-      this.challenges.find({ where: { orgId: o.id }, order: { startsAt: 'DESC' } }),
+      this.challenges.find({ where: { orgId: o.id }, order: { startsAt: 'DESC' }, select: { slug: true, title: true, startsAt: true, status: true, privacy: true } }),
       this.sponsors.createQueryBuilder('s').select('COALESCE(SUM(s.amount), 0)', 'sum').where("s.org_id = :id AND s.status = 'confirmed'", { id: o.id }).getRawOne<{ sum: string }>(),
+      this.joinRequests.statusFor('org', o.id, viewerId),
     ]);
+    return this.shape(o, role, members, challenges, BigInt(sponsored?.sum ?? '0'), request);
+  }
+
+  private shape(o: Organization, role: OrgRole | null | undefined, members: number, challenges: Pick<Challenge, 'slug' | 'title' | 'startsAt' | 'status' | 'privacy'>[], sponsored: bigint, request: string | null) {
     const visible = challenges.filter((c) => c.privacy === 'public' || role);
     return {
       slug: o.slug,
@@ -144,12 +151,14 @@ export class OrganizationsService {
       plan: o.plan,
       verification: o.verification,
       members,
-      role,
+      role: role ?? null,
       inviteCode: role ? o.inviteCode : undefined,
+      /** Your request to join, when you're not a member: pending, approved or declined */
+      request: role ? null : request,
       challenges: visible.map((c) => c.slug),
       // Enough to show on an invite or profile without another request.
       featured: visible.slice(0, 3).map((c) => ({ id: c.slug, title: c.title, startsAt: c.startsAt, status: c.status })),
-      sponsored: toUsd(BigInt(sponsored?.sum ?? '0')),
+      sponsored: toUsd(sponsored),
     };
   }
 
@@ -167,9 +176,37 @@ export class OrganizationsService {
     return Promise.all(os.filter((o) => o.verification !== 'rejected').map((o) => this.view(o, userId, ms.find((m) => m.orgId === o.id)!.role)));
   }
 
-  async directory() {
+  /**
+   * Every verified organization, for browsing and asking to join. Five queries in total, however
+   * many there are, instead of four per organization.
+   */
+  async directory(viewerId?: string) {
     const os = await this.orgs.find({ where: { verification: 'verified' }, order: { createdAt: 'ASC' }, take: 200 });
-    return Promise.all(os.map((o) => this.view(o)));
+    if (!os.length) return [];
+    const ids = os.map((o) => o.id);
+    const [counts, mine, requests, challenges, sums] = await Promise.all([
+      this.members.createQueryBuilder('m').select('m.org_id', 'id').addSelect('COUNT(*)::int', 'n').where('m.org_id IN (:...ids)', { ids }).groupBy('m.org_id').getRawMany<{ id: string; n: number }>(),
+      viewerId ? this.members.find({ where: { userId: viewerId, orgId: In(ids) }, select: { orgId: true, role: true } }) : [],
+      this.joinRequests.statusesFor('org', ids, viewerId),
+      this.challenges.find({ where: { orgId: In(ids) }, order: { startsAt: 'DESC' }, select: { orgId: true, slug: true, title: true, startsAt: true, status: true, privacy: true } }),
+      this.sponsors
+        .createQueryBuilder('s')
+        .select('s.org_id', 'id')
+        .addSelect('COALESCE(SUM(s.amount), 0)', 'sum')
+        .where("s.org_id IN (:...ids) AND s.status = 'confirmed'", { ids })
+        .groupBy('s.org_id')
+        .getRawMany<{ id: string; sum: string }>(),
+    ]);
+    return os.map((o) =>
+      this.shape(
+        o,
+        mine.find((m) => m.orgId === o.id)?.role ?? null,
+        counts.find((x) => x.id === o.id)?.n ?? 0,
+        challenges.filter((c) => c.orgId === o.id),
+        BigInt(sums.find((x) => x.id === o.id)?.sum ?? '0'),
+        requests.get(o.id) ?? null,
+      ),
+    );
   }
 
   async update(userId: string, slug: string, dto: { about?: string; website?: string | null; name?: string }) {

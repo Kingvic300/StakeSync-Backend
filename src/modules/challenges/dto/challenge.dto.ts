@@ -155,6 +155,11 @@ export class CreateChallengeDto {
   @IsBoolean()
   forfeits?: boolean;
 
+  /** Group chat for members; on unless the host turns it off. */
+  @IsOptional()
+  @IsBoolean()
+  chat?: boolean;
+
   @IsOptional()
   @IsIn(['Starter', 'Steady', 'Hard'])
   difficulty?: 'Starter' | 'Steady' | 'Hard';
@@ -263,6 +268,12 @@ export class JoinDto {
   @IsString()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
   code?: string;
+
+  /** GitHub challenges where each member uses their own repository: theirs, as owner/name or a github.com link. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(250)
+  repo?: string;
 }
 
 export class SignatureDto {
@@ -283,4 +294,9 @@ export class UpdateChallengeDto {
   @IsString()
   @MaxLength(160)
   summary?: string;
+
+  /** Turn the group chat on or off. Not part of the locked rules, so it can change any time. */
+  @IsOptional()
+  @IsBoolean()
+  chat?: boolean;
 }

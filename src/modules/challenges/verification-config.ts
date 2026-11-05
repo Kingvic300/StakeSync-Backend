@@ -46,7 +46,13 @@ export function sanitizeVerificationConfig(input: unknown): VerificationConfig {
       minCommits: int(gh.minCommits, 1, 20, 'Commits a day'),
       languages: list(gh.languages, 5, /^[A-Za-z+#.]{1,20}$/, 'Languages', (v) => GITHUB_LANGUAGES[v.toLowerCase()] !== undefined),
       paths: list(gh.paths, 5, /^[A-Za-z0-9_./-]{1,100}$/, 'Paths', (v) => !v.includes('..')),
+      codeOnly: bool(gh.codeOnly, 'Code files only'),
+      ownRepo: bool(gh.ownRepo, 'Each member uses their own repository'),
+      pushedInWindow: bool(gh.pushedInWindow, 'Pushed during the day'),
+      newFile: bool(gh.newFile, 'A new file each day'),
+      reviewOver: int(gh.reviewOver, 50, 5000, 'Review pastes over'),
     });
+    if (out.github?.ownRepo && out.github.repo) throw bad('choose one shared repository or let each member use their own, not both');
   }
   const sol = obj(c.solana);
   if (sol) {

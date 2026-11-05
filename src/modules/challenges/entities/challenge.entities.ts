@@ -34,6 +34,16 @@ export interface VerificationConfig {
     languages?: string[];
     /** Only changes under these paths count, e.g. ["src/", "Cargo.toml"] */
     paths?: string[];
+    /** Only real code counts: docs, notes, config and whitespace or comment-only edits are ignored */
+    codeOnly?: boolean;
+    /** Each member names their own repository when joining (see Participant.repo); only it counts */
+    ownRepo?: boolean;
+    /** Only commits pushed to GitHub during the day count, so backdated commits don't */
+    pushedInWindow?: boolean;
+    /** Each day's commit must add a new code file, like one new solution a day */
+    newFile?: boolean;
+    /** A day where one file gains more counted lines than this goes to the host to review */
+    reviewOver?: number;
   };
   solana?: { cluster: 'mainnet-beta' | 'devnet'; activity: 'deploy' | 'transaction' | 'program'; programId?: string };
   leetcode?: {
@@ -257,6 +267,10 @@ export class Challenge extends BaseEntity {
   @Column({ default: true })
   forfeitsToFinishers: boolean;
 
+  /** The group chat. The host can switch it off when creating the challenge, or any time after. */
+  @Column({ default: true })
+  chatEnabled: boolean;
+
   @Index()
   @Column({ type: 'varchar', length: 16, default: 'pending_chain' })
   status: ChallengeStatus;
@@ -407,6 +421,10 @@ export class Participant extends BaseEntity {
 
   @Column({ default: false })
   freezeUsed: boolean;
+
+  /** GitHub challenges where each member uses their own repository: theirs, as owner/name. */
+  @Column({ type: 'varchar', length: 201, nullable: true })
+  repo: string | null;
 
   @Column({ type: 'int', nullable: true })
   freezeFrom: number | null;

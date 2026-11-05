@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -13,7 +13,7 @@ import { Challenge, Participant, type ProviderKey } from '../challenges/entities
 import { endedPeriods, periodEnd, periodStart, settleAfter } from '../challenges/schedule.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { RiskService } from '../risk/risk.service.js';
-import { ConnectedAccount, Wallet } from '../users/entities/user.entities.js';
+import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.js';
 import { ProofsService } from './proofs.service.js';
 import type { AdapterContext, DayResult, VerificationAdapter } from './adapters/adapter.js';
 import { SteamAdapter, TodoistAdapter, TwitchAdapter, YoutubeAdapter } from './adapters/apps.adapters.js';
@@ -27,7 +27,8 @@ import { SolanaAdapter } from './adapters/solana.adapter.js';
 import { WakatimeAdapter } from './adapters/wakatime.adapter.js';
 import { ProofSubmission, Verification, type ProofState } from './entities/verification.entities.js';
 import { ProviderHealthService } from './provider-health.service.js';
-import { errMsg } from '../../common/errors.js';
+import { AppError, errMsg } from '../../common/errors.js';
+import { isDuel } from '../../common/settlement-math.js';
 
 const MIN = 60_000;
 /** Start of the detail on a day failed only because the connection stopped working (see checkDay). Straight apostrophe: older rows use it. */
@@ -110,15 +111,21 @@ export class VerificationService {
 
   private async runDays() {
     const now = new Date();
-    const list = await this.challenges.findBy({ status: In(['live', 'settling']), mode: 'days' });
+    const list = (await this.challenges.findBy({ status: In(['live', 'settling']), mode: 'days' })).filter((c) => endedPeriods(c, now) > 0);
+    if (!list.length) return;
+    const ids = list.map((c) => c.id);
+    // Two queries for every live challenge, not two per challenge. Results load without their
+    // evidence (often large); the full rows are fetched only for the days that need a check.
+    const [allPs, allRows] = await Promise.all([
+      this.participants.findBy({ challengeId: In(ids), status: 'active' }),
+      this.verifications.find({ where: { challengeId: In(ids) }, select: { id: true, challengeId: true, participantId: true, period: true, state: true, nextAttemptAt: true } }),
+    ]);
     const jobs: { c: Challenge; p: Participant; period: number; row?: Verification }[] = [];
     for (const c of list) {
       const ended = endedPeriods(c, now);
-      if (!ended) continue;
-      const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+      const ps = allPs.filter((p) => p.challengeId === c.id);
       if (!ps.length) continue;
-      const rows = await this.verifications.findBy({ challengeId: c.id });
-      const byKey = new Map(rows.map((r) => [`${r.participantId}:${r.period}`, r]));
+      const byKey = new Map(allRows.filter((r) => r.challengeId === c.id).map((r) => [`${r.participantId}:${r.period}`, r]));
       const upgradeUntil = settleAfter(c).getTime() - 2 * 3600_000;
       for (const p of ps) {
         for (let period = 0; period < ended; period++) {
@@ -133,6 +140,10 @@ export class VerificationService {
         }
       }
     }
+    // The days being checked need their full rows (evidence, attempts): one query for all of them.
+    const fullIds = jobs.map((j) => j.row?.id).filter((x): x is string => Boolean(x));
+    const full = new Map(fullIds.length ? (await this.verifications.findBy({ id: In(fullIds) })).map((r) => [r.id, r]) : []);
+    for (const j of jobs) if (j.row) j.row = full.get(j.row.id) ?? j.row;
     for (let i = 0; i < jobs.length; i += 5) {
       await Promise.all(jobs.slice(i, i + 5).map((j) => this.checkDay(j.c, j.p, j.period, j.row).catch((e) => this.log.error(`check ${j.p.id}/${j.period}`, e instanceof Error ? e.stack : e))));
     }
@@ -168,11 +179,11 @@ export class VerificationService {
     const r = combined.result;
     if (row.state === 'excused') {
       // Only an upgrade is possible from here.
-      if (r.outcome === 'verified') return this.decide(c, p, row, 'verified', r.detail, r.evidence ?? {}, r);
+      if (r.outcome === 'verified') return this.verifiedOrReview(c, p, row, r);
       return this.save(row, { nextAttemptAt: new Date(now.getTime() + BACKOFF[Math.min(row.attempts, BACKOFF.length - 1)]) });
     }
     if (r.outcome === 'waiting') return this.save(row, { state: 'pending', detail: r.detail, nextAttemptAt: new Date(now.getTime() + 15 * MIN) });
-    if (r.outcome === 'verified') return this.decide(c, p, row, 'verified', r.detail, r.evidence ?? {}, r);
+    if (r.outcome === 'verified') return this.verifiedOrReview(c, p, row, r);
 
     // A miss during a provider incident is protected (PRD §3, §32).
     for (const prov of c.providers) {
@@ -227,6 +238,7 @@ export class VerificationService {
         detail: results.map((r) => r.detail).join(' · '),
         evidence: Object.assign({}, ...results.map((r) => r.evidence ?? {})),
         fingerprints: results.flatMap((r) => r.fingerprints ?? []),
+        review: results.find((r) => r.review)?.review,
         units: results[0]?.units,
         baselinePatch: Object.assign({}, ...results.map((r) => r.baselinePatch ?? {})),
       },
@@ -325,6 +337,62 @@ export class VerificationService {
   }
 
   // ---------- decisions ----------
+
+  /**
+   * A verified day that looks gamed (a big paste, or code matching another member's) waits for
+   * the host, who can confirm or reject it. If they don't look in time it counts, with a risk
+   * signal for Stake-Sync. In a 1-on-1 the host is the other side, so it's never held for them.
+   */
+  private async verifiedOrReview(c: Challenge, p: Participant, row: Verification, r: DayResult) {
+    let reason = r.review;
+    const code = (r.fingerprints ?? []).filter((f) => f.startsWith('ghc:'));
+    if (!reason && code.length) {
+      const copy = await this.verifications
+        .createQueryBuilder('v')
+        .where("v.challenge_id = :cid AND v.user_id != :uid AND v.state = 'verified' AND (v.evidence->'fingerprints') ?| :fps", { cid: c.id, uid: p.userId, fps: code })
+        .getOne();
+      if (copy) reason = 'Some of this code matches what another member already pushed';
+    }
+    if (!reason || row.evidence?.hostApproved) return this.decide(c, p, row, 'verified', r.detail, { ...(r.evidence ?? {}), ...(row.evidence?.hostApproved ? { hostApproved: true } : {}) }, r);
+    const deadline = this.proofService.reviewDeadline(c, row.period);
+    if (isDuel(c) || new Date() >= deadline) {
+      await this.risk.addSignal(p.userId, 'implausible_activity', `${c.title}, day ${row.period + 1}: ${reason}`.slice(0, 500), 10, `review:${row.id}`);
+      return this.decide(c, p, row, 'verified', `${r.detail}. Flagged: ${reason}`, r.evidence ?? {}, r);
+    }
+    const first = typeof row.evidence?.review !== 'string';
+    await this.save(row, { state: 'pending', detail: `Waiting for the host to look: ${reason}`, evidence: { ...(r.evidence ?? {}), fingerprints: r.fingerprints ?? [], review: reason }, nextAttemptAt: deadline });
+    if (first) {
+      const who = await this.participants.manager.findOneBy(User, { id: p.userId });
+      await this.notifications.notify(c.creatorId, {
+        kind: 'activity',
+        title: 'A day needs your review',
+        body: `${who?.name ?? 'A member'}, day ${row.period + 1} of ${c.title}: ${reason}.`,
+        href: `/c/${c.slug}?tab=submissions`,
+        dedupeKey: `review:${row.id}`,
+      });
+    }
+    return row;
+  }
+
+  /**
+   * The host's call on a held day. Confirming re-runs the check straight away so it's saved with
+   * its full evidence; rejecting makes it a miss the member can dispute.
+   */
+  async hostDecide(userId: string, checkId: string, approve: boolean, reason?: string) {
+    const row = await this.verifications.findOneBy({ id: checkId });
+    if (!row || row.state !== 'pending' || typeof row.evidence?.review !== 'string') throw new AppError('not_in_review', 'This day isn’t waiting for a review.', HttpStatus.CONFLICT);
+    if (row.userId === userId) throw new AppError('own_result', 'You can’t review your own day.', HttpStatus.FORBIDDEN);
+    const c = await this.challenges.findOneByOrFail({ id: row.challengeId });
+    if (!(await this.proofService.hosts(c, userId))) throw new AppError('forbidden', 'Only the challenge host can review this day.', HttpStatus.FORBIDDEN);
+    const p = await this.participants.findOneByOrFail({ id: row.participantId });
+    if (approve) {
+      await this.save(row, { evidence: { ...row.evidence, hostApproved: true }, nextAttemptAt: new Date() });
+      await this.checkDay(c, p, row.period, row);
+    } else {
+      await this.decide(c, p, row, 'failed', `The host didn’t accept this day: ${reason?.trim() || String(row.evidence.review)}. You can dispute it.`, { ...row.evidence, hostRejected: true });
+    }
+    return { ok: true };
+  }
 
   private async save(row: Verification, patch: Partial<Verification>) {
     Object.assign(row, patch);

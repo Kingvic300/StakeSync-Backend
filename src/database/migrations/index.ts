@@ -12,6 +12,11 @@ import { ReadingAndThemes1793000000000 } from './1793000000000-ReadingAndThemes.
 import { ReadingBookChunks1793100000000 } from './1793100000000-ReadingBookChunks.js';
 import { CreditRequestsAndLeaving1793200000000 } from './1793200000000-CreditRequestsAndLeaving.js';
 import { ChatImages1793300000000 } from './1793300000000-ChatImages.js';
+import { ChatToggle1793400000000 } from './1793400000000-ChatToggle.js';
+import { ParticipantRepo1793500000000 } from './1793500000000-ParticipantRepo.js';
+import { ChatJoinLines1793600000000 } from './1793600000000-ChatJoinLines.js';
+import { JoinRequests1793700000000 } from './1793700000000-JoinRequests.js';
+import { PerformanceIndexes1793800000000 } from './1793800000000-PerformanceIndexes.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -27,4 +32,9 @@ export const MIGRATIONS = [
   ReadingBookChunks1793100000000,
   CreditRequestsAndLeaving1793200000000,
   ChatImages1793300000000,
+  ChatToggle1793400000000,
+  ParticipantRepo1793500000000,
+  ChatJoinLines1793600000000,
+  JoinRequests1793700000000,
+  PerformanceIndexes1793800000000,
 ];

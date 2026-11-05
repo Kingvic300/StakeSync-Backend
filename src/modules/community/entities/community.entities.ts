@@ -27,6 +27,10 @@ export class Message extends BaseEntity {
   @Column({ default: false })
   pinned: boolean;
 
+  /** "joined": a line in the chat when someone joins ("Tolu joined"), with no text of its own. */
+  @Column({ type: 'varchar', length: 10, default: 'text' })
+  kind: 'text' | 'joined';
+
   /** Posted by the creator, an org moderator or a Stake-Sync admin as an announcement. */
   @Column({ default: false })
   announcement: boolean;

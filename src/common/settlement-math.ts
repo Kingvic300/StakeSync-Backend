@@ -47,3 +47,34 @@ export function ladderBps(percent: number[]): [number, number, number] {
   const b = bps[1] ?? a;
   return [a, b, bps[2] ?? b];
 }
+
+/** Stake-Sync's cut of what a 1-on-1 winner wins (not of their own stake): 20%. */
+export const DUEL_FEE_BPS = 2000;
+
+/** A 1-on-1 is two people in a private challenge capped at two. */
+export const isDuel = (c: { participantLimit: number | null; privacy: string }) => c.participantLimit === 2 && c.privacy === 'private';
+
+export interface DuelSide {
+  /** Verified days (days mode) or progress (count mode) */
+  score: number;
+  stake: bigint;
+  /** Left early, which forfeits however the days went */
+  left: boolean;
+}
+
+/**
+ * 1-on-1 settlement: the more consistent person takes the other's stake, less a 20% fee on what
+ * they won. Different stakes are matched: you can only win as much as you put in, and the rest
+ * goes back. A draw returns both stakes with no fee. Leaving early loses; if both left, nobody is paid.
+ */
+export function duelOutcome(a: DuelSide, b: DuelSide): { winner: 0 | 1 | null; payouts: [bigint, bigint]; fee: bigint } {
+  if (a.left && b.left) return { winner: null, payouts: [0n, 0n], fee: (a.stake + b.stake) };
+  const winner: 0 | 1 | null = a.left ? 1 : b.left ? 0 : a.score === b.score ? null : a.score > b.score ? 0 : 1;
+  if (winner === null) return { winner, payouts: [a.stake, b.stake], fee: 0n };
+  const [w, l] = winner === 0 ? [a, b] : [b, a];
+  const won = l.stake < w.stake ? l.stake : w.stake;
+  const fee = (won * BigInt(DUEL_FEE_BPS)) / BPS;
+  const payW = w.stake + won - fee;
+  const payL = l.stake - won;
+  return { winner, payouts: winner === 0 ? [payW, payL] : [payL, payW], fee };
+}

@@ -32,6 +32,11 @@ export interface DayResult {
   /** Identifiers of the work used as proof (commit SHAs, tx signatures, photo hashes) to catch reuse across accounts. */
   fingerprints?: string[];
   units?: number;
+  /**
+   * A verified result that a person should look at before it counts, and why (a big paste, the
+   * same code as another member). The host reviews it; unreviewed in time, it counts.
+   */
+  review?: string;
   /** Merged into the participant's baseline once this result is saved. */
   baselinePatch?: Record<string, unknown>;
 }
