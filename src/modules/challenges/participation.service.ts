@@ -27,6 +27,12 @@ import { Challenge, Participant } from './entities/challenge.entities.js';
 import { currentPeriod } from './schedule.js';
 import { participationView } from './views.js';
 
+/**
+ * The result fields the day grid and history read (participationView): everything except the
+ * evidence, which can be large. Add a field here if participationView starts using it.
+ */
+const DAY_FIELDS = { id: true, participantId: true, period: true, state: true, detail: true, provider: true, decidedAt: true, updatedAt: true } as const;
+
 @Injectable()
 export class ParticipationService {
   private readonly log = new Logger('Participation');
@@ -252,7 +258,7 @@ export class ParticipationService {
     const p = await this.participants.findOneBy({ challengeId: c.id, userId });
     if (!p || p.status === 'pending') throw notFound('participation');
     // Only what the day grid shows: evidence can be large and isn't needed here.
-    const vs = await this.verifications.find({ where: { participantId: p.id }, select: { id: true, participantId: true, period: true, state: true, detail: true } });
+    const vs = await this.verifications.find({ where: { participantId: p.id }, select: DAY_FIELDS });
     return participationView(c, p, vs);
   }
 
@@ -291,7 +297,7 @@ export class ParticipationService {
   async mine(userId: string) {
     const ps = await this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true }, order: { createdAt: 'DESC' } });
     const [vs, views] = await Promise.all([
-      ps.length ? this.verifications.find({ where: { participantId: In(ps.map((p) => p.id)) }, select: { id: true, participantId: true, period: true, state: true, detail: true } }) : [],
+      ps.length ? this.verifications.find({ where: { participantId: In(ps.map((p) => p.id)) }, select: DAY_FIELDS }) : [],
       this.challengesService.views(ps.map((p) => p.challenge!)),
     ]);
     const byParticipant = new Map<string, typeof vs>();
