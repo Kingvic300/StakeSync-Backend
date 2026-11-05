@@ -36,7 +36,8 @@ export class CommunityGateway implements OnGatewayConnection {
     try {
       const { c } = await this.community.access(body.challengeId, socket.data.userId as string);
       await socket.join(`challenge:${c.id}`);
-      return { ok: true };
+      socket.data.person ??= await this.community.chatPerson(socket.data.userId as string);
+      return { ok: true, id: c.id };
     } catch {
       return { ok: false };
     }
@@ -46,6 +47,18 @@ export class CommunityGateway implements OnGatewayConnection {
   async unsubscribe(@ConnectedSocket() socket: Socket, @MessageBody() body: { challengeId: string }) {
     const id = await this.community.idFor(body.challengeId).catch(() => null);
     if (id) await socket.leave(`challenge:${id}`);
+    return { ok: true };
+  }
+
+  /**
+   * "Tolu is typing": sent by the app every few seconds while someone writes, passed to everyone
+   * else in the room. Only sockets that subscribed (and so passed the chat access check) can send it.
+   */
+  @SubscribeMessage('typing')
+  typing(@ConnectedSocket() socket: Socket, @MessageBody() body: { id?: string }) {
+    const room = `challenge:${typeof body?.id === 'string' ? body.id : ''}`;
+    if (!socket.rooms.has(room) || !socket.data.person) return { ok: false };
+    socket.to(room).emit('typing', { id: body.id, person: socket.data.person });
     return { ok: true };
   }
 

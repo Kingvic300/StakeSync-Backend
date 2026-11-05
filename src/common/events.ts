@@ -99,6 +99,8 @@ export interface MessageEvent {
   authorId: string;
   mentions: string[];
   replyToAuthorId?: string;
+  /** The start of the message, for the notification ("Photo" when it's only a photo). */
+  preview: string;
 }
 
 export interface ReportedEvent {

@@ -4,7 +4,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, LessThan, MoreThan, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type MessageEvent, type ReportedEvent } from '../../common/events.js';
+import { openImage } from '../../common/images.js';
 import { AuditService } from '../../core/audit.service.js';
+import { StorageService } from '../../core/storage.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { person } from '../challenges/views.js';
@@ -30,6 +32,7 @@ export class CommunityService {
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly challengesService: ChallengesService,
     private readonly audit: AuditService,
+    private readonly storage: StorageService,
     private readonly events: EventEmitter2,
   ) {}
 
@@ -92,13 +95,43 @@ export class CommunityService {
         pinned: m.pinned || undefined,
         announcement: m.announcement || undefined,
         replyTo: m.replyToId ?? undefined,
+        // The file itself comes from GET /messages/:id/image; the size lets the app hold its space while it loads.
+        image: m.image ? { w: m.image.w, h: m.image.h } : undefined,
         edited: Boolean(m.editedAt) || undefined,
         reactions: [...grouped.values()],
       };
     });
   }
 
-  async post(slug: string, userId: string, body: string, replyToId?: string, announcement = false) {
+  /** Everyone who can read the chat, for @ mentions: members who joined and the host. */
+  async chatMembers(slug: string, userId: string) {
+    const { c } = await this.access(slug, userId);
+    const ps = await this.participants.find({ where: { challengeId: c.id, status: In(['active', 'completed', 'failed']) }, select: { userId: true }, take: 500 });
+    const ids = [...new Set([c.creatorId, ...ps.map((p) => p.userId)].filter(Boolean) as string[])];
+    const users = await this.users.findBy({ id: In(ids), status: 'active' });
+    // The host first, then everyone else by name.
+    return users
+      .map((u) => ({ ...person(u), host: u.id === c.creatorId || undefined }))
+      .sort((a, b) => Number(Boolean(b.host)) - Number(Boolean(a.host)) || a.name.localeCompare(b.name));
+  }
+
+  /** How someone shows in the chat, for "Tolu is typing". */
+  async chatPerson(userId: string) {
+    const u = await this.users.findOneBy({ id: userId });
+    return u ? person(u) : null;
+  }
+
+  /** A chat photo, for people who can read that chat. */
+  async imageFile(userId: string, id: string) {
+    const m = await this.messages.findOneBy({ id, hiddenAt: IsNull() });
+    if (!m?.image) throw notFound('message');
+    const c = await this.challenges.findOneByOrFail({ id: m.challengeId });
+    await this.access(c.slug, userId);
+    return this.storage.get(m.image.key);
+  }
+
+  async post(slug: string, userId: string, body: string, replyToId?: string, announcement = false, photo?: Buffer) {
+    if (!body.trim() && !photo) throw new AppError('empty_message', 'Write a message or add a photo.');
     const { c, moderator } = await this.access(slug, userId);
     const user = await this.users.findOneByOrFail({ id: userId });
     if (user.status !== 'active') throw forbidden('Your account is under review, so you can’t post right now.');
@@ -122,9 +155,16 @@ export class CommunityService {
       const inChat = (await this.participants.existsBy({ challengeId: c.id, userId: u.id })) || (await this.isModerator(c, u.id));
       if (inChat) mentions.push(u.id);
     }
-    const m = await this.messages.save(this.messages.create({ challengeId: c.id, authorId: userId, body: body.trim(), replyToId: replyToId ?? null, mentions, announcement, pinned: announcement }));
+    // Re-encoded and capped at 1600px on the long side, which also strips location and other metadata.
+    let image: Message['image'] = null;
+    if (photo) {
+      const { data, info } = await (await openImage(photo)).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer({ resolveWithObject: true });
+      image = { key: await this.storage.put('chat', data, 'image/webp'), w: info.width, h: info.height };
+    }
+    const m = await this.messages.save(this.messages.create({ challengeId: c.id, authorId: userId, body: body.trim(), replyToId: replyToId ?? null, mentions, announcement, pinned: announcement, image }));
     const [view] = await this.views([m], userId);
-    this.events.emit(Events.MessagePosted, { messageId: m.id, challengeId: c.id, authorId: userId, mentions, replyToAuthorId: replyAuthor } satisfies MessageEvent);
+    const preview = m.body ? (m.body.length > 120 ? `${m.body.slice(0, 117).trimEnd()}…` : m.body) : 'Photo';
+    this.events.emit(Events.MessagePosted, { messageId: m.id, challengeId: c.id, authorId: userId, mentions, replyToAuthorId: replyAuthor, preview } satisfies MessageEvent);
     this.events.emit('community.live', { room: `challenge:${c.id}`, event: 'message', payload: view });
     return view;
   }

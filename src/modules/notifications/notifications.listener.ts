@@ -297,12 +297,14 @@ export class NotificationsListener {
     const [c, author] = await Promise.all([this.challenges.findOneBy({ id: e.challengeId }), this.users.findOneBy({ id: e.authorId })]);
     if (!c || !author) return;
     const first = author.name.split(' ')[0];
-    const href = `/c/${c.slug}`;
+    // Straight to the chat tab. Mentions and replies are aimed at you, so they push as well.
+    const href = `/c/${c.slug}?tab=chat`;
+    const body = `“${e.preview}” · ${c.title}`;
     for (const id of e.mentions) {
-      await this.notifications.notify(id, { kind: 'message', title: `${first} mentioned you`, body: c.title, href, dedupeKey: `mention:${e.messageId}:${id}`, quiet: true });
+      await this.notifications.notify(id, { kind: 'message', title: `${first} mentioned you`, body, href, dedupeKey: `mention:${e.messageId}:${id}` });
     }
     if (e.replyToAuthorId && e.replyToAuthorId !== e.authorId && !e.mentions.includes(e.replyToAuthorId)) {
-      await this.notifications.notify(e.replyToAuthorId, { kind: 'message', title: `${first} replied to you`, body: c.title, href, dedupeKey: `reply:${e.messageId}`, quiet: true });
+      await this.notifications.notify(e.replyToAuthorId, { kind: 'message', title: `${first} replied to you`, body, href, dedupeKey: `reply:${e.messageId}` });
     }
   }
 }

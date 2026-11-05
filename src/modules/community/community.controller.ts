@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseFilePipeBuilder, ParseUUIDPipe, Patch, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min } from 'class-validator';
 import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
@@ -16,6 +18,25 @@ class PostDto {
   @IsOptional()
   @IsBoolean()
   announcement?: boolean;
+}
+
+/** Photos only (no videos or documents), up to 10 MB. */
+const PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+const photo = new ParseFilePipeBuilder()
+  .addFileTypeValidator({ fileType: /^image\/(jpeg|png|webp|heic|heif)$/ })
+  .addMaxSizeValidator({ maxSize: PHOTO_MAX_BYTES, message: 'Photos can be up to 10 MB.' })
+  .build();
+
+/** Multipart fields arrive as strings; the caption is optional when there's a photo. */
+class PhotoPostDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  body?: string;
+
+  @IsOptional()
+  @IsUUID()
+  replyTo?: string;
 }
 
 class EditDto {
@@ -87,6 +108,27 @@ export class CommunityController {
   @Post('challenges/:id/messages')
   post(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: PostDto) {
     return this.community.post(id, user.id, dto.body, dto.replyTo, dto.announcement ?? false);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 3600_000 } })
+  @Post('challenges/:id/messages/photo')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: PHOTO_MAX_BYTES } }))
+  postPhoto(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: PhotoPostDto, @UploadedFile(photo) file: Express.Multer.File) {
+    return this.community.post(id, user.id, dto.body ?? '', dto.replyTo, false, file.buffer);
+  }
+
+  @Get('messages/:messageId/image')
+  async image(@CurrentUser() user: AuthUser, @Param('messageId', ParseUUIDPipe) messageId: string, @Res() res: Response) {
+    const data = await this.community.imageFile(user.id, messageId);
+    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(data);
+  }
+
+  /** People who can be @mentioned in this chat. */
+  @Get('challenges/:id/chat/members')
+  members(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.community.chatMembers(id, user.id);
   }
 
   @Patch('messages/:messageId')

@@ -17,6 +17,10 @@ export class Message extends BaseEntity {
   @Column({ type: 'uuid', nullable: true })
   replyToId: string | null;
 
+  /** A photo posted with the message: a private storage key, served only to people in the chat. */
+  @Column({ type: 'jsonb', nullable: true })
+  image: { key: string; w: number; h: number } | null;
+
   @Column({ type: 'uuid', array: true, default: '{}' })
   mentions: string[];
 
