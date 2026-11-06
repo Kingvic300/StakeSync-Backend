@@ -3,6 +3,7 @@ import { publicConfig, sanitizeVerificationConfig } from '../challenges/verifica
 import { ReadingAdapter } from '../verification/adapters/proof.adapters.js';
 import type { AdapterContext } from '../verification/adapters/adapter.js';
 import { bookFormat, paginate, titleFromName } from './books.js';
+import { ReadingService } from './reading.service.js';
 
 const bookId = '0b6f4d2a-5f0e-4a51-9c1e-2b7e2f0c9a11';
 const q = { q: 'Who wrote it?', options: ['Ada', 'Grace'], answer: 1 };
@@ -83,5 +84,45 @@ describe('PDF chunks', () => {
       expect(back.getPageCount()).toBe(c.lastPage - c.firstPage + 1);
       expect(c.data.subarray(0, 5).toString('latin1')).toBe('%PDF-');
     }
+  });
+});
+
+describe('reading time', () => {
+  function reader(lastPingAgoSecs: number | null) {
+    const row = { activeSecs: 600, lastPingAt: lastPingAgoSecs === null ? null : new Date(Date.now() - lastPingAgoSecs * 1000), lastCheckAt: new Date(), checkAskedAt: null, checkToken: null, pagesSeen: [] as number[] };
+    const svc = Object.create(ReadingService.prototype) as ReadingService & Record<string, unknown>;
+    Object.assign(svc, {
+      todayRow: async () => ({ cfg: {}, row, pages: [1, 75] }),
+      progress: { save: async () => row },
+      progressView: () => ({ activeSecs: row.activeSecs }),
+    });
+    return { svc, row };
+  }
+
+  it('counts the time between two close pings', async () => {
+    const { svc, row } = reader(30);
+    await svc.ping('u', 'c', 1);
+    expect(row.activeSecs).toBe(630);
+    expect(row.lastPingAt).not.toBeNull();
+  });
+
+  it('counts up to a pause, then stops the clock', async () => {
+    const { svc, row } = reader(20);
+    await svc.ping('u', 'c', 1, true);
+    expect(row.activeSecs).toBe(620);
+    expect(row.lastPingAt).toBeNull();
+  });
+
+  it('never counts the time away: the first ping after a pause starts a new stretch', async () => {
+    const { svc, row } = reader(null);
+    await svc.ping('u', 'c', 1);
+    expect(row.activeSecs).toBe(600);
+    expect(row.lastPingAt).not.toBeNull();
+  });
+
+  it('counts nothing for a gap longer than a ping can be late', async () => {
+    const { svc, row } = reader(300);
+    await svc.ping('u', 'c', 1);
+    expect(row.activeSecs).toBe(600);
   });
 });

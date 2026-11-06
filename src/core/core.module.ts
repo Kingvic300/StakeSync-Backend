@@ -1,5 +1,6 @@
 import { Global, Module } from '@nestjs/common';
 import { AuditService } from './audit.service.js';
+import { CacheService } from './cache.service.js';
 import { CryptoService } from './crypto.service.js';
 import { FilesController } from './files.controller.js';
 import { LogsService } from './logs/logs.service.js';
@@ -11,7 +12,7 @@ import { StorageService } from './storage.service.js';
 @Global()
 @Module({
   controllers: [FilesController, BlockedIpsController],
-  providers: [AuditService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService],
-  exports: [AuditService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService],
+  providers: [AuditService, CacheService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService],
+  exports: [AuditService, CacheService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService],
 })
 export class CoreModule {}

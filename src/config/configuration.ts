@@ -34,6 +34,19 @@ export default () => ({
     /** Addresses never blocked automatically (exact IPs, or prefixes ending in '.' or ':'). */
     ipAllowlist: list(process.env.IP_ALLOWLIST),
   },
+  redis: {
+    /**
+     * Shared cache for small, frequently read data (rediss://... for TLS, as on Upstash). Unset:
+     * each server caches in its own memory only.
+     */
+    url: process.env.REDIS_URL || undefined,
+    /** Largest value stored in Redis; bigger ones stay in each server's memory. */
+    maxItemBytes: num(process.env.REDIS_MAX_ITEM_BYTES, 64 * 1024),
+    /** Bytes to and from Redis per day, all servers together. Upstash free: 10 GB a month, so ~300 MB a day. */
+    dailyBytes: num(process.env.REDIS_DAILY_BYTES, 300 * 1024 * 1024),
+    /** Stop writing new entries above this much stored. Upstash free: 250 MB. */
+    maxStoredBytes: num(process.env.REDIS_MAX_STORED_BYTES, 200 * 1024 * 1024),
+  },
   logs: {
     /** Days to keep each level in the server log. */
     keepInfoDays: num(process.env.LOG_KEEP_INFO_DAYS, 14),

@@ -31,6 +31,7 @@ import { IntegrationRequestsService } from '../verification/integration-requests
 import { ProofsService } from '../verification/proofs.service.js';
 import { ProviderHealthService } from '../verification/provider-health.service.js';
 import { VerificationService } from '../verification/verification.service.js';
+import { CacheService } from '../../core/cache.service.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { AdminLogsService } from './admin-logs.service.js';
 import { AdminService } from './admin.service.js';
@@ -553,11 +554,17 @@ export class PlatformController {
   constructor(
     private readonly settings: SettingsService,
     private readonly health: ProviderHealthService,
+    private readonly cache: CacheService,
   ) {}
 
+  /** Read on every app load: shared for a minute (an admin's change shows within it). */
   @Public()
   @Get('platform')
-  async platform() {
+  platform() {
+    return this.cache.json('platform', 60, () => this.platformNow());
+  }
+
+  private async platformNow() {
     const f = await this.settings.fees();
     return {
       banner: await this.settings.get<string | null>('banner'),
@@ -571,7 +578,11 @@ export class PlatformController {
   /** Status page: provider health and incidents. */
   @Public()
   @Get('status')
-  async status() {
+  status() {
+    return this.cache.json('status', 30, () => this.statusNow());
+  }
+
+  private async statusNow() {
     const providers = await this.health.stats();
     const incidents = await this.health.list();
     return {

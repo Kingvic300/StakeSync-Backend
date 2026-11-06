@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import { randomToken } from '../../common/crypto.js';
 import { AppError, errMsg, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ProofSubmittedEvent } from '../../common/events.js';
+import { CacheService } from '../../core/cache.service.js';
 import { Challenge, Participant, type QuizQuestion, type ReadingConfig } from '../challenges/entities/challenge.entities.js';
 import { currentPeriod, periodEnd } from '../challenges/schedule.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
@@ -22,6 +23,8 @@ const MAX_PING_GAP_SECS = 75;
 
 const secsBetween = (a: Date, b: Date) => (b.getTime() - a.getTime()) / 1000;
 
+
+const DAY_SECS = 24 * 3600;
 @Injectable()
 export class ReadingService {
   private readonly log = new Logger('Reading');
@@ -38,7 +41,13 @@ export class ReadingService {
     @InjectRepository(OrgMember) private readonly orgMembers: Repository<OrgMember>,
     @InjectRepository(ProofSubmission) private readonly proofs: Repository<ProofSubmission>,
     private readonly events: EventEmitter2,
+    private readonly cache: CacheService,
   ) {}
+
+  /** Format and size only: the book row also holds the whole file and its text, far too much to load for this. */
+  private bookMeta(bookId: string) {
+    return this.cache.json(`book-meta:${bookId}`, DAY_SECS, () => this.books.findOne({ where: { id: bookId }, select: { id: true, format: true, title: true } }));
+  }
 
   // ---------- books (hosts) ----------
 
@@ -121,7 +130,7 @@ export class ReadingService {
   /** Today's reading: the pages, time so far, and where the quiz stands. */
   async today(userId: string, slug: string) {
     const { c, p, cfg } = await this.access(userId, slug);
-    const book = await this.books.findOneBy({ id: cfg.bookId });
+    const book = await this.bookMeta(cfg.bookId);
     const now = new Date();
     const period = currentPeriod(c, now);
     const base = {
@@ -162,9 +171,12 @@ export class ReadingService {
   /** Book file (PDF) or text pages (other formats), for people in the challenge and its host. */
   async file(userId: string, slug: string) {
     const { cfg } = await this.access(userId, slug);
-    const b = await this.books.findOne({ where: { id: cfg.bookId }, select: { id: true, format: true, data: true, title: true } });
-    if (!b) throw notFound('book');
-    return b;
+    const meta = await this.bookMeta(cfg.bookId);
+    if (!meta) throw notFound('book');
+    // A book never changes once uploaded, so its bytes are kept for a day.
+    const data = await this.cache.buffer(`book:${cfg.bookId}`, DAY_SECS, async () => (await this.books.findOne({ where: { id: cfg.bookId }, select: { id: true, data: true } }))?.data ?? null);
+    if (!data) throw notFound('book');
+    return { ...meta, data };
   }
 
   /** One chunk of a PDF book (a few pages), for people in the challenge and its host. */
@@ -173,10 +185,14 @@ export class ReadingService {
     const max = Math.ceil(cfg.pageCount / CHUNK_PAGES) - 1;
     if (!Number.isInteger(index) || index < 0 || index > max) throw notFound('pages');
     const find = () => this.chunks.findOne({ where: { bookId: cfg.bookId, index }, select: { id: true, index: true, data: true } });
-    let c = await find();
-    if (!c && (await this.ensureChunks(cfg.bookId))) c = await find();
-    if (!c) throw new AppError('no_chunks', 'This book can’t be loaded in parts. Loading the whole book instead.', HttpStatus.CONFLICT);
-    return c;
+    // Chunks never change: every reader of this book shares one cached copy of each, for a week.
+    const data = await this.cache.buffer(`chunk:${cfg.bookId}:${index}`, 7 * DAY_SECS, async () => {
+      let c = await find();
+      if (!c && (await this.ensureChunks(cfg.bookId))) c = await find();
+      return c?.data ?? null;
+    });
+    if (!data) throw new AppError('no_chunks', 'This book can’t be loaded in parts. Loading the whole book instead.', HttpStatus.CONFLICT);
+    return { index, data };
   }
 
   async pages(userId: string, slug: string, from: number, to: number) {
@@ -204,8 +220,10 @@ export class ReadingService {
   /**
    * The reader calls this every 30 seconds while it's open and visible. Time counts only between
    * close pings and while no "still reading?" check is overdue; every 10 minutes it asks one.
+   * `pause` comes when the tab is hidden, closed or left: time up to now counts, then the clock
+   * stops, so the next ping starts a new stretch instead of counting the time away.
    */
-  async ping(userId: string, slug: string, page: number) {
+  async ping(userId: string, slug: string, page: number, pause = false) {
     const { cfg, row, pages } = await this.todayRow(userId, slug);
     const now = new Date();
     const overdue = row.checkAskedAt && secsBetween(row.checkAskedAt, now) > CHECK_ANSWER_SECS;
@@ -213,7 +231,7 @@ export class ReadingService {
       const gap = secsBetween(row.lastPingAt, now);
       if (gap > 0 && gap <= MAX_PING_GAP_SECS) row.activeSecs += Math.round(gap);
     }
-    row.lastPingAt = now;
+    row.lastPingAt = pause ? null : now;
     if (!row.lastCheckAt) row.lastCheckAt = now;
     if (Number.isInteger(page) && page >= pages[0] && page <= pages[1] && !row.pagesSeen.includes(page) && !overdue) row.pagesSeen = [...row.pagesSeen, page].sort((a, b) => a - b);
     if (!row.checkAskedAt && secsBetween(row.lastCheckAt, now) >= CHECK_EVERY_SECS) {

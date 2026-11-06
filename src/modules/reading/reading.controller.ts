@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
-import { ArrayMaxSize, IsArray, IsInt, IsString, Length, Max, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
 import type { Response } from 'express';
 import { CurrentUser, type AuthUser } from '../../common/auth.js';
 import { BOOK_MAX_BYTES } from './books.js';
@@ -27,6 +27,11 @@ class PingDto {
   @Min(0)
   @Max(20_000)
   page: number;
+
+  /** The reader is going away (tab hidden, closed or left): count up to now, then stop the clock. */
+  @IsOptional()
+  @IsBoolean()
+  pause?: boolean;
 }
 
 class CheckDto {
@@ -107,7 +112,7 @@ export class ReadingController {
   @Post(':slug/ping')
   @HttpCode(200)
   ping(@CurrentUser() user: AuthUser, @Param('slug') slug: string, @Body() dto: PingDto) {
-    return this.reading.ping(user.id, slug, dto.page);
+    return this.reading.ping(user.id, slug, dto.page, dto.pause === true);
   }
 
   @Post(':slug/check')

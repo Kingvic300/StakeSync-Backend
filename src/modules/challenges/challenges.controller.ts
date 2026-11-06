@@ -3,6 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { ArrayMaxSize, IsArray, IsString, Length, MaxLength } from 'class-validator';
 import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
+import { CacheService } from '../../core/cache.service.js';
 import { ChallengesService } from './challenges.service.js';
 import { CreateChallengeDto, FreezeDto, JoinDto, ListChallengesQuery, SignatureDto, UpdateChallengeDto } from './dto/challenge.dto.js';
 import { ParticipationService } from './participation.service.js';
@@ -31,12 +32,17 @@ export class ChallengesController {
   constructor(
     private readonly challenges: ChallengesService,
     private readonly participation: ParticipationService,
+    private readonly cache: CacheService,
   ) {}
 
   @OptionalAuth()
   @Get('challenges')
   list(@Query() q: ListChallengesQuery, @CurrentUser() user?: AuthUser) {
-    return this.challenges.list(q, user?.id);
+    // Signed-out visitors (the landing page) all see the same public list: shared for 30 seconds.
+    // Signed-in lists include private and organization challenges, so they're never shared.
+    if (user) return this.challenges.list(q, user.id);
+    const key = `challenges:${JSON.stringify(Object.entries(q).filter(([, v]) => v !== undefined).sort())}`;
+    return this.cache.json(key, 30, () => this.challenges.list(q));
   }
 
   @OptionalAuth()
