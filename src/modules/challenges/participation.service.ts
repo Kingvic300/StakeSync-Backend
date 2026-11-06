@@ -1,7 +1,7 @@
 import { RiskSignal } from '../risk/entities/risk.entities.js';
 import { isDuel } from '../../common/settlement-math.js';
 import { JoinRequestsService } from '../requests/join-requests.service.js';
-import { CryptoService } from '../../core/crypto.service.js';
+import { OAuthService } from '../auth/oauth.service.js';
 import { repoInfo } from '../verification/clients/github.js';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -56,7 +56,7 @@ export class ParticipationService {
     private readonly notifications: NotificationsService,
     private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
-    private readonly crypto: CryptoService,
+    private readonly oauth: OAuthService,
     private readonly joinRequests: JoinRequestsService,
   ) {}
 
@@ -115,7 +115,9 @@ export class ParticipationService {
     }
     const conn = await this.connections.findOneBy({ userId, provider: 'github', status: 'active' });
     if (!conn?.accessToken) throw new AppError('connections_required', 'Connect your GitHub account to join.', HttpStatus.FORBIDDEN);
-    const info = await repoInfo(this.crypto.openText(conn.accessToken), repo).catch(() => null);
+    const token = await this.oauth.tokenFor(conn).catch(() => null);
+    if (!token) throw new AppError('connections_required', 'Reconnect your GitHub account to join.', HttpStatus.FORBIDDEN);
+    const info = await repoInfo(token, repo).catch(() => null);
     if (!info) throw new AppError('repo_not_found', `We can’t find ${repo} on GitHub. Check the name, and that your connected account can see it.`);
     if (info.owner.login.toLowerCase() !== conn.username.toLowerCase()) {
       throw new AppError('repo_not_yours', `${info.full_name} belongs to ${info.owner.login}. Use a repository on your own account (${conn.username}).`);

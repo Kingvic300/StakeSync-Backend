@@ -317,15 +317,8 @@ export class VerificationService {
       if (!conn) throw new MissingConnection(key);
       ctx.account = conn.username;
       ctx.externalId = conn.externalId;
-      if (conn.accessToken) {
-        if (key === 'wakatime' && conn.tokenExpiresAt && conn.tokenExpiresAt.getTime() < Date.now() + 5 * MIN && conn.refreshToken) {
-          const fresh = await this.oauth.refresh('wakatime', this.crypto.openText(conn.refreshToken));
-          await this.connections.update({ id: conn.id }, { accessToken: this.crypto.seal(fresh.accessToken), refreshToken: this.crypto.seal(fresh.refreshToken), tokenExpiresAt: fresh.expiresAt });
-          ctx.token = fresh.accessToken;
-        } else {
-          ctx.token = this.crypto.openText(conn.accessToken);
-        }
-      }
+      // Refreshes expiring GitHub and WakaTime tokens; a refused refresh throws ProviderAuthError (reconnect).
+      ctx.token = (await this.oauth.tokenFor(conn)) ?? undefined;
       if (key === 'github' && !ctx.token) throw new MissingConnection(key);
     }
     if (key === 'solana') {
