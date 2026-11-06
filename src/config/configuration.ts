@@ -29,6 +29,10 @@ export default () => ({
      * password. Each lockout doubles the last (LOGIN_LOCK_MINUTES, then x2, x4...).
      */
     maxLockouts: num(process.env.MAX_LOGIN_LOCKOUTS, 5),
+    /** Days an address stays blocked after probing for secrets (/.env, /.git...) or scanning. 0 blocks for good. */
+    probeBlockDays: num(process.env.PROBE_BLOCK_DAYS, 30),
+    /** Addresses never blocked automatically (exact IPs, or prefixes ending in '.' or ':'). */
+    ipAllowlist: list(process.env.IP_ALLOWLIST),
   },
   logs: {
     /** Days to keep each level in the server log. */

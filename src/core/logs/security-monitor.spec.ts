@@ -50,6 +50,14 @@ describe('securityMonitor', () => {
     expect(run({ originalUrl: '/api/x?q=union select password from users' }).flagged).toEqual([]);
   });
 
+  it('blocks the address behind a probe or a scanner', () => {
+    const logs = { security: vi.fn() };
+    const blocklist = { autoBlock: vi.fn(async () => true) };
+    const r = { method: 'GET', ip: '102.89.40.1', originalUrl: '/.env', url: '/.env', headers: { host: 'api.usestakesync.xyz', 'user-agent': 'curl/8' }, query: {} } as unknown as Request;
+    securityMonitor(logs as unknown as LogsService, { origins: [], apiUrl: 'https://api.usestakesync.xyz', trustProxy: 1, blocklist })(r, new EventEmitter() as unknown as Response, vi.fn());
+    expect(blocklist.autoBlock).toHaveBeenCalledWith('102.89.40.1', 'Probed /.env');
+  });
+
   it('never breaks a request, even on a broken URL', () => {
     const r = run({ originalUrl: '/api/%E0%A4%A' });
     expect(r.events).toContain('malformed_url');

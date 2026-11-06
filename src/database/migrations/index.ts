@@ -20,6 +20,7 @@ import { PerformanceIndexes1793800000000 } from './1793800000000-PerformanceInde
 import { MoneyIntegrity1793900000000 } from './1793900000000-MoneyIntegrity.js';
 import { LoginLockouts1794000000000 } from './1794000000000-LoginLockouts.js';
 import { Appeals1794100000000 } from './1794100000000-Appeals.js';
+import { BlockedIps1794200000000 } from './1794200000000-BlockedIps.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -43,4 +44,5 @@ export const MIGRATIONS = [
   MoneyIntegrity1793900000000,
   LoginLockouts1794000000000,
   Appeals1794100000000,
+  BlockedIps1794200000000,
 ];

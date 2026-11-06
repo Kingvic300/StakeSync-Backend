@@ -2,6 +2,7 @@ import type { EventEmitter2 } from '@nestjs/event-emitter';
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthUser } from '../../common/auth.js';
 import { Events, type TamperingEvent } from '../../common/events.js';
+import type { IpBlocklistService } from '../security/ip-blocklist.service.js';
 import type { LogsService } from './logs.service.js';
 import { requestInfo } from './request-logger.js';
 
@@ -56,6 +57,8 @@ export interface SecurityMonitorOptions {
   trustProxy: number;
   /** Signed-in accounts that send attacks are flagged through this. */
   events?: EventEmitter2;
+  /** Addresses probing for secrets or running scanners are blocked through this. */
+  blocklist?: Pick<IpBlocklistService, 'autoBlock'>;
 }
 
 export function securityMonitor(logs: LogsService, opts: SecurityMonitorOptions) {
@@ -92,10 +95,17 @@ export function securityMonitor(logs: LogsService, opts: SecurityMonitorOptions)
       if (rid !== undefined && !(typeof rid === 'string' && REQUEST_ID.test(rid))) flag('bad_request_id', 'Request with a malformed X-Request-Id', { value: String(rid).slice(0, 100) });
 
       const ua = String(h['user-agent'] ?? '');
-      if (SCANNERS.test(ua)) flag('scanner', `Vulnerability scanner: ${ua.slice(0, 80)}`);
-
       const raw = req.originalUrl ?? req.url;
-      if (PROBE.test(raw.split('#')[0])) flag('probe', `Scanner probe for ${raw.split('?')[0].slice(0, 120)}`);
+      // Nobody using the apps asks for /.env or runs sqlmap: block the address, not just log it.
+      const block = (reason: string) => void opts.blocklist?.autoBlock(req.ip, reason).catch(() => undefined);
+      if (SCANNERS.test(ua)) {
+        flag('scanner', `Vulnerability scanner: ${ua.slice(0, 80)}`);
+        block(`Vulnerability scanner (${ua.slice(0, 60)})`);
+      }
+      if (PROBE.test(raw.split('#')[0])) {
+        flag('probe', `Scanner probe for ${raw.split('?')[0].slice(0, 120)}`);
+        block(`Probed ${raw.split('?')[0].slice(0, 120)}`);
+      }
 
       let decoded = raw;
       try {

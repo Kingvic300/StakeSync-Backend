@@ -16,6 +16,7 @@ import {
   SponsorContribution,
 } from '../modules/payments/entities/payment.entities.js';
 import { Achievement, ReputationRecord } from '../modules/reputation/entities/reputation.entities.js';
+import { BlockedIp } from '../core/security/blocked-ip.entity.js';
 import { Appeal, RiskFlag, RiskSignal } from '../modules/risk/entities/risk.entities.js';
 import { ConnectedAccount, User, Wallet } from '../modules/users/entities/user.entities.js';
 import { IntegrationRequest } from '../modules/verification/entities/integration-request.entity.js';
@@ -59,6 +60,7 @@ export const ENTITIES = [
   RiskSignal,
   RiskFlag,
   Appeal,
+  BlockedIp,
   AuditEntry,
   Approval,
   ServerLog,

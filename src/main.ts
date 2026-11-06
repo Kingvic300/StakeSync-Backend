@@ -13,6 +13,7 @@ import { AppLogger } from './core/logs/app-logger.js';
 import { LogsService } from './core/logs/logs.service.js';
 import { requestLogger } from './core/logs/request-logger.js';
 import { securityMonitor } from './core/logs/security-monitor.js';
+import { IpBlocklistService } from './core/security/ip-blocklist.service.js';
 
 /** Small socket messages only, and the same origins as the REST API. */
 class LimitedIoAdapter extends IoAdapter {
@@ -40,6 +41,9 @@ async function bootstrap() {
   // Only trust X-Forwarded-For from known proxies, or rate limits and logs could be spoofed.
   app.set('trust proxy', config.get<number>('security.trustProxy') ?? 0);
   app.use(clientIp(config.get<string>('security.clientIpHeader')));
+  // Blocked addresses are refused here, before helmet, body parsing, logging or any route.
+  const blocklist = app.get(IpBlocklistService);
+  app.use(blocklist.middleware());
   app.disable('x-powered-by');
   app.use(
     helmet({
@@ -55,7 +59,7 @@ async function bootstrap() {
   const origins = config.get<string[]>('corsOrigins') ?? [];
   // After the body parsers (it inspects bodies) and the request logger (it needs the request id).
   const events = app.get(EventEmitter2);
-  app.use(securityMonitor(logs, { origins, apiUrl: config.get<string>('apiUrl'), trustProxy: config.get<number>('security.trustProxy') ?? 0, events }));
+  app.use(securityMonitor(logs, { origins, apiUrl: config.get<string>('apiUrl'), trustProxy: config.get<number>('security.trustProxy') ?? 0, events, blocklist }));
   app.setGlobalPrefix('api');
   app.enableCors({ origin: origins, credentials: true, maxAge: 600 });
   app.useWebSocketAdapter(new LimitedIoAdapter(app, origins));

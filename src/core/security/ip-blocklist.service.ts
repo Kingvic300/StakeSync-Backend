@@ -1,0 +1,143 @@
+import { Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectRepository } from '@nestjs/typeorm';
+import type { NextFunction, Request, Response } from 'express';
+import { isIP } from 'node:net';
+import { Repository } from 'typeorm';
+import { AuditService } from '../audit.service.js';
+import { LogsService } from '../logs/logs.service.js';
+import { requestInfo } from '../logs/request-logger.js';
+import { BlockedIp } from './blocked-ip.entity.js';
+
+const DAY = 24 * 3600_000;
+/** How often each server re-reads the list, so a block or unblock made on another server applies. */
+const REFRESH_MS = 60_000;
+/** One "refused" log line per address per this long, so a scanner can't flood the log. */
+const LOG_EVERY_MS = 10 * 60_000;
+
+/**
+ * Loopback, private, link-local and carrier-grade NAT ranges. Never blocked automatically: if the
+ * proxy settings are ever wrong, every request seems to come from the proxy's own address, and
+ * blocking it would lock everyone out.
+ */
+export function isInternal(ip: string) {
+  const v = ip.replace(/^::ffff:/i, '').toLowerCase();
+  if (isIP(v) === 4) {
+    const [a, b] = v.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (isIP(v) === 6) return v === '::1' || v === '::' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v);
+  return true; // not an address at all: never block on it
+}
+
+/**
+ * Addresses refused before any route runs. Kept in memory on every server (re-read each minute) so
+ * the check costs nothing per request.
+ */
+@Injectable()
+export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
+  private blocked = new Map<string, number | null>();
+  private hits = new Map<string, number>();
+  private lastLogged = new Map<string, number>();
+  private timer?: NodeJS.Timeout;
+  private readonly allowlist: string[];
+  private readonly probeDays: number;
+
+  constructor(
+    @InjectRepository(BlockedIp) private readonly repo: Repository<BlockedIp>,
+    private readonly logs: LogsService,
+    private readonly audit: AuditService,
+    config: ConfigService,
+  ) {
+    this.allowlist = config.get<string[]>('security.ipAllowlist') ?? [];
+    this.probeDays = config.get<number>('security.probeBlockDays') ?? 30;
+  }
+
+  async onModuleInit() {
+    await this.refresh().catch(() => undefined);
+    this.timer = setInterval(() => void this.refresh().catch(() => undefined), REFRESH_MS);
+    this.timer.unref();
+  }
+
+  async onApplicationShutdown() {
+    clearInterval(this.timer);
+    await this.flushHits().catch(() => undefined);
+  }
+
+  private async refresh() {
+    await this.flushHits();
+    const rows = await this.repo.find({ select: { ip: true, expiresAt: true } });
+    this.blocked = new Map(rows.map((r) => [r.ip, r.expiresAt?.getTime() ?? null]));
+  }
+
+  private async flushHits() {
+    const batch = [...this.hits];
+    this.hits.clear();
+    for (const [ip, n] of batch) await this.repo.increment({ ip }, 'hits', n);
+  }
+
+  private allowed(ip: string) {
+    return this.allowlist.some((a) => (a.endsWith('.') || a.endsWith(':') ? ip.startsWith(a) : ip === a));
+  }
+
+  isBlocked(ip: string | undefined | null) {
+    if (!ip || !this.blocked.has(ip)) return false;
+    const until = this.blocked.get(ip);
+    return until === null || until! > Date.now();
+  }
+
+  /** Blocks an address the monitor caught probing or scanning. Internal and allowlisted addresses are never blocked. */
+  async autoBlock(ip: string | undefined | null, reason: string) {
+    if (!ip || isInternal(ip) || this.allowed(ip) || this.isBlocked(ip)) return false;
+    const expiresAt = this.probeDays > 0 ? new Date(Date.now() + this.probeDays * DAY) : null;
+    this.blocked.set(ip, expiresAt?.getTime() ?? null); // refuse the next request at once, before the write lands
+    await this.repo.upsert({ ip, reason: reason.slice(0, 300), source: 'auto', expiresAt, createdById: null }, ['ip']);
+    this.logs.security('ip_blocked', `Blocked ${ip}: ${reason}`, { ip }, { until: expiresAt?.toISOString() ?? 'never' }, 'error');
+    return true;
+  }
+
+  // ---------- admin ----------
+
+  async list() {
+    const rows = await this.repo.find({ order: { createdAt: 'DESC' }, take: 500 });
+    const now = Date.now();
+    return rows.map((r) => ({
+      ip: r.ip,
+      reason: r.reason,
+      source: r.source,
+      hits: r.hits + (this.hits.get(r.ip) ?? 0),
+      at: r.createdAt.toISOString(),
+      expiresAt: r.expiresAt?.toISOString() ?? null,
+      active: !r.expiresAt || r.expiresAt.getTime() > now,
+    }));
+  }
+
+  async block(adminId: string, ip: string, reason: string, days?: number) {
+    const expiresAt = days && days > 0 ? new Date(Date.now() + days * DAY) : null;
+    await this.repo.upsert({ ip, reason: reason.slice(0, 300), source: 'admin', expiresAt, createdById: adminId }, ['ip']);
+    this.blocked.set(ip, expiresAt?.getTime() ?? null);
+    await this.audit.log(adminId, 'Blocked IP address', ip, reason, { until: expiresAt?.toISOString() ?? 'never' });
+  }
+
+  async unblock(adminId: string, ip: string, reason: string) {
+    await this.repo.delete({ ip });
+    this.blocked.delete(ip);
+    this.hits.delete(ip);
+    await this.audit.log(adminId, 'Unblocked IP address', ip, reason);
+  }
+
+  /** Express middleware: refuses blocked addresses before any route, guard or body work runs. */
+  middleware() {
+    return (req: Request, res: Response, next: NextFunction) => {
+      const ip = req.ip;
+      if (!this.isBlocked(ip)) return next();
+      this.hits.set(ip!, (this.hits.get(ip!) ?? 0) + 1);
+      const last = this.lastLogged.get(ip!) ?? 0;
+      if (Date.now() - last > LOG_EVERY_MS) {
+        this.lastLogged.set(ip!, Date.now());
+        this.logs.security('blocked_request', `Refused a request from blocked address ${ip}`, requestInfo(req));
+      }
+      res.status(403).json({ code: 'blocked', message: 'Access from your network is blocked. Email stakesync2@gmail.com if you think this is a mistake.' });
+    };
+  }
+}
