@@ -1,10 +1,12 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DataSource, LessThan, Repository } from 'typeorm';
 import { AppError, errMsg, notFound, unavailable } from '../../common/errors.js';
+import { Events, type TamperingEvent } from '../../common/events.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { LogsService } from '../../core/logs/logs.service.js';
 import { Purchase } from '../payments/entities/payment.entities.js';
@@ -76,6 +78,7 @@ export class PaystackService {
     private readonly data: DataSource,
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(Purchase) private readonly purchases: Repository<Purchase>,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   private secret() {
@@ -184,8 +187,18 @@ export class PaystackService {
     if (problems.length) {
       const detail = `Paid ${paid} ${tx.currency}, expected ${purchase.amountMinor} ${purchase.currency}; mismatch on ${problems.join(', ')}`;
       await this.purchases.update({ id: purchase.id, status: 'pending' }, { status: 'mismatch', paidMinor: paid, detail: detail.slice(0, 300) });
-      this.logs.security('payment_mismatch', `Paystack payment ${reference} doesn't match its purchase: not credited`, {}, { reference, userId: purchase.userId, problems });
+      this.logs.security('payment_mismatch', `Paystack payment ${reference} doesn't match its purchase: not credited`, {}, { reference, userId: purchase.userId, problems }, 'error');
       this.log.error(`payment ${reference}: ${detail}`);
+      // The buyer paid less or in another currency: their checkout was altered. An owner mismatch can't
+      // say which account did it (it may be the victim's purchase), and overpaying harms nobody: both
+      // are left to the manual check.
+      if (!problems.includes('owner') && (problems.includes('currency') || paid < purchase.amountMinor)) {
+        this.events?.emit(Events.AccountTampering, {
+          userId: purchase.userId,
+          event: 'payment_mismatch',
+          reason: "a card payment for credits was changed so it doesn't match what you bought",
+        } satisfies TamperingEvent);
+      }
       throw mismatch();
     }
 
@@ -204,7 +217,7 @@ export class PaystackService {
    */
   async webhook(raw: Buffer | undefined, signature: string | undefined) {
     if (!raw || !validSignature(raw, signature, this.secret())) {
-      this.logs.security('paystack_bad_signature', 'Paystack webhook with an invalid signature');
+      this.logs.security('paystack_bad_signature', 'Paystack webhook with an invalid signature', {}, {}, 'error');
       throw new AppError('bad_signature', 'Invalid signature.', HttpStatus.UNAUTHORIZED);
     }
     let event: { event?: string; data?: { reference?: string } };

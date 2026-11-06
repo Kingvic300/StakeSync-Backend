@@ -3,6 +3,8 @@
 
 export const Events = {
   UserSignedUp: 'user.signed_up',
+  /** A signed-in member sent something the app never sends (protected fields, forged payments, attacks). */
+  AccountTampering: 'account.tampering',
   AccountLinked: 'account.linked',
   /** Fresh tokens for an account that was already linked (signing in with it again) */
   AccountRefreshed: 'account.refreshed',
@@ -106,4 +108,13 @@ export interface MessageEvent {
 export interface ReportedEvent {
   reportId: string;
   subjectUserId: string;
+}
+
+export interface TamperingEvent {
+  userId: string;
+  /** The security event code, e.g. `unexpected_fields`. */
+  event: string;
+  /** What happened, in words the member reads: "a request tried to change your credit balance". */
+  reason: string;
+  requestId?: string | null;
 }

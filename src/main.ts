@@ -1,6 +1,7 @@
 import { Logger, ValidationPipe, type INestApplicationContext } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import helmet from 'helmet';
@@ -11,6 +12,7 @@ import { assertSafeEnv } from './config/validate-env.js';
 import { AppLogger } from './core/logs/app-logger.js';
 import { LogsService } from './core/logs/logs.service.js';
 import { requestLogger } from './core/logs/request-logger.js';
+import { securityMonitor } from './core/logs/security-monitor.js';
 
 /** Small socket messages only, and the same origins as the REST API. */
 class LimitedIoAdapter extends IoAdapter {
@@ -50,12 +52,15 @@ async function bootstrap() {
   app.useBodyParser('json', { limit: '1mb' });
   app.useBodyParser('urlencoded', { limit: '100kb', extended: false });
   app.use(requestLogger(logs));
-  app.setGlobalPrefix('api');
   const origins = config.get<string[]>('corsOrigins') ?? [];
+  // After the body parsers (it inspects bodies) and the request logger (it needs the request id).
+  const events = app.get(EventEmitter2);
+  app.use(securityMonitor(logs, { origins, apiUrl: config.get<string>('apiUrl'), trustProxy: config.get<number>('security.trustProxy') ?? 0, events }));
+  app.setGlobalPrefix('api');
   app.enableCors({ origin: origins, credentials: true, maxAge: 600 });
   app.useWebSocketAdapter(new LimitedIoAdapter(app, origins));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-  app.useGlobalFilters(new AllExceptionsFilter(logs));
+  app.useGlobalFilters(new AllExceptionsFilter(logs, events));
   app.enableShutdownHooks();
 
   const port = config.get<number>('port') ?? 3000;

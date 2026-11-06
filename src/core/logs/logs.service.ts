@@ -72,9 +72,14 @@ export class LogsService implements OnApplicationShutdown {
     this.push({ level, kind: 'app', context, message, meta });
   }
 
-  /** Suspicious or blocked activity: failed sign-ins, lockouts, replayed tokens, forbidden access. */
-  security(event: string, message: string, r: RequestInfo = {}, meta: Record<string, unknown> = {}) {
-    this.push({ level: 'warn', kind: 'security', context: event, message, ...r, meta });
+  /**
+   * Suspicious or blocked activity: failed sign-ins, lockouts, replayed tokens, forbidden access.
+   * `error` is for events that mean an attack or a breach in progress, so they stand out in the admin log.
+   */
+  security(event: string, message: string, r: RequestInfo = {}, meta: Record<string, unknown> = {}, level: Exclude<LogLevel, 'info'> = 'warn') {
+    // Several callers only know the person in `meta`; keep it on the row too, so a search by user finds it.
+    const userId = r.userId ?? (typeof meta.userId === 'string' ? meta.userId : null);
+    this.push({ level, kind: 'security', context: event, message, ...r, userId, meta });
   }
 
   /** An exception, grouped with earlier ones like it. Also printed to stderr for the host's logs. */

@@ -55,6 +55,9 @@ export function describeAgent(ua: string) {
   return `${browser} on ${os}`;
 }
 
+
+/** statusReason for an account suspended by repeated password guessing; a password reset lifts it. */
+export const GUESSING_SUSPENSION = 'Repeated failed sign-ins (password guessing)';
 @Injectable()
 export class AuthService {
   constructor(
@@ -115,6 +118,11 @@ export class AuthService {
   private async checkPassword(emailInput: string, password: string, ctx: RequestContext, where: 'login' | 'admin_login') {
     const email = emailInput.trim().toLowerCase();
     const user = await this.users.findOneBy({ email });
+    if (user?.status === 'suspended' && user.statusReason === GUESSING_SUSPENSION) {
+      // Checked before the password, so a correct guess looks the same as a wrong one.
+      this.logs.security('login_suspended', 'Sign-in attempt on an account suspended for password guessing', this.req(ctx), { userId: user.id, where }, 'error');
+      throw new AppError('account_suspended', 'Sign-in to this account is blocked after repeated failed attempts. Reset your password from the sign-in page to unlock it.', HttpStatus.FORBIDDEN);
+    }
     if (user?.lockedUntil && user.lockedUntil > new Date()) {
       this.logs.security('login_locked', `Sign-in attempt on a locked account`, this.req(ctx), { email, where });
       const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000);
@@ -122,7 +130,7 @@ export class AuthService {
     }
     const ok = await verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
     if (user?.passwordHash && ok) {
-      if (user.failedLogins) await this.users.update({ id: user.id }, { failedLogins: 0, lockedUntil: null });
+      if (user.failedLogins || user.lockouts) await this.users.update({ id: user.id }, { failedLogins: 0, lockedUntil: null, lockouts: 0 });
       return user;
     }
     await this.recordFailure(user, email, where, ctx);
@@ -136,15 +144,43 @@ export class AuthService {
       const failed = user.failedLogins + 1;
       const max = this.config.get<number>('security.maxLoginAttempts') ?? 8;
       if (failed >= max) {
-        const until = new Date(Date.now() + (this.config.get<number>('security.lockMinutes') ?? 15) * MINUTE);
-        await this.users.update({ id: user.id }, { failedLogins: 0, lockedUntil: until });
-        this.logs.security('account_locked', `Account locked after ${failed} failed sign-ins`, this.req(ctx), { userId: user.id });
+        const lockouts = (user.lockouts ?? 0) + 1;
+        const maxLockouts = this.config.get<number>('security.maxLockouts') ?? 5;
+        // Only active accounts: a password reset lifts this suspension, which must not also clear a restriction.
+        if (lockouts >= maxLockouts && user.status === 'active') {
+          await this.suspendForGuessing(user, failed * lockouts, ctx);
+          return;
+        }
+        // Each lockout in a row lasts twice as long as the last: 15, 30, 60, 120 minutes, then suspension.
+        const minutes = (this.config.get<number>('security.lockMinutes') ?? 15) * 2 ** Math.min(lockouts - 1, maxLockouts - 1);
+        const until = new Date(Date.now() + minutes * MINUTE);
+        await this.users.update({ id: user.id }, { failedLogins: 0, lockedUntil: until, lockouts });
+        this.logs.security('account_locked', `Account locked for ${minutes} minutes after ${failed} failed sign-ins (lockout ${lockouts} in a row)`, this.req(ctx), { userId: user.id, lockouts, minutes }, 'error');
         if (user.email) {
-          await this.mail.send(user.email, 'Someone tried to sign in to your account', `There were ${failed} failed attempts to sign in to your Stake-Sync account, so we paused sign-in for a few minutes. If this was you, wait a moment or reset your password. If it wasn't, reset your password now.`, { label: 'Reset password', href: '/forgot' });
+          await this.mail.send(user.email, 'Someone tried to sign in to your account', `There were ${failed} failed attempts to sign in to your Stake-Sync account, so we paused sign-in for ${minutes} minutes. If this was you, wait or reset your password. If it wasn't, reset your password now: more failed attempts will lock the account for longer, and then block sign-in until the password is reset.`, { label: 'Reset password', href: '/forgot' });
         }
       } else {
         await this.users.update({ id: user.id }, { failedLogins: failed });
       }
+    }
+  }
+
+  /**
+   * Repeated lockouts mean someone keeps guessing the password: suspend the account and end every
+   * session. The owner unlocks it by resetting the password (proving they hold the email), so an
+   * attacker can't keep someone out for good just by guessing.
+   */
+  private async suspendForGuessing(user: User, attempts: number, ctx: RequestContext) {
+    await this.users.update({ id: user.id }, { status: 'suspended', statusReason: GUESSING_SUSPENSION, failedLogins: 0, lockedUntil: null, lockouts: 0 });
+    await this.revokeAll(user.id);
+    this.logs.security('account_suspended', `Account suspended after about ${attempts} failed sign-ins (password guessing)`, this.req(ctx), { userId: user.id }, 'error');
+    if (user.email) {
+      await this.mail.send(
+        user.email,
+        'We blocked sign-in to your account',
+        `Someone kept trying to guess your Stake-Sync password, so we suspended sign-in and signed out every device. Your money in challenges is safe. To unlock your account, reset your password. If you didn't try to sign in, choose a password you don't use anywhere else.`,
+        { label: 'Reset password', href: '/forgot' },
+      );
     }
   }
 
@@ -184,7 +220,10 @@ export class AuthService {
     const t = await this.consume('reset_password', token);
     const u = await this.users.findOneByOrFail({ id: t.userId! });
     assertStrongPassword(password, u.email);
-    await this.users.update({ id: t.userId! }, { passwordHash: await hashPassword(password), emailVerifiedAt: new Date(), failedLogins: 0, lockedUntil: null });
+    // Resetting proves the owner holds the email, which lifts a suspension for password guessing (and only that kind).
+    const unlock = u.status === 'suspended' && u.statusReason === GUESSING_SUSPENSION ? { status: 'active' as const, statusReason: null } : {};
+    await this.users.update({ id: t.userId! }, { passwordHash: await hashPassword(password), emailVerifiedAt: new Date(), failedLogins: 0, lockedUntil: null, lockouts: 0, ...unlock });
+    if (unlock.status) this.logs.security('account_unsuspended', 'Owner reset the password and lifted the password-guessing suspension', { userId: u.id });
     await this.revokeAll(t.userId!);
   }
 
@@ -211,7 +250,10 @@ export class AuthService {
   async oauthCallback(provider: OAuthProvider, code: string, state: string, ctx: RequestContext, currentUserId?: string) {
     const t = await this.consume('oauth_state', state);
     const data = t.data as { provider: string; mode: 'login' | 'connect'; redirect: string; acceptTerms?: boolean };
-    if (data.provider !== provider) throw new AppError('oauth_failed', 'That sign-in link expired. Please try again.');
+    if (data.provider !== provider) {
+      this.logs.security('oauth_state_invalid', `Sign-in callback for ${provider} carried a ${data.provider} state`, this.req(ctx));
+      throw new AppError('oauth_failed', 'That sign-in link expired. Please try again.');
+    }
     const profile = await this.oauth.exchange(provider, code);
 
     if (data.mode === 'connect') {
@@ -305,7 +347,10 @@ export class AuthService {
   async verifyWalletSignature(nonce: string, address: string, signature: string, purpose: 'login' | 'link') {
     const t = await this.consume('wallet_nonce', nonce);
     const d = t.data as { address: string; message: string; purpose: string };
-    if (d.address !== address || d.purpose !== purpose) throw new AppError('invalid_signature', 'That signature is for a different wallet. Please try again.');
+    if (d.address !== address || d.purpose !== purpose) {
+      this.logs.security('invalid_wallet_signature', 'Wallet sign-in message was used for a different wallet or purpose', {}, { address, expected: d.address, purpose });
+      throw new AppError('invalid_signature', 'That signature is for a different wallet. Please try again.');
+    }
     let ok = false;
     try {
       ok = verifyEd25519(new PublicKey(address).toBytes(), new TextEncoder().encode(d.message), bs58.decode(signature));
@@ -396,7 +441,7 @@ export class AuthService {
       const stolen = await this.sessions.findOneBy({ previousHash: hash });
       if (stolen) {
         await this.sessions.update({ id: stolen.id }, { revokedAt: new Date() });
-        this.logs.security('refresh_token_reuse', 'An old refresh token was reused; the session was ended', { userId: stolen.userId }, { sessionId: stolen.id });
+        this.logs.security('refresh_token_reuse', 'An old refresh token was reused; the session was ended', { userId: stolen.userId }, { sessionId: stolen.id }, 'error');
       }
       throw new AppError('session_expired', 'Please sign in again.', HttpStatus.UNAUTHORIZED);
     }
@@ -545,10 +590,19 @@ export class AuthService {
   private async consume(kind: AuthTokenKind, value: string) {
     const t = await this.tokens.findOneBy({ kind, tokenHash: sha256Hex(value), usedAt: IsNull() });
     if (!t || t.expiresAt < new Date()) {
+      if (!t) {
+        // A one-time link used twice may have been copied; a state nobody issued means a forged sign-in callback.
+        const used = await this.tokens.findOneBy({ kind, tokenHash: sha256Hex(value) });
+        if (used) this.logs.security('link_reused', `A one-time ${kind.replace(/_/g, ' ')} token was used again`, { userId: used.userId }, { kind });
+        else if (kind === 'oauth_state') this.logs.security('oauth_state_invalid', 'Sign-in callback with a state we never issued');
+      }
       throw new AppError('link_expired', 'This link has expired or was already used. Request a new one.', HttpStatus.GONE);
     }
     const res = await this.tokens.update({ id: t.id, usedAt: IsNull() }, { usedAt: new Date() });
-    if (!res.affected) throw new AppError('link_expired', 'This link was already used. Request a new one.', HttpStatus.GONE);
+    if (!res.affected) {
+      this.logs.security('link_reused', `A one-time ${kind.replace(/_/g, ' ')} token was used twice at once`, { userId: t.userId }, { kind });
+      throw new AppError('link_expired', 'This link was already used. Request a new one.', HttpStatus.GONE);
+    }
     return t;
   }
 }

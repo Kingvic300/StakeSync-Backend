@@ -80,10 +80,14 @@ export class AuthGuard implements CanActivate {
       let p: TokenPayload | null = null;
       try {
         p = await this.jwt.verifyAsync<TokenPayload>(token, { algorithms: ['HS256'] });
-      } catch {
+      } catch (e) {
         p = null;
+        // Expired tokens are routine (the app refreshes them). A bad signature or garbled token is not.
+        if ((e as Error)?.name !== 'TokenExpiredError') this.logs.security('invalid_token', 'Request with a forged or malformed access token', requestInfo(req));
       }
-      if (p && (await this.alive(p))) {
+      const alive = p ? await this.alive(p) : false;
+      if (p && !alive) this.logs.security('revoked_session', 'Access token from a signed-out or revoked session was used', { ...requestInfo(req), userId: p.sub }, { sessionId: p.sid });
+      if (p && alive) {
         req.user = { id: p.sub, sessionId: p.sid, adminRole: p.adm, mfa: Boolean(p.mfa) };
       } else if (!isPublic && !optional) {
         throw new UnauthorizedException();
@@ -94,7 +98,7 @@ export class AuthGuard implements CanActivate {
 
     if (permission) {
       if (this.allowlist.length && !this.allowlist.some((a) => (a.endsWith('.') || a.endsWith(':') ? req.ip?.startsWith(a) : req.ip === a))) {
-        this.logs.security('admin_ip_blocked', `Admin request from an address outside the allowlist`, requestInfo(req));
+        this.logs.security('admin_ip_blocked', `Admin request from an address outside the allowlist`, requestInfo(req), {}, 'error');
         throw forbidden('Admin access isn’t allowed from this network.');
       }
       const role = req.user.adminRole;

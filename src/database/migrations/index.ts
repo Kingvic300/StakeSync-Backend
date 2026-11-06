@@ -18,6 +18,8 @@ import { ChatJoinLines1793600000000 } from './1793600000000-ChatJoinLines.js';
 import { JoinRequests1793700000000 } from './1793700000000-JoinRequests.js';
 import { PerformanceIndexes1793800000000 } from './1793800000000-PerformanceIndexes.js';
 import { MoneyIntegrity1793900000000 } from './1793900000000-MoneyIntegrity.js';
+import { LoginLockouts1794000000000 } from './1794000000000-LoginLockouts.js';
+import { Appeals1794100000000 } from './1794100000000-Appeals.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -39,4 +41,6 @@ export const MIGRATIONS = [
   JoinRequests1793700000000,
   PerformanceIndexes1793800000000,
   MoneyIntegrity1793900000000,
+  LoginLockouts1794000000000,
+  Appeals1794100000000,
 ];

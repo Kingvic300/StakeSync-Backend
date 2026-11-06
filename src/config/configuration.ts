@@ -24,6 +24,11 @@ export default () => ({
     adminIpAllowlist: list(process.env.ADMIN_IP_ALLOWLIST),
     maxLoginAttempts: num(process.env.MAX_LOGIN_ATTEMPTS, 8),
     lockMinutes: num(process.env.LOGIN_LOCK_MINUTES, 15),
+    /**
+     * Lockouts in a row (password guessing) before the account is suspended until its owner resets the
+     * password. Each lockout doubles the last (LOGIN_LOCK_MINUTES, then x2, x4...).
+     */
+    maxLockouts: num(process.env.MAX_LOGIN_LOCKOUTS, 5),
   },
   logs: {
     /** Days to keep each level in the server log. */

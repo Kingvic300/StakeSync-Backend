@@ -51,8 +51,9 @@ describe('Paystack settlement against the recorded purchase (audit H4, M1)', () 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       tx ? Response.json({ status: true, data: { reference: purchase.reference, ...tx } }) : Response.json({ status: false, message: 'down' }, { status: 502 }),
     );
-    const s = new PaystackService(credits as never, { get: () => '' } as never, logs as never, data as never, {} as never, purchases as never);
-    return { s, purchase, added, updates, logs };
+    const events = { emit: vi.fn() };
+    const s = new PaystackService(credits as never, { get: () => '' } as never, logs as never, data as never, {} as never, purchases as never, events as never);
+    return { s, purchase, added, updates, logs, events };
   }
 
   const ok = { status: 'success', amount: 1_600_000, currency: 'NGN', metadata: { userId: 'u1' } };
@@ -65,17 +66,22 @@ describe('Paystack settlement against the recorded purchase (audit H4, M1)', () 
     expect(added[0].slice(0, 4)).toEqual(['u1', 'purchase', 10n * USDC, 'paystack:ss_ref123']);
   });
 
+  // The last column: whether the buyer's account is flagged for tampering. Underpaying or switching
+  // currency means their checkout was altered; overpaying harms nobody, and an owner mismatch can't
+  // say which account did it.
   it.each([
-    ['underpaid', { ...ok, amount: 800_000 }],
-    ['overpaid', { ...ok, amount: 3_200_000 }],
-    ['wrong currency', { ...ok, currency: 'USD' }],
-    ['someone else in the metadata', { ...ok, metadata: { userId: 'u2' } }],
-  ])('credits nothing when %s, and flags it', async (_, tx) => {
-    const { s, added, updates, logs } = setup(tx);
+    ['underpaid', { ...ok, amount: 800_000 }, true],
+    ['overpaid', { ...ok, amount: 3_200_000 }, false],
+    ['wrong currency', { ...ok, currency: 'USD' }, true],
+    ['someone else in the metadata', { ...ok, metadata: { userId: 'u2' } }, false],
+  ])('credits nothing when %s, and logs it', async (_, tx, flagsBuyer) => {
+    const { s, added, updates, logs, events } = setup(tx);
     await expect(s.settle('ss_ref123')).rejects.toMatchObject({ response: { code: 'payment_mismatch' } });
     expect(added).toHaveLength(0);
     expect(updates[0][1]).toMatchObject({ status: 'mismatch' });
-    expect(logs.security).toHaveBeenCalledWith('payment_mismatch', expect.any(String), {}, expect.anything());
+    expect(logs.security).toHaveBeenCalledWith('payment_mismatch', expect.any(String), {}, expect.anything(), 'error');
+    if (flagsBuyer) expect(events.emit).toHaveBeenCalledWith('account.tampering', expect.objectContaining({ userId: 'u1', event: 'payment_mismatch' }));
+    else expect(events.emit).not.toHaveBeenCalled();
   });
 
   it('ignores references we never issued and other people checking yours', async () => {

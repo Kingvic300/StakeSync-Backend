@@ -111,6 +111,10 @@ export class User extends BaseEntity {
   @Column({ type: 'timestamptz', nullable: true })
   lockedUntil: Date | null;
 
+  /** Lockouts in a row with no successful sign-in between; enough of them suspend the account. */
+  @Column({ type: 'int', default: 0 })
+  lockouts: number;
+
   /** Hashed, for Sybil signals only. Never shown. */
   @Column({ type: 'varchar', length: 64, nullable: true })
   signupIpHash: string | null;

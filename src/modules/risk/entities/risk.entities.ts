@@ -12,7 +12,9 @@ export type SignalKind =
   | 'linked_account_attempt'
   | 'implausible_activity'
   | 'rapid_join_claim'
-  | 'reported';
+  | 'reported'
+  /** Requests the app never sends: protected fields, reused or forged payments, attack strings. */
+  | 'tampering';
 
 /** One observation about an account. Deduplicated by `ref`. */
 @Entity('risk_signals')
@@ -70,4 +72,36 @@ export class RiskFlag extends BaseEntity {
 
   @Column({ type: 'varchar', nullable: true })
   decisionReason: string | null;
+}
+
+export type AppealStatus = 'pending' | 'approved' | 'denied';
+
+/** A flagged member asking for a review. One open at a time; a person decides it. */
+@Entity('appeals')
+export class Appeal extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  /** Why the account was flagged, as the member saw it when appealing. */
+  @Column({ type: 'varchar', length: 500 })
+  reason: string;
+
+  /** The member's side of it. */
+  @Column({ type: 'text' })
+  message: string;
+
+  @Index()
+  @Column({ type: 'varchar', length: 10, default: 'pending' })
+  status: AppealStatus;
+
+  @Column({ type: 'uuid', nullable: true })
+  decidedById: string | null;
+
+  /** The reviewer's note, shown to the member. */
+  @Column({ type: 'varchar', length: 1000, nullable: true })
+  decision: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  decidedAt: Date | null;
 }

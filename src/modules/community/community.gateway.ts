@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { ConnectedSocket, MessageBody, type OnGatewayConnection, SubscribeMessage, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
 import type { Server, Socket } from 'socket.io';
+import { LogsService } from '../../core/logs/logs.service.js';
 import { CommunityService } from './community.service.js';
 
 /**
@@ -17,15 +18,25 @@ export class CommunityGateway implements OnGatewayConnection {
   constructor(
     private readonly jwt: JwtService,
     private readonly community: CommunityService,
+    private readonly logs: LogsService,
   ) {}
 
   async handleConnection(socket: Socket) {
     try {
       const token = (socket.handshake.auth as { token?: string })?.token;
-      const p = await this.jwt.verifyAsync<{ sub: string }>(token ?? '');
+      // Same algorithm pin as the REST guard.
+      const p = await this.jwt.verifyAsync<{ sub: string }>(token ?? '', { algorithms: ['HS256'] });
       socket.data.userId = p.sub;
       await socket.join(`user:${p.sub}`);
-    } catch {
+    } catch (e) {
+      // No token or an expired one is routine (the app reconnects after refreshing); a forged one is not.
+      const token = (socket.handshake.auth as { token?: string })?.token;
+      if (token && (e as Error)?.name !== 'TokenExpiredError') {
+        this.logs.security('socket_auth_failed', 'Live connection with a forged or malformed access token', {
+          ip: socket.handshake.address ?? null,
+          userAgent: String(socket.handshake.headers['user-agent'] ?? '').slice(0, 300),
+        });
+      }
       socket.emit('error', { code: 'unauthorized', message: 'Please sign in again.' });
       socket.disconnect(true);
     }
