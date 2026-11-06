@@ -32,6 +32,13 @@ class PingDto {
   @IsOptional()
   @IsBoolean()
   pause?: boolean;
+
+  /** Every page shown for a couple of seconds since the last ping, not just the current one. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  pages?: number[];
 }
 
 class CheckDto {
@@ -112,7 +119,7 @@ export class ReadingController {
   @Post(':slug/ping')
   @HttpCode(200)
   ping(@CurrentUser() user: AuthUser, @Param('slug') slug: string, @Body() dto: PingDto) {
-    return this.reading.ping(user.id, slug, dto.page, dto.pause === true);
+    return this.reading.ping(user.id, slug, dto.page, dto.pause === true, dto.pages ?? []);
   }
 
   @Post(':slug/check')

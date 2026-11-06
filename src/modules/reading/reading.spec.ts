@@ -120,6 +120,12 @@ describe('reading time', () => {
     expect(row.lastPingAt).not.toBeNull();
   });
 
+  it('records every page shown since the last ping, not just the current one, within today\'s range', async () => {
+    const { svc, row } = reader(30);
+    await svc.ping('u', 'c', 18, false, [11, 12, 13, 14, 15, 16, 17, 99, 0]);
+    expect(row.pagesSeen).toEqual([11, 12, 13, 14, 15, 16, 17, 18]);
+  });
+
   it('counts nothing for a gap longer than a ping can be late', async () => {
     const { svc, row } = reader(300);
     await svc.ping('u', 'c', 1);

@@ -221,9 +221,10 @@ export class ReadingService {
    * The reader calls this every 30 seconds while it's open and visible. Time counts only between
    * close pings and while no "still reading?" check is overdue; every 10 minutes it asks one.
    * `pause` comes when the tab is hidden, closed or left: time up to now counts, then the clock
-   * stops, so the next ping starts a new stretch instead of counting the time away.
+   * stops, so the next ping starts a new stretch instead of counting the time away. `pages` are the
+   * pages shown for a couple of seconds since the last ping, so flipping between pings misses none.
    */
-  async ping(userId: string, slug: string, page: number, pause = false) {
+  async ping(userId: string, slug: string, page: number, pause = false, visited: number[] = []) {
     const { cfg, row, pages } = await this.todayRow(userId, slug);
     const now = new Date();
     const overdue = row.checkAskedAt && secsBetween(row.checkAskedAt, now) > CHECK_ANSWER_SECS;
@@ -233,7 +234,11 @@ export class ReadingService {
     }
     row.lastPingAt = pause ? null : now;
     if (!row.lastCheckAt) row.lastCheckAt = now;
-    if (Number.isInteger(page) && page >= pages[0] && page <= pages[1] && !row.pagesSeen.includes(page) && !overdue) row.pagesSeen = [...row.pagesSeen, page].sort((a, b) => a - b);
+    if (!overdue) {
+      const seen = new Set(row.pagesSeen);
+      for (const n of [page, ...visited]) if (Number.isInteger(n) && n >= pages[0] && n <= pages[1]) seen.add(n);
+      if (seen.size !== row.pagesSeen.length) row.pagesSeen = [...seen].sort((a, b) => a - b);
+    }
     if (!row.checkAskedAt && secsBetween(row.lastCheckAt, now) >= CHECK_EVERY_SECS) {
       row.checkAskedAt = now;
       row.checkToken = randomToken(12);
