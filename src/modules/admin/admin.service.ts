@@ -57,6 +57,20 @@ export class AdminService {
       ? await this.participants.createQueryBuilder('p').select('COALESCE(SUM(p.stake), 0)', 'sum').where("p.challenge_id IN (:...ids) AND p.status = 'active'", { ids }).getRawOne<{ sum: string }>()
       : { sum: '0' };
     const pools = active.reduce((s, c) => s + c.sponsorPool, 0n);
+    // Credits locked in running challenges, by kind: unsettled stakes plus sponsor pools.
+    const held = async (pool: 'bought' | 'welcome') => {
+      const cs = active.filter((c) => c.currency === 'credits' && c.creditPool === pool);
+      if (!cs.length) return 0n;
+      const r = await this.participants
+        .createQueryBuilder('p')
+        .select('COALESCE(SUM(p.stake), 0)', 'sum')
+        .where("p.challenge_id IN (:...ids) AND p.status IN ('active', 'completed', 'failed') AND p.settled = false", { ids: cs.map((c) => c.id) })
+        .getRawOne<{ sum: string }>();
+      return BigInt(r?.sum ?? '0') + cs.reduce((s, c) => s + c.sponsorPool, 0n);
+    };
+    const [heldBought, heldWelcome] = await Promise.all([held('bought'), held('welcome')]);
+    // Every bought credit sitting in members' balances: what withdrawals could be asked for.
+    const owed = await this.creditRows.createQueryBuilder('e').select('COALESCE(SUM(e.amount), 0)', 'sum').where("e.bucket = 'bought'").getRawOne<{ sum: string }>();
     const participants = active.reduce((s, c) => s + c.participantCount, 0);
     const week = new Date(Date.now() - 7 * DAY);
     const decided = await this.verifications.createQueryBuilder('v').select('v.state', 'state').addSelect('COUNT(*)::int', 'n').where('v.decided_at > :week', { week }).groupBy('v.state').getRawMany<{ state: string; n: number }>();
@@ -83,6 +97,10 @@ export class AdminService {
       participants,
       escrow: toUsd(BigInt(staked?.sum ?? '0') + pools),
       sponsorPools: toUsd(pools),
+      /** Credits locked in open, live and settling challenges (stakes + sponsor pools). */
+      creditsHeld: { bought: toUsd(heldBought), welcome: toUsd(heldWelcome) },
+      /** Bought credits in members' balances, not staked: the most that could be withdrawn. */
+      boughtOwed: toUsd(BigInt(owed?.sum ?? '0')),
       verifyRate: totalDecided ? Math.round(((n('verified') + n('excused')) / totalDecided) * 1000) / 10 : 100,
       falseFailures: failures + overturned ? Math.round((overturned / (failures + overturned)) * 1000) / 10 : 0,
       openDisputes: await this.disputes.countBy({ status: In(['new', 'in_review', 'waiting_on_user']) }),
