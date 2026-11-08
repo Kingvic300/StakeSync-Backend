@@ -418,10 +418,12 @@ export class AdminService {
         .addSelect('c.title', 'title')
         .addSelect('c.settled_at', 'settledAt')
         .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'join_fee'), 0)`, 'joinFees')
+        .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'sponsor_fee'), 0)`, 'sponsorFees')
+        .addSelect(`BOOL_OR(c.participant_limit = 2 AND c.privacy = 'private')`, 'duel')
         .addSelect('COALESCE(-SUM(e.amount), 0)', 'net')
         .where("c.status = 'ended' AND c.currency = 'credits'")
         .groupBy('c.id')
-        .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; joinFees: string; net: string }>(),
+        .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; joinFees: string; sponsorFees: string; duel: boolean | null; net: string }>(),
       this.purchaseRows.find({ where: { status: 'paid' }, order: { settledAt: 'DESC' } }),
       this.participants
         .createQueryBuilder('p')
@@ -433,12 +435,17 @@ export class AdminService {
       this.sponsorRows.createQueryBuilder('s').select('COALESCE(SUM(s.fee), 0)', 'sum').where("s.fee_status = 'held'").getRawOne<{ sum: string }>(),
     ]);
 
-    type Item = { at: Date | null; join: bigint; kept: bigint };
-    const usdcChallenges: Item[] = onChain.map((c) => ({ at: c.settledAt, join: c.platformJoinFees ?? 0n, kept: (c.platformRevenue ?? 0n) - (c.platformJoinFees ?? 0n) }));
+    type Item = { at: Date | null; join: bigint; kept: bigint; duel: bigint; sponsor: bigint };
+    const usdcChallenges: Item[] = onChain.map((c) => ({ at: c.settledAt, join: c.platformJoinFees ?? 0n, kept: (c.platformRevenue ?? 0n) - (c.platformJoinFees ?? 0n), duel: 0n, sponsor: 0n }));
+    // A credit challenge's net is everything members and sponsors paid in and didn't get back. Split it
+    // into joining fees, organization sponsor fees, and the rest: the 20% winner fee on a 1-on-1, or
+    // the platform's share of forfeits on a group challenge.
     const credit: Item[] = creditChallenges.map((r) => {
       const net = BigInt(r.net);
       const join = BigInt(r.joinFees);
-      return { at: r.settledAt ? new Date(r.settledAt) : null, join, kept: net > join ? net - join : 0n };
+      const sponsor = BigInt(r.sponsorFees);
+      const rest = net - join - sponsor > 0n ? net - join - sponsor : 0n;
+      return { at: r.settledAt ? new Date(r.settledAt) : null, join, sponsor, kept: r.duel ? 0n : rest, duel: r.duel ? rest : 0n };
     });
     const sum = <T>(list: T[], f: (x: T) => bigint, recent = false, at: (x: T) => Date | null = () => null) =>
       list.filter((x) => !recent || (at(x)?.getTime() ?? 0) > since30).reduce((s, x) => s + f(x), 0n);
@@ -460,8 +467,10 @@ export class AdminService {
       stream('usdc_join', 'Joining fees', 'USDC', 'Fee on top of every stake, paid to the treasury when the challenge settles.', sum(usdcChallenges, (x) => x.join), sum(usdcChallenges, (x) => x.join, true, itemAt)),
       stream('usdc_forfeit', 'Share of forfeits', 'USDC', 'The platform share of stakes and penalties lost by people who missed, plus forfeits nobody won.', sum(usdcChallenges, (x) => x.kept), sum(usdcChallenges, (x) => x.kept, true, itemAt)),
       stream('usdc_sponsor', 'Sponsor fees', 'USDC', 'Fee organizations pay on top of a sponsorship, released once the challenge ends.', sum(sponsorFees, (s) => s.fee), sum(sponsorFees, (s) => s.fee, true, feeAt)),
-      stream('credit_join', 'Joining fees', 'credits', 'Fees on credit stakes. Credits are play money and never cash out.', sum(credit, (x) => x.join), sum(credit, (x) => x.join, true, itemAt)),
-      stream('credit_forfeit', 'Forfeits kept', 'credits', 'Credit stakes lost and not won back by finishers, including the cut on 1-on-1s.', sum(credit, (x) => x.kept), sum(credit, (x) => x.kept, true, itemAt)),
+      stream('credit_join', 'Joining fees', 'credits', 'The 2% fee on top of every credit stake, kept when the challenge settles.', sum(credit, (x) => x.join), sum(credit, (x) => x.join, true, itemAt)),
+      stream('credit_forfeit', 'Share of forfeits', 'credits', 'The platform share of credit stakes lost by people who missed, plus forfeits nobody won.', sum(credit, (x) => x.kept), sum(credit, (x) => x.kept, true, itemAt)),
+      stream('credit_duel', '1-on-1 winner fee', 'credits', 'The 20% kept from what a 1-on-1 winner takes from the other person (not from their own stake).', sum(credit, (x) => x.duel), sum(credit, (x) => x.duel, true, itemAt)),
+      stream('credit_sponsor', 'Sponsor fees', 'credits', 'The fee organizations pay on top of a credit sponsor pool.', sum(credit, (x) => x.sponsor), sum(credit, (x) => x.sponsor, true, itemAt)),
       ...currencies.map((cur) => {
         const mine = cards.filter((p) => p.currency === cur);
         return {
@@ -482,6 +491,8 @@ export class AdminService {
         usdcSponsor: toUsd(sum(inM(sponsorFees, feeAt), (s) => s.fee)),
         creditJoin: toUsd(sum(cr, (x) => x.join)),
         creditForfeit: toUsd(sum(cr, (x) => x.kept)),
+        creditDuel: toUsd(sum(cr, (x) => x.duel)),
+        creditSponsor: toUsd(sum(cr, (x) => x.sponsor)),
         card: Object.fromEntries(currencies.map((cur) => [cur, major(sum(inM(cards, cardAt).filter((p) => p.currency === cur), (p) => p.paidMinor ?? 0n))])),
       };
     });
