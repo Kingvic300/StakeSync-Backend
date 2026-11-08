@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, In, IsNull, MoreThan, Not, Repository } from 'typeorm';
+import { Brackets, In, IsNull, LessThan, MoreThan, Not, Repository } from 'typeorm';
 import { ADMIN_ROLES, type AdminRole } from '../../common/auth.js';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { toUsd, USDC } from '../../common/money.js';
@@ -660,6 +660,65 @@ export class AdminService {
   }
 
   // ---------- audit, team, settings ----------
+
+  /**
+   * What members did, newest first, built from the records themselves (nothing extra is written):
+   * challenges created, joins, credit purchases, sponsorships and withdrawal requests. Complements
+   * the audit log, which records admin actions. Pass `before` (an ISO time) for older entries.
+   */
+  async activity(before?: string) {
+    const take = 100;
+    const until = before ? new Date(before) : new Date(Date.now() + 60_000);
+    const [created, joined, credits] = await Promise.all([
+      this.challenges.find({ where: { createdAt: LessThan(until) }, order: { createdAt: 'DESC' }, take }),
+      this.participants.find({ where: { createdAt: LessThan(until), status: Not('pending') }, order: { createdAt: 'DESC' }, take, relations: { challenge: true } }),
+      this.creditRows.find({ where: { createdAt: LessThan(until), kind: In(['purchase', 'sponsored', 'cashout']) }, order: { createdAt: 'DESC' }, take }),
+    ]);
+    const challengeIds = [...new Set(credits.map((e) => e.challengeId).filter((x): x is string => Boolean(x)))];
+    const userIds = [...new Set([...created.map((c) => c.creatorId), ...joined.map((p) => p.userId), ...credits.map((e) => e.userId)])];
+    const [people, titles] = await Promise.all([
+      userIds.length ? this.users.findBy({ id: In(userIds) }) : [],
+      challengeIds.length ? this.challenges.findBy({ id: In(challengeIds) }) : [],
+    ]);
+    const who = (id: string) => {
+      const u = people.find((x) => x.id === id);
+      return u ? (u.handle ? `${u.name} (@${u.handle})` : u.name) : 'Unknown';
+    };
+    const kindOf = (c: Pick<Challenge, 'currency' | 'creditPool'>) => (c.currency === 'credits' ? `${c.creditPool} credits` : 'USDC');
+    const amount = (units: bigint) => toUsd(units < 0n ? -units : units).toLocaleString('en', { maximumFractionDigits: 2 });
+    const rows = [
+      ...created.map((c) => ({
+        id: `c:${c.id}`,
+        at: c.createdAt.toISOString(),
+        who: who(c.creatorId),
+        action: 'Created challenge',
+        target: c.title,
+        detail: c.stakeMode === 'none' ? 'No stake' : `${amount(c.stakeMin)}${c.stakeMax !== c.stakeMin ? `–${amount(c.stakeMax)}` : ''} ${kindOf(c)}${c.sponsorPool > 0n ? `, ${amount(c.sponsorPool)} pool` : ''}`,
+        kind: 'challenge' as const,
+      })),
+      ...joined.map((p) => ({
+        id: `p:${p.id}`,
+        at: p.createdAt.toISOString(),
+        who: who(p.userId),
+        action: 'Joined challenge',
+        target: p.challenge?.title ?? '',
+        detail: p.stake > 0n ? `${amount(p.stake)} ${p.challenge ? kindOf(p.challenge) : 'credits'} staked` : 'No stake',
+        kind: 'join' as const,
+      })),
+      ...credits.map((e) => ({
+        id: `e:${e.id}`,
+        at: e.createdAt.toISOString(),
+        who: who(e.userId),
+        action: e.kind === 'purchase' ? 'Bought credits' : e.kind === 'sponsored' ? 'Sponsored a pool' : 'Asked to withdraw',
+        target: e.challengeId ? (titles.find((c) => c.id === e.challengeId)?.title ?? '') : '',
+        detail: `${amount(e.amount)} ${e.bucket} credits`,
+        kind: 'money' as const,
+      })),
+    ]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, 150);
+    return rows;
+  }
 
   async auditLog(q?: string, before?: string) {
     const qb = this.auditRows.createQueryBuilder('a').orderBy('a.created_at', 'DESC').take(200);

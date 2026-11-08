@@ -510,6 +510,12 @@ export class AdminController {
   // ---------- audit, team, settings ----------
 
   @Admin()
+  @Get('activity')
+  activity(@Query('before') before?: string) {
+    return this.admin.activity(before);
+  }
+
+  @Admin()
   @Get('audit')
   audit(@Query('q') q?: string, @Query('before') before?: string) {
     return this.admin.auditLog(q, before);
