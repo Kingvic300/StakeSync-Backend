@@ -27,13 +27,15 @@ const MESSAGES: Partial<Record<(typeof STAKE_SYNC_ERRORS)[keyof typeof STAKE_SYN
 /** Converts a failed chain call into something safe to show. Re-throws AppErrors unchanged. */
 export function chainFailure(e: unknown): AppError {
   if (e instanceof AppError) return e;
-  const code = programErrorCode(e);
-  const name = code !== undefined ? STAKE_SYNC_ERRORS[code as keyof typeof STAKE_SYNC_ERRORS] : undefined;
+  // Stellar errors carry their name; Solana ones carry the Anchor code.
+  const named = (e as { errorName?: string } | null)?.errorName as keyof typeof MESSAGES | undefined;
+  const code = named ? undefined : programErrorCode(e);
+  const name = named ?? (code !== undefined ? STAKE_SYNC_ERRORS[code as keyof typeof STAKE_SYNC_ERRORS] : undefined);
   const msg = name ? MESSAGES[name] : undefined;
   if (msg) return new AppError(`chain_${name!.toLowerCase()}`, msg, HttpStatus.CONFLICT);
   const text = e instanceof Error ? e.message : String(e);
-  if (/insufficient (funds|lamports)|0x1\b/i.test(text)) {
+  if (/insufficient (funds|lamports|balance)|0x1\b|balance is not sufficient/i.test(text)) {
     return new AppError('insufficient_funds', "There isn't enough in the wallet for this. Add money and try again.", HttpStatus.PAYMENT_REQUIRED);
   }
-  return unavailable('The Solana network didn’t confirm this in time. Nothing was charged. Please try again in a minute.');
+  return unavailable('The network didn’t confirm this in time. Nothing was charged. Please try again in a minute.');
 }

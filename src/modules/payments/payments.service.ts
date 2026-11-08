@@ -1,7 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { PublicKey } from '@solana/web3.js';
 import { randomUUID } from 'node:crypto';
 import { In, IsNull, LessThan, MoreThan, Not, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
@@ -18,7 +17,7 @@ import { ChainWorkerService } from './chain-worker.service.js';
 import { LedgerEntry, SponsorContribution, type LedgerKind } from './entities/payment.entities.js';
 import { chainFailure } from './solana/chain-errors.js';
 import { RentService } from './solana/rent.service.js';
-import { SolanaService } from './solana/solana.service.js';
+import { EscrowChain } from './chain/escrow-chain.js';
 
 const KIND_LABEL: Record<LedgerKind, string> = {
   stake_deposited: 'Stake deposited',
@@ -46,7 +45,7 @@ export class PaymentsService {
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
     @InjectRepository(SponsorContribution) private readonly sponsors: Repository<SponsorContribution>,
     @InjectRepository(OrgMember) private readonly members: Repository<OrgMember>,
-    private readonly solana: SolanaService,
+    private readonly chain: EscrowChain,
     private readonly rent: RentService,
     private readonly worker: ChainWorkerService,
     private readonly challengesService: ChallengesService,
@@ -65,13 +64,14 @@ export class PaymentsService {
     const realMoney = realMoneyEnabled();
     const onChain = this.wallets
       .find({ where: { userId }, order: { primary: 'DESC', createdAt: 'ASC' } })
-      .then((ws) => Promise.all(ws.map(async (w) => ({ w, usdc: realMoney ? await this.solana.usdcBalance(new PublicKey(w.address)).catch(() => null) : null }))));
+      .then((ws) => Promise.all(ws.map(async (w) => ({ w, usdc: realMoney ? await this.chain.usdcBalance(w.address).catch(() => null) : null }))));
     const [balances, all, rewards, creditBalance] = await Promise.all([
       onChain,
       this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true } }),
       this.ledger.createQueryBuilder('l').select('COALESCE(SUM(l.amount), 0)', 'sum').where("l.user_id = :userId AND l.kind = 'reward_claimed'", { userId }).getRawOne<{ sum: string }>(),
       this.credits.balance(userId),
     ]);
+    const buckets = await this.credits.balances(userId);
     // Credit stakes have their own balance and never count as money.
     const parts = all.filter((p) => p.challenge!.currency !== 'credits');
     const creditsLocked = all.filter((p) => p.challenge!.currency === 'credits' && p.status === 'active' && !p.settled).reduce((s, p) => s + p.stake, 0n);
@@ -101,8 +101,17 @@ export class PaymentsService {
           amount: toUsd(p.claimable),
           kind: p.challenge!.status === 'cancelled' ? 'refund' : 'claim',
         })),
-      /** Welcome credits: only credit challenges take them, and they can't be withdrawn. */
-      credits: { balance: toUsd(creditBalance), locked: toUsd(creditsLocked), cashable: toUsd(await this.credits.cashable(userId, creditBalance)) },
+      /**
+       * Credits in two buckets. Welcome credits are play money for welcome-credit challenges.
+       * Bought credits (and winnings from bought-credit challenges) can be withdrawn: `cashable`.
+       */
+      credits: {
+        balance: toUsd(creditBalance),
+        bought: toUsd(buckets.bought),
+        welcome: toUsd(buckets.welcome),
+        locked: toUsd(creditsLocked),
+        cashable: toUsd(buckets.bought > 0n ? buckets.bought : 0n),
+      },
       /** How credits can be bought right now (card through Paystack when it's set up). */
       buyCredits: this.paystack.info(),
     };
@@ -168,8 +177,7 @@ export class PaymentsService {
       throw new AppError('nothing_to_claim', c.status === 'ended' ? 'There’s nothing to claim from this challenge.' : 'Payouts open once the challenge is settled. We’ll let you know.');
     }
     if (!c.onChain) throw new AppError('nothing_to_claim', 'This challenge had no money involved.');
-    const ixs = await this.solana.withdrawIxs(kind, new PublicKey(c.challengePda!), new PublicKey(p.wallet!), this.solana.requirePlatform().publicKey);
-    return { status: 'needs_signature' as const, amount: toUsd(p.claimable), ...(await this.solana.buildForWallet(ixs)) };
+    return { status: 'needs_signature' as const, amount: toUsd(p.claimable), ...(await this.chain.withdrawTx(kind, c.challengePda!, p.wallet!)) };
   }
 
   async confirmClaim(userId: string, slug: string, signature: string) {
@@ -177,11 +185,11 @@ export class PaymentsService {
     const p = await this.participants.findOneBy({ challengeId: c.id, userId });
     if (!p) throw notFound('participation');
     try {
-      await this.solana.confirmExternal(signature);
+      await this.chain.confirmExternal(signature);
     } catch (e) {
       throw chainFailure(e);
     }
-    const chain = await this.solana.fetchParticipant(new PublicKey(c.challengePda!), new PublicKey(p.wallet!));
+    const chain = await this.chain.fetchParticipant(c.challengePda!, p.wallet!);
     if (!chain?.claimed) return { status: 'pending' as const };
     await this.worker.recordWithdrawal(c.status === 'cancelled' ? 'refund' : 'claim', c, p, signature);
     return { status: 'claimed' as const, amount: toUsd(p.claimable) };
@@ -204,21 +212,19 @@ export class PaymentsService {
     }
     const amount = toUnits(amountUsd);
     // Organizations pay a fee on top, held by the platform until the challenge ends (refunded if cancelled).
-    const fee = orgId ? (amount * BigInt((await this.settings.fees()).orgSponsorBps ?? 500)) / 10_000n : 0n;
+    // Stellar can't carry the fee in the same transaction, so organizations sponsor there fee-free.
+    const fee = orgId && this.chain.sponsorFeeSupported ? (amount * BigInt((await this.settings.fees()).orgSponsorBps ?? 500)) / 10_000n : 0n;
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
-    const owner = new PublicKey(wallet.address);
-    const balance = await this.solana.usdcBalance(owner);
+    const balance = await this.chain.usdcBalance(wallet.address);
     if (balance < amount + fee) throw new AppError('insufficient_balance', `You need $${toUsd(amount + fee - balance).toFixed(2)} more. Add money and try again.`, HttpStatus.PAYMENT_REQUIRED);
 
     // Unconfirmed sponsorships are cheap to create; keep them few so they can't pile up.
     const open = await this.sponsors.countBy({ sponsorUserId: userId, challengeId: c.id, status: 'pending', createdAt: MoreThan(new Date(Date.now() - 30 * 60_000)) });
     if (open >= 3) throw conflict('too_many_pending', 'You have sponsorships waiting for your wallet. Finish or wait for those first.');
     const contribution = await this.sponsors.save(this.sponsors.create({ challengeId: c.id, sponsorUserId: userId, orgId, wallet: wallet.address, amount, fee, status: 'pending' }));
-    const platform = this.solana.requirePlatform().publicKey;
-    const ixs = [await this.solana.sponsorIx(new PublicKey(c.challengePda), owner, amount), ...(fee > 0n ? this.solana.usdcTransferIxs(owner, platform, fee, platform) : [])];
     await this.rent.ensure(wallet); // the first sponsorship creates a small account
-    return { status: 'needs_signature' as const, contributionId: contribution.id, fee: toUsd(fee), ...(await this.solana.buildForWallet(ixs)) };
+    return { status: 'needs_signature' as const, contributionId: contribution.id, fee: toUsd(fee), ...(await this.chain.sponsorTx(c.challengePda, wallet.address, amount, fee)) };
   }
 
   /**
@@ -238,13 +244,13 @@ export class PaymentsService {
       throw conflict('signature_used', 'That transaction is already recorded for another sponsorship.');
     }
     try {
-      if (!(await this.solana.confirmExternal(signature))) return { status: 'pending' as const };
+      if (!(await this.chain.confirmExternal(signature))) return { status: 'pending' as const };
     } catch (e) {
       await this.sponsors.update({ id: s.id, status: 'pending' }, { status: 'failed' });
       throw chainFailure(e);
     }
     const c = await this.challenges.findOneByOrFail({ id: s.challengeId });
-    if (!c.challengePda || !(await this.solana.verifyUsdcTransfer(signature, new PublicKey(s.wallet), new PublicKey(c.challengePda), s.amount))) {
+    if (!c.challengePda || !(await this.chain.verifySponsor(signature, s.wallet, c.challengePda, c.vaultPda ?? '', s.amount))) {
       throw new AppError('transfer_mismatch', 'That transaction isn’t this sponsorship. If money left your wallet, contact support with the transaction link.');
     }
     try {
@@ -254,8 +260,8 @@ export class PaymentsService {
       if ((e as { code?: string }).code === '23505') throw conflict('signature_used', 'That transaction is already recorded for another sponsorship.');
       throw e;
     }
-    const chain = await this.solana.fetchChallenge(new PublicKey(c.challengePda));
-    if (chain) await this.challenges.update({ id: c.id }, { sponsorPool: BigInt(chain.sponsorPool.toString()) });
+    const chain = await this.chain.fetchChallenge(c.challengePda);
+    if (chain) await this.challenges.update({ id: c.id }, { sponsorPool: chain.sponsorPool });
     await this.ledger.createQueryBuilder().insert().values({ userId: s.sponsorUserId, challengeId: c.id, kind: 'sponsored', amount: -s.amount, signature, status: 'confirmed', ref: `sponsor:${signature}` }).orIgnore().execute();
     await this.worker.recordSponsorFee({ ...s, status: 'confirmed', signature }, signature);
     this.events.emit(Events.Sponsored, { userId: s.sponsorUserId, challengeId: c.id, amount: s.amount, signature } satisfies MoneyEvent);
@@ -270,15 +276,14 @@ export class PaymentsService {
     if (!(c.status === 'cancelled' || (c.status === 'ended' && c.finisherCount === 0))) {
       throw conflict('cannot_reclaim', 'Sponsorship comes back only if the challenge was cancelled or nobody finished.');
     }
-    const ixs = await this.solana.reclaimSponsorshipIxs(new PublicKey(c.challengePda!), new PublicKey(s.wallet), this.solana.requirePlatform().publicKey);
-    return { status: 'needs_signature' as const, ...(await this.solana.buildForWallet(ixs)) };
+    return { status: 'needs_signature' as const, ...(await this.chain.reclaimTx(c.challengePda!, s.wallet)) };
   }
 
   async confirmReclaim(userId: string, contributionId: string, signature: string) {
     const s = await this.sponsors.findOneBy({ id: contributionId, sponsorUserId: userId });
     if (!s) throw notFound('sponsorship');
     try {
-      await this.solana.confirmExternal(signature);
+      await this.chain.confirmExternal(signature);
     } catch (e) {
       throw chainFailure(e);
     }
@@ -311,25 +316,23 @@ export class PaymentsService {
   async sendUsdc(userId: string, toAddress: string, amountUsd: number) {
     const user = await this.users.findOneByOrFail({ id: userId });
     if (user.status !== 'active') throw forbidden('Your account is under review, so sending money is paused. Email stakesync2@gmail.com.');
-    let to: PublicKey;
-    try {
-      to = new PublicKey(toAddress);
-    } catch {
-      throw new AppError('invalid_address', 'That isn’t a Solana wallet address. Check it and try again.');
+    if (!this.chain.isWalletAddress(toAddress)) {
+      const net = this.chain.kind === 'stellar' ? 'Stellar' : 'Solana';
+      throw new AppError('invalid_address', `That isn’t a ${net} wallet address. Check it and try again.`);
     }
-    if (!PublicKey.isOnCurve(to.toBytes())) throw new AppError('invalid_address', 'That address belongs to a program, not a wallet. Send to a wallet address instead.');
+    const to = toAddress;
     const wallet = await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
-    const from = new PublicKey(wallet.address);
-    if (from.equals(to)) throw new AppError('same_wallet', 'That’s the wallet the money is already in.');
+    const from = wallet.address;
+    if (from === to) throw new AppError('same_wallet', 'That’s the wallet the money is already in.');
     const amount = toUnits(amountUsd);
-    const balance = await this.solana.usdcBalance(from);
+    const balance = await this.chain.usdcBalance(from);
     if (balance < amount) throw new AppError('insufficient_balance', `You have $${toUsd(balance).toFixed(2)} available to send.`, HttpStatus.PAYMENT_REQUIRED);
 
     const id = randomUUID();
     await this.ledger.save(this.ledger.create({ userId, challengeId: null, kind: 'sent', amount: -amount, status: 'pending', ref: `send:${id}`, signature: null }));
     await this.rent.ensure(wallet); // in case the destination needs a USDC account
-    return { status: 'needs_signature' as const, sendId: id, ...(await this.solana.buildForWallet(this.solana.usdcTransferIxs(from, to, amount, from))), to: to.toBase58() };
+    return { status: 'needs_signature' as const, sendId: id, ...(await this.chain.transferTx(from, to, amount)), to };
   }
 
   /** After the wallet sends it: checks the chain really moved the money before recording it. */
@@ -342,7 +345,7 @@ export class PaymentsService {
     // One transaction confirms one transfer.
     if (await this.ledger.existsBy({ kind: 'sent', signature, id: Not(row.id) })) throw conflict('signature_used', 'That transaction is already recorded for another transfer.');
     try {
-      if (!(await this.solana.confirmExternal(signature))) {
+      if (!(await this.chain.confirmExternal(signature))) {
         await this.ledger.update({ id: row.id }, { signature }); // shows in history as pending, not lost
         return { status: 'pending' as const };
       }
@@ -350,7 +353,7 @@ export class PaymentsService {
       await this.ledger.update({ id: row.id }, { status: 'failed', signature });
       throw chainFailure(e);
     }
-    const ok = await this.solana.verifyUsdcTransfer(signature, new PublicKey(wallet.address), new PublicKey(toAddress), -row.amount);
+    const ok = await this.chain.verifyTransfer(signature, wallet.address, toAddress, -row.amount);
     if (!ok) throw new AppError('transfer_mismatch', 'We couldn’t match that transaction to this transfer. If money left your wallet, contact support with the transaction link.');
     await this.ledger.update({ id: row.id }, { status: 'confirmed', signature });
     return { status: 'sent' as const };

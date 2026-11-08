@@ -19,7 +19,7 @@ function canonical(v: unknown): string {
 
 const pct = (bps: number) => `${bps / 100}%`;
 
-export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode' | 'currency' | 'participantLimit' | 'privacy'>) {
+export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode' | 'currency' | 'participantLimit' | 'privacy'> & { creditPool?: Challenge['creditPool'] }) {
   if (isDuel(c)) {
     if (c.stakeMode === 'none') return 'Whoever has more verified days wins. A draw is a draw';
     return `Whoever has more verified days takes the other person’s stake, and Stake-Sync keeps ${pct(DUEL_FEE_BPS)} of what they won. You can only win as much as you staked. A draw returns both stakes, and leaving early loses`;
@@ -27,7 +27,7 @@ export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'fee
   if (c.stakeMode === 'none') return 'Sponsor rewards split equally between everyone who completes';
   if (c.currency === 'credits') {
     return c.forfeitsToFinishers
-      ? `Of the credits people forfeit, Stake-Sync keeps ${pct(c.feeBps)} and everyone who completes splits the other ${pct(10_000 - c.feeBps)} equally. Winnings are paid in credits`
+      ? `Of the credits people forfeit, Stake-Sync keeps ${pct(c.feeBps)} and everyone who completes splits the other ${pct(10_000 - c.feeBps)} equally. Winnings are paid in ${c.creditPool === 'bought' ? 'bought credits, which you can withdraw' : 'credits'}`
       : 'Forfeited credits are removed. Finishers get their own credits back';
   }
   return c.forfeitsToFinishers
@@ -83,7 +83,7 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
     },
     stake:
       c.currency === 'credits'
-        ? { mode: c.stakeMode, currency: 'credits', minCredits: toUsd(c.stakeMin), maxCredits: toUsd(c.stakeMax) }
+        ? { mode: c.stakeMode, currency: 'credits', ...(c.creditPool === 'bought' ? { creditPool: 'bought' } : {}), minCredits: toUsd(c.stakeMin), maxCredits: toUsd(c.stakeMax) }
         : { mode: c.stakeMode, minUsdc: toUsd(c.stakeMin), maxUsdc: toUsd(c.stakeMax) },
     strikes: {
       structure: c.penaltyPreset,

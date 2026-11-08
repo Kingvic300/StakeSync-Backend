@@ -98,7 +98,7 @@ class OAuthCallbackDto {
 
 class WalletNonceDto {
   @IsString()
-  @Length(32, 44)
+  @Length(32, 56)
   address: string;
 }
 

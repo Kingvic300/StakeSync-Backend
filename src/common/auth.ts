@@ -18,6 +18,8 @@ export const PERMISSIONS = {
   moderate_reports: ['Super admin', 'Moderator'],
   /** Approve or decline members' requests for more credits. */
   grant_credits: ['Super admin', 'Support', 'Risk analyst'],
+  /** Approve, pay or reject withdrawals, and set the payout rate. Money leaves the business here. */
+  manage_payouts: ['Super admin'],
   manage_team: ['Super admin'],
   manage_settings: ['Super admin'],
 } as const satisfies Record<string, readonly AdminRole[]>;

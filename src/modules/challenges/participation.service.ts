@@ -6,7 +6,6 @@ import { repoInfo } from '../verification/clients/github.js';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { PublicKey } from '@solana/web3.js';
 import { In, IsNull, Not, Repository } from 'typeorm';
 import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type ParticipantEvent } from '../../common/events.js';
@@ -19,7 +18,7 @@ import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { LedgerEntry } from '../payments/entities/payment.entities.js';
 import { chainFailure } from '../payments/solana/chain-errors.js';
 import { RentService } from '../payments/solana/rent.service.js';
-import { bitSet, SolanaService } from '../payments/solana/solana.service.js';
+import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, Wallet } from '../users/entities/user.entities.js';
 import { ProofSubmission, Verification } from '../verification/entities/verification.entities.js';
@@ -51,7 +50,7 @@ export class ParticipationService {
     @InjectRepository(RiskSignal) private readonly signals: Repository<RiskSignal>,
     private readonly challengesService: ChallengesService,
     private readonly risk: RiskService,
-    private readonly solana: SolanaService,
+    private readonly chain: EscrowChain,
     private readonly rent: RentService,
     private readonly notifications: NotificationsService,
     private readonly credits: CreditsService,
@@ -167,7 +166,7 @@ export class ParticipationService {
         Object.assign(existing ?? this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date(), repo }), { stake, joinFee: fee }),
       );
       try {
-        await this.credits.stake(userId, stake, `stake:${p.id}`, c.id, fee, `joinfee:${p.id}`);
+        await this.credits.stake(userId, stake, `stake:${p.id}`, c.id, fee, `joinfee:${p.id}`, c.creditPool);
       } catch (e) {
         await this.participants.delete({ id: p.id, status: 'pending' });
         throw e;
@@ -189,11 +188,11 @@ export class ParticipationService {
       ? await this.wallets.findOneBy({ userId, address: dto.wallet, verifiedAt: Not(IsNull()) })
       : await this.wallets.findOne({ where: { userId, verifiedAt: Not(IsNull()) }, order: { primary: 'DESC' } });
     if (!wallet) throw new AppError('no_wallet', 'Set up your wallet first. It takes a few seconds.', HttpStatus.PAYMENT_REQUIRED);
-    const owner = new PublicKey(wallet.address);
+    const owner = wallet.address;
     // The joining fee is paid on top of the stake.
     const fee = joinFee(stake, c.joinFeeBps);
     if (stake > 0n) {
-      const balance = await this.solana.usdcBalance(owner);
+      const balance = await this.chain.usdcBalance(owner);
       if (balance < stake + fee) {
         const short = toUsd(stake + fee - balance);
         const feeNote = fee > 0n ? ` (your $${toUsd(stake)} stake plus the $${toUsd(fee)} joining fee)` : '';
@@ -208,14 +207,13 @@ export class ParticipationService {
     const p =
       existing ??
       this.participants.create({ challengeId: c.id, userId, acceptedRulesHash: dto.acceptedRulesHash, acceptedAt: new Date(), repo });
-    Object.assign(p, { wallet: wallet.address, walletKind: wallet.kind, stake, joinFee: fee, participantPda: this.solana.pdas.participant(new PublicKey(c.challengePda!), owner).toBase58() });
+    Object.assign(p, { wallet: wallet.address, walletKind: wallet.kind, stake, joinFee: fee, participantPda: this.chain.participantRef(c.challengePda!, owner) });
     await this.participants.save(p);
 
-    const ix = await this.solana.joinIx(new PublicKey(c.challengePda!), owner, stake, Buffer.from(c.rulesHash, 'hex'));
     // Joining creates a small account whose rent the wallet pays; top it up if it has no SOL.
     await this.rent.ensure(wallet);
-    // Their wallet signs; the platform already signed as fee payer.
-    const tx = await this.solana.buildForWallet([ix]);
+    // Their wallet signs; the platform pays the network fee.
+    const tx = await this.chain.joinTx(c.challengePda!, owner, stake, Buffer.from(c.rulesHash, 'hex'));
     return { status: 'needs_signature' as const, ...tx };
   }
 
@@ -226,14 +224,14 @@ export class ParticipationService {
     if (!p) throw notFound('join');
     if (p.status !== 'pending') return { status: p.status };
     try {
-      await this.solana.confirmExternal(signature);
+      await this.chain.confirmExternal(signature);
     } catch (e) {
       throw chainFailure(e);
     }
-    const onChain = await this.solana.fetchParticipant(new PublicKey(c.challengePda!), new PublicKey(p.wallet!));
+    const onChain = await this.chain.fetchParticipant(c.challengePda!, p.wallet!);
     if (!onChain) return { status: 'pending' as const }; // not visible yet; the indexer will pick it up
-    p.stake = BigInt(onChain.stake.toString());
-    p.joinFee = BigInt(onChain.joinFee.toString());
+    p.stake = onChain.stake;
+    p.joinFee = onChain.joinFee;
     await this.activate(c, p, signature);
     return { status: 'active' as const };
   }
@@ -383,8 +381,7 @@ export class ParticipationService {
     if (missed && missed.period >= first) throw new AppError('freeze_invalid', 'A freeze can’t cover a day already marked missed.');
 
     if (c.onChain) {
-      const ix = await this.solana.useFreezeIx(new PublicKey(c.challengePda!), new PublicKey(p.wallet!), first);
-      return { status: 'needs_signature' as const, ...(await this.solana.buildForWallet([ix])) };
+      return { status: 'needs_signature' as const, ...(await this.chain.freezeTx(c.challengePda!, p.wallet!, first)) };
     }
     await this.applyFreeze(p, first);
     return { status: 'frozen' as const, from: day, days: c.freezePeriods };
@@ -394,13 +391,13 @@ export class ParticipationService {
     const c = await this.challengesService.bySlug(slug);
     const p = await this.participants.findOneByOrFail({ challengeId: c.id, userId });
     try {
-      await this.solana.confirmExternal(signature);
+      await this.chain.confirmExternal(signature);
     } catch (e) {
       throw chainFailure(e);
     }
-    const onChain = await this.solana.fetchParticipant(new PublicKey(c.challengePda!), new PublicKey(p.wallet!));
+    const onChain = await this.chain.fetchParticipant(c.challengePda!, p.wallet!);
     if (!onChain?.freezeUsed) return { status: 'pending' as const };
-    const first = Array.from({ length: c.periodCount }, (_, i) => i).find((i) => bitSet(onChain.frozen, i)) ?? 0;
+    const first = onChain.frozen[0] ?? 0;
     await this.applyFreeze(p, first);
     return { status: 'frozen' as const, from: first + 1, days: c.freezePeriods };
   }

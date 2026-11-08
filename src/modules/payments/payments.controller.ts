@@ -17,7 +17,7 @@ class SponsorDto {
 
 class SendDto {
   @IsString()
-  @Length(32, 44)
+  @Length(32, 56)
   to: string;
 
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -31,7 +31,7 @@ class SendConfirmDto extends SignatureDto {
   sendId: string;
 
   @IsString()
-  @Length(32, 44)
+  @Length(32, 56)
   to: string;
 }
 

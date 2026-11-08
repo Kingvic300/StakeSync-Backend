@@ -50,7 +50,8 @@ export class IndexerService {
     config: ConfigService,
   ) {
     this.parser = new EventParser(solana.program.programId, new BorshCoder(solana.program.idl));
-    this.enabled = config.get<boolean>('solana.workersEnabled') !== false;
+    // Reads Solana program logs; a Stellar API confirms every transaction as it sends it instead.
+    this.enabled = config.get<boolean>('solana.workersEnabled') !== false && config.get('chain') !== 'stellar';
   }
 
   @Cron(CronExpression.EVERY_30_SECONDS)

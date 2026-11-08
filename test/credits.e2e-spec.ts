@@ -11,6 +11,9 @@ import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter
 import { LogsService } from '../src/core/logs/logs.service.js';
 import { LifecycleService } from '../src/modules/challenges/lifecycle.service.js';
 import { CreditRequestsService } from '../src/modules/credits/credit-requests.service.js';
+import { transferReference, WithdrawalsService } from '../src/modules/credits/withdrawals.service.js';
+import { SettingsService } from '../src/core/settings.service.js';
+import { Keypair } from '@solana/web3.js';
 import { StorageService } from '../src/core/storage.service.js';
 
 // Needs a throwaway Postgres: DATABASE_URL=postgresql://... npm run test:e2e
@@ -23,6 +26,9 @@ run('Welcome credits (e2e)', () => {
   const stamp = Date.now();
   const password = 'correct horse battery';
   const people: Record<string, { token: string; id: string }> = {};
+  // Account numbers are unique in the database, so each run uses its own.
+  const rubiesNumber = `99${String(stamp).slice(-8)}`;
+  const paystackNumber = `88${String(stamp).slice(-8)}`;
 
   async function signup(name: string) {
     const email = `${name}${stamp}@e2e.usestakesync.xyz`;
@@ -96,8 +102,8 @@ run('Welcome credits (e2e)', () => {
   });
 
   it('gives every new account $100 in credits', async () => {
-    expect(await creditsOf('host')).toEqual({ balance: 100, locked: 0, cashable: 0 });
-    expect(await creditsOf('bola')).toEqual({ balance: 100, locked: 0, cashable: 0 });
+    expect(await creditsOf('host')).toMatchObject({ balance: 100, bought: 0, welcome: 100, locked: 0, cashable: 0 });
+    expect(await creditsOf('bola')).toMatchObject({ balance: 100, locked: 0, cashable: 0 });
   });
 
   it('finishes onboarding with every interest picked, so a refresh stays signed in', async () => {
@@ -177,7 +183,7 @@ run('Welcome credits (e2e)', () => {
     expect((await join('bola', main, 60)).status).toBe(201);
     expect((await join('chidi', main, 20)).status).toBe(201);
     // 60 staked + 1.20 joining fee.
-    expect(await creditsOf('bola')).toEqual({ balance: 38.8, locked: 60, cashable: 0 });
+    expect(await creditsOf('bola')).toMatchObject({ balance: 38.8, locked: 60, cashable: 0 });
 
     // Not enough credits left for 50 + 1.00 fee, and nothing is left behind.
     const short = await join('bola', other, 50);
@@ -217,8 +223,8 @@ run('Welcome credits (e2e)', () => {
 
     // bola forfeits 60: the platform keeps 36 (60%), chidi gets their 20 back plus 24 (40%).
     // Credits are never claimed or sent.
-    expect(await creditsOf('chidi')).toEqual({ balance: 123.6, locked: 0, cashable: 0 });
-    expect(await creditsOf('bola')).toEqual({ balance: 38.8, locked: 0, cashable: 0 });
+    expect(await creditsOf('chidi')).toMatchObject({ balance: 123.6, locked: 0, cashable: 0 });
+    expect(await creditsOf('bola')).toMatchObject({ balance: 38.8, locked: 0, cashable: 0 });
     const w = await wallet('chidi');
     expect(w.claims).toEqual([]);
     expect(w.locked).toBe(0);
@@ -388,5 +394,288 @@ run('Welcome credits (e2e)', () => {
     await svc.decide(people.host.id, third.id, false, 'Not this time');
     expect((await request(http).post('/api/credits/requests').set(as('host')).send({ amount: 25, reason: 'And one more for luck' }).expect(429)).body.code).toBe('request_limit');
     expect((await request(http).get('/api/credits/requests').set(as('host')).expect(200)).body).toMatchObject({ left: 0 });
+  });
+
+  /** Puts bought credits straight in the ledger, as a paid top-up would. */
+  const buy = (name: string, usd: number) =>
+    data.query("INSERT INTO credit_entries (user_id, kind, bucket, amount, ref) VALUES ($1, 'purchase', 'bought', $2, $3)", [people[name].id, String(usd * 1_000_000), `e2e-buy:${name}:${Date.now()}:${Math.random()}`]);
+
+  it('keeps bought and welcome credits apart, and pays bought-credit winnings as bought credits', async () => {
+    const before = { bola: (await creditsOf('bola'))!, chidi: (await creditsOf('chidi'))! };
+    // (host is flagged by the Paystack tampering test above, so chidi hosts this one.)
+    const slug = (await request(http).post('/api/challenges').set(as('chidi')).send(challenge('Bought Main', { creditPool: 'bought' })).expect(201)).body.id;
+    expect((await request(http).get(`/api/challenges/${slug}`).set(as('bola')).expect(200)).body.creditPool).toBe('bought');
+    // Bought credits are real money, so the account checks for USDC stakes apply. These test
+    // accounts are minutes old, so relax that here; the checks themselves are tested elsewhere.
+    const [{ verification_level: level }] = await data.query<{ verification_level: string }[]>('SELECT verification_level FROM challenges WHERE slug = $1', [slug]);
+    expect(level).toBe('Enhanced');
+    await data.query("UPDATE challenges SET verification_level = 'Basic' WHERE slug = $1", [slug]);
+
+    // Welcome credits can't pay into a bought-credit challenge: bola has only welcome credits so far.
+    expect(before.bola.bought).toBe(0);
+    const welcomeOnly = await join('bola', slug, 5);
+    expect(welcomeOnly.status).toBe(402);
+    expect(welcomeOnly.body.code).toBe('insufficient_credits');
+    expect((await creditsOf('bola'))!.welcome).toBe(before.bola.welcome);
+
+    await buy('bola', 50);
+    await buy('chidi', 50);
+
+    expect((await join('bola', slug, 20)).status).toBe(201);
+    expect((await join('chidi', slug, 20)).status).toBe(201);
+    // 20 + 0.40 fee each, all from the bought bucket.
+    expect(await creditsOf('bola')).toMatchObject({ bought: 29.6, welcome: before.bola.welcome, cashable: 29.6 });
+
+    const [c] = await data.query<{ id: string }[]>('SELECT id FROM challenges WHERE slug = $1', [slug]);
+    await data.query(
+      "UPDATE challenges SET status = 'settling', starts_at = now() - interval '8 days', join_by = now() - interval '8 days', ends_at = now() - interval '1 day', dispute_window_secs = 0 WHERE id = $1",
+      [c.id],
+    );
+    const ps = await data.query<{ id: string; user_id: string }[]>('SELECT id, user_id FROM participants WHERE challenge_id = $1', [c.id]);
+    for (const p of ps) {
+      const won = p.user_id === people.chidi.id;
+      if (!won) await data.query('UPDATE participants SET missed_count = 7 WHERE id = $1', [p.id]);
+      for (let period = 0; period < 7; period++) {
+        await data.query("INSERT INTO verifications (participant_id, challenge_id, user_id, period, state, provider, decided_at) VALUES ($1, $2, $3, $4, $5, 'photo', now())", [
+          p.id,
+          c.id,
+          p.user_id,
+          period,
+          won ? 'verified' : 'failed',
+        ]);
+      }
+    }
+    await (app.get(LifecycleService) as unknown as { settleOffChain: () => Promise<void> }).settleOffChain();
+    // chidi: 29.60 left + 20 back + 40% of bola's 20 = 57.60, all withdrawable. Welcome untouched.
+    expect(await creditsOf('chidi')).toMatchObject({ bought: 57.6, welcome: before.chidi.welcome, cashable: 57.6 });
+    expect(await creditsOf('bola')).toMatchObject({ bought: 29.6, cashable: 29.6 });
+  });
+
+  it('withdraws bought credits only, after the cooling-off period, with approvals and one payment per reference', async () => {
+    // Offline: no Paystack name checks here (the Paystack test below covers them).
+    process.env.PAYSTACK_ENABLED = 'false';
+    const svc = app.get(WithdrawalsService);
+    const settings = app.get(SettingsService);
+    const backdate = (id: string) => data.query("UPDATE payout_accounts SET created_at = now() - interval '2 days' WHERE id = $1", [id]);
+    const cashable = async (name: string) => (await creditsOf(name))!.cashable;
+
+    // USDC payouts are off unless switched on.
+    const address = Keypair.generate().publicKey.toBase58();
+    expect((await request(http).post('/api/withdrawals/accounts').set(as('chidi')).send({ currency: 'USDC', address }).expect(403)).body.code).toBe('usdc_off');
+    process.env.USDC_PAYOUTS_ENABLED = 'true';
+
+    // New payout details wait 24 hours.
+    await request(http).post('/api/withdrawals/accounts').set(as('chidi')).send({ currency: 'USDC', address: 'not-an-address-at-all-not-an-addr' }).expect(400);
+    const usdc = (await request(http).post('/api/withdrawals/accounts').set(as('chidi')).send({ currency: 'USDC', address }).expect(201)).body;
+    expect(usdc.opensAt).toBeTruthy();
+    expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 10 }).expect(403)).body.code).toBe('payout_cooldown');
+    await backdate(usdc.id);
+
+    // Welcome credits never count; only the bought bucket.
+    expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 100 }).expect(402)).body.code).toBe('insufficient_credits');
+    expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 2 }).expect(400)).body.code).toBe('below_minimum');
+
+    // Asking takes the credits at once; cancelling puts them back.
+    const first = (await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 10 }).expect(201)).body;
+    expect(first).toMatchObject({ status: 'requested', currency: 'USDC', credits: 10, amount: '10.00 USDC' });
+    expect(await cashable('chidi')).toBe(47.6);
+    await request(http).post(`/api/withdrawals/${first.id}/cancel`).set(as('chidi')).expect(204);
+    expect(await cashable('chidi')).toBe(57.6);
+
+    // Approve (not your own), pay once, and a reference can't close a second request.
+    const second = (await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 10 }).expect(201)).body;
+    await expect(svc.approve(people.chidi.id, second.id)).rejects.toMatchObject({ code: 'own_withdrawal' });
+    await expect(svc.markPaid(people.host.id, second.id, 'sig-e2e-1')).rejects.toMatchObject({ code: 'not_approved' });
+    expect(await svc.approve(people.host.id, second.id)).toMatchObject({ status: 'approved' });
+    await request(http).post(`/api/withdrawals/${second.id}/cancel`).set(as('chidi')).expect(409);
+    await svc.markPaid(people.host.id, second.id, 'sig-e2e-1');
+    await expect(svc.reject(people.host.id, second.id, 'Too late')).rejects.toMatchObject({ code: 'already_decided' });
+    expect(await cashable('chidi')).toBe(47.6);
+
+    // Naira: closed until a rate is set, then locked in at request time.
+    const bank = (await request(http).post('/api/withdrawals/accounts').set(as('chidi')).send({ currency: 'NGN', bankCode: '090175', bankName: 'Rubies MFB', accountNumber: '0123456789', accountName: 'Chidi Okafor' }).expect(201)).body;
+    await backdate(bank.id);
+    expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: bank.id, amount: 10 }).expect(503)).body.code).toBe('rates_unset');
+    await settings.set('rates', { ngnPerCreditSell: 1500 });
+    const naira = (await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: bank.id, amount: 10 }).expect(201)).body;
+    expect(naira).toMatchObject({ currency: 'NGN', rate: 1500, amount: '₦15,000.00', to: 'Rubies MFB ••••6789' });
+    await settings.set('rates', { ngnPerCreditSell: 1400 });
+    expect((await request(http).get('/api/withdrawals').set(as('chidi')).expect(200)).body.withdrawals[0]).toMatchObject({ id: naira.id, rate: 1500 });
+    await svc.approve(people.host.id, naira.id);
+    await expect(svc.markPaid(people.host.id, naira.id, 'sig-e2e-1')).resolves.toBeUndefined(); // different currency, different namespace
+    expect(await cashable('chidi')).toBe(37.6);
+
+    // Rejecting gives the credits back; big ones need two different admins.
+    await settings.set('withdrawal_limits', { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 10, cooldownHours: 24 });
+    const big = (await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 10 }).expect(201)).body;
+    expect(await svc.approve(people.host.id, big.id)).toMatchObject({ status: 'requested', approvals: 1, approvalsNeeded: 2 });
+    await expect(svc.approve(people.host.id, big.id)).rejects.toMatchObject({ code: 'already_approved' });
+    await request(http).post(`/api/withdrawals/${big.id}/cancel`).set(as('chidi')).expect(409);
+    expect(await svc.approve(people.bola.id, big.id)).toMatchObject({ status: 'approved' });
+    await expect(svc.markPaid(people.host.id, big.id, 'sig-e2e-1')).rejects.toMatchObject({ code: 'reference_used' });
+    await svc.reject(people.host.id, big.id, 'Address belongs to an exchange that rejects Solana USDC.');
+    expect(await cashable('chidi')).toBe(37.6);
+
+    // The daily cap counts everything not rejected or cancelled.
+    await settings.set('withdrawal_limits', { minUsd: 5, dailyMaxUsd: 25, dualApprovalUsd: 200, cooldownHours: 24 });
+    expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 6 }).expect(400)).body.code).toBe('daily_limit');
+    await settings.set('withdrawal_limits', { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 200, cooldownHours: 24 });
+
+    const queue = await svc.list('all');
+    expect(queue.find((w) => w.id === naira.id)).toMatchObject({ status: 'paid', reference: 'sig-e2e-1', approvedBy: [expect.any(String)] });
+    // Switched back off: a saved USDC account can't be used.
+    process.env.USDC_PAYOUTS_ENABLED = 'false';
+    expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 5 }).expect(403)).body.code).toBe('usdc_off');
+  });
+
+  it('buys credits by bank transfer through Rubies, only for confirmed payments, once each', async () => {
+    const token = 'e2e-rubies-callback-token-0123456789';
+    Object.assign(process.env, { RUBIES_SECRET_KEY: 'SK-e2e', RUBIES_ENABLED: 'true', RUBIES_CALLBACK_TOKEN: token, PAYSTACK_ENABLED: 'false' });
+    const confirmed = new Map<string, { amount: string; craccount: string; sessionid: string }>();
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (!url.startsWith('https://openapi.rubiesbank.io')) return real(input, init);
+      expect((init!.headers as Record<string, string>).Authorization).toBe('SK-e2e');
+      const b = JSON.parse(String(init!.body)) as Record<string, string>;
+      if (url.endsWith('/createvirtualaccount')) {
+        expect(b.callbackurl).toContain(`/api/credits/rubies/callback/${token}`);
+        return Response.json({ responsecode: '00', virtualaccount: rubiesNumber, virtualaccountname: b.virtualaccountname, bankname: 'Rubies MFB' });
+      }
+      if (url.endsWith('/confirmcallbacktransaction')) {
+        const hit = confirmed.get(b.paymentreference);
+        return Response.json(hit ? { responsecode: '00', ...hit } : { responsecode: '06', responsemessage: 'Unknown transaction' });
+      }
+      return Response.json({ responsecode: '01' });
+    });
+    try {
+      const settings = app.get(SettingsService);
+      await settings.set('rates', { ngnPerCreditSell: 1500, ngnPerCreditBuy: 1600 });
+      expect((await request(http).get('/api/credits/deposit').set(as('bola')).expect(200)).body.bank).toEqual({ enabled: true, pricePerCredit: 1600, account: null });
+      const acct = (await request(http).post('/api/credits/deposit/bank').set(as('bola')).expect(201)).body;
+      expect(acct).toMatchObject({ accountNumber: rubiesNumber, bankName: 'Rubies MFB' });
+      // Asking again returns the same account.
+      expect((await request(http).post('/api/credits/deposit/bank').set(as('bola')).expect(201)).body.accountNumber).toBe(rubiesNumber);
+
+      const before = (await creditsOf('bola'))!;
+      const callback = { craccount: rubiesNumber, amount: '16000.00', paymentreference: 'RB-1', sessionid: 'S-1', originatorname: 'BOLA ADE', bankname: 'GTBank', originatoraccountnumber: '0123456789' };
+      // Wrong token: refused. Right token but Rubies doesn't know it (forged): acknowledged, nothing added.
+      await request(http).post('/api/credits/rubies/callback/wrong-token').send(callback).expect(401);
+      await request(http).post(`/api/credits/rubies/callback/${token}`).send(callback).expect(200);
+      expect((await creditsOf('bola'))!.bought).toBe(before.bought);
+
+      // Confirmed: ₦16,000 at ₦1,600 = 10 bought credits, and a replay adds nothing.
+      confirmed.set('RB-1', { amount: '16000.00', craccount: rubiesNumber, sessionid: 'S-1' });
+      await request(http).post(`/api/credits/rubies/callback/${token}`).send(callback).expect(200);
+      await request(http).post(`/api/credits/rubies/callback/${token}`).send(callback).expect(200);
+      expect(await creditsOf('bola')).toMatchObject({ bought: before.bought + 10, welcome: before.welcome });
+
+      // The confirmation's amount wins over what the callback claims.
+      confirmed.set('RB-2', { amount: '800.00', craccount: rubiesNumber, sessionid: 'S-2' });
+      await request(http).post(`/api/credits/rubies/callback/${token}`).send({ ...callback, amount: '800000.00', paymentreference: 'RB-2', sessionid: 'S-2' }).expect(200);
+      expect((await creditsOf('bola'))!.bought).toBe(before.bought + 10.5);
+
+      // Payout banks come from Rubies when it's on, else the built-in list.
+      expect((await request(http).get('/api/credits/banks').set(as('bola')).expect(200)).body.length).toBeGreaterThan(0);
+    } finally {
+      spy.mockRestore();
+      Object.assign(process.env, { RUBIES_ENABLED: 'false' });
+    }
+  });
+
+  it('gives members a Paystack account number, credits confirmed transfers into it once, and pays withdrawals through Paystack Transfers', async () => {
+    Object.assign(process.env, { PAYSTACK_ENABLED: 'true', PAYSTACK_DVA_ENABLED: 'true', PAYSTACK_TRANSFERS_ENABLED: 'true', RUBIES_ENABLED: 'false' });
+    const transfers = new Map<string, { status: string; amount: number }>();
+    const charges = new Map<string, Record<string, unknown>>();
+    const real = globalThis.fetch;
+    const ok = (data: unknown) => Response.json({ status: true, message: 'ok', data });
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (!url.startsWith('https://api.paystack.co')) return real(input, init);
+      const path = url.slice('https://api.paystack.co'.length);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (path === '/customer') return ok({ customer_code: 'CUS_e2e' });
+      if (path === '/dedicated_account') {
+        expect(body.customer).toBe('CUS_e2e');
+        return ok({ account_number: paystackNumber, account_name: 'STAKESYNC/CHIDI', bank: { name: 'Wema Bank' } });
+      }
+      if (path.startsWith('/transaction/verify/')) {
+        const hit = charges.get(decodeURIComponent(path.split('/').pop()!));
+        return hit ? ok(hit) : Response.json({ status: false, message: 'Transaction reference not found' }, { status: 400 });
+      }
+      if (path.startsWith('/bank/resolve')) {
+        return path.includes('account_number=0000000000')
+          ? Response.json({ status: false, message: 'Could not resolve account name. Check parameters or try again.' }, { status: 422 })
+          : ok({ account_number: '0123456789', account_name: 'CHIDI OKAFOR' });
+      }
+      if (path.startsWith('/bank?')) return ok([{ name: 'Guaranty Trust Bank', code: '058', active: true }]);
+      if (path === '/transferrecipient') return ok({ recipient_code: 'RCP_e2e' });
+      if (path === '/transfer') {
+        transfers.set(String(body.reference), { status: 'pending', amount: Number(body.amount) });
+        return ok({ status: 'pending', reference: body.reference });
+      }
+      if (path.startsWith('/transfer/verify/')) {
+        const ref = decodeURIComponent(path.split('/').pop()!);
+        const t = transfers.get(ref);
+        return t ? ok({ status: t.status, reference: ref, amount: t.amount }) : Response.json({ status: false, message: 'Transfer not found' }, { status: 404 });
+      }
+      return Response.json({ status: false, message: `unexpected ${path}` }, { status: 400 });
+    });
+    const hook = async (event: string, data: Record<string, unknown>) => {
+      const raw = JSON.stringify({ event, data });
+      return request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', createHmac('sha512', 'sk_test_e2e').update(raw).digest('hex')).set('Content-Type', 'application/json').send(raw);
+    };
+    try {
+      const settings = app.get(SettingsService);
+      await settings.set('rates', { ngnPerCreditSell: 1500, ngnPerCreditBuy: 1600 });
+
+      // Their own account number, from Paystack.
+      expect((await request(http).post('/api/credits/deposit/bank').set(as('chidi')).expect(201)).body).toMatchObject({ accountNumber: paystackNumber, bankName: 'Wema Bank' });
+
+      // A transfer in: ₦32,000 at ₦1,600 = 20 bought credits, once, however often Paystack says so.
+      const before = (await creditsOf('chidi'))!;
+      charges.set('DVA-1', { status: 'success', reference: 'DVA-1', amount: 3_200_000, currency: 'NGN', channel: 'dedicated_nuban', customer: { customer_code: 'CUS_e2e' }, authorization: { sender_name: 'CHIDI O', sender_bank: 'GTBank', sender_bank_account_number: '0123456789' } });
+      await hook('charge.success', { reference: 'DVA-1', channel: 'dedicated_nuban' }).then((r) => expect(r.status).toBe(200));
+      await hook('charge.success', { reference: 'DVA-1', channel: 'dedicated_nuban' }).then((r) => expect(r.status).toBe(200));
+      expect(await creditsOf('chidi')).toMatchObject({ bought: before.bought + 20, welcome: before.welcome });
+      // A webhook for a charge Paystack doesn't confirm adds nothing.
+      await hook('charge.success', { reference: 'DVA-forged', channel: 'dedicated_nuban' }).then((r) => expect(r.status).toBe(200));
+      expect((await creditsOf('chidi'))!.bought).toBe(before.bought + 20);
+
+      // Payout banks and names come from Paystack; an account it can't find is refused.
+      // (The list is cached for a day, so an earlier test may already have loaded it.)
+      expect((await request(http).get('/api/credits/banks').set(as('chidi')).expect(200)).body.length).toBeGreaterThan(0);
+      const bad = await request(http).post('/api/withdrawals/accounts').set(as('chidi')).send({ currency: 'NGN', bankCode: '058', bankName: 'Guaranty Trust Bank', accountNumber: '0000000000', accountName: 'Chidi' });
+      expect(bad.body.code).toBe('account_not_found');
+      const bank = (await request(http).post('/api/withdrawals/accounts').set(as('chidi')).send({ currency: 'NGN', bankCode: '058', bankName: 'Guaranty Trust Bank', accountNumber: '0123456789', accountName: 'Chidi' }).expect(201)).body;
+      expect(bank).toMatchObject({ accountName: 'CHIDI OKAFOR', nameVerified: true });
+      await data.query("UPDATE payout_accounts SET created_at = now() - interval '2 days' WHERE id = $1", [bank.id]);
+
+      // Approve, send: a failed transfer goes back to approved; the retry (new reference) pays it.
+      const svc = app.get(WithdrawalsService);
+      // Straight through the service: the HTTP route's hourly limit was used up by the tests above.
+      const w = await svc.request(people.chidi.id, bank.id, 10);
+      await expect(svc.send(people.host.id, w.id)).rejects.toMatchObject({ code: 'not_approved' });
+      await svc.approve(people.host.id, w.id);
+      expect(await svc.send(people.host.id, w.id)).toEqual({ status: 'sending' });
+      await expect(svc.send(people.host.id, w.id)).rejects.toMatchObject({ code: 'not_approved' });
+      // Can't be rejected while money may be moving.
+      await expect(svc.reject(people.host.id, w.id, 'Changed my mind')).rejects.toMatchObject({ code: 'already_decided' });
+      const first = transferReference(w.id, 1);
+      expect(transfers.get(first)).toEqual({ status: 'pending', amount: 1_500_000 });
+      transfers.get(first)!.status = 'failed';
+      await hook('transfer.failed', { reference: first }).then((r) => expect(r.status).toBe(200));
+      expect((await svc.list('approved')).find((x) => x.id === w.id)).toMatchObject({ status: 'approved', reference: null });
+
+      expect(await svc.send(people.host.id, w.id)).toEqual({ status: 'sending' });
+      const second = transferReference(w.id, 2);
+      transfers.get(second)!.status = 'success';
+      await hook('transfer.success', { reference: second }).then((r) => expect(r.status).toBe(200));
+      expect((await svc.list('paid')).find((x) => x.id === w.id)).toMatchObject({ status: 'paid', reference: second, amount: '₦15,000.00' });
+      expect((await creditsOf('chidi'))!.cashable).toBe(before.cashable + 20 - 10);
+    } finally {
+      spy.mockRestore();
+      Object.assign(process.env, { PAYSTACK_DVA_ENABLED: 'false', PAYSTACK_TRANSFERS_ENABLED: 'false' });
+    }
   });
 });

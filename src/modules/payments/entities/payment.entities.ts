@@ -61,7 +61,14 @@ export class LedgerEntry extends BaseEntity {
   externalRef: string | null;
 }
 
-export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'payout' | 'refund' | 'grant';
+export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'payout' | 'refund' | 'grant' | 'cashout' | 'cashout_back';
+
+/**
+ * Credits come in two buckets that never mix. 'bought' credits were paid for (NGN or USDC); they,
+ * and anything won with them, can be withdrawn. 'welcome' credits (sign-up gift, admin grants) are
+ * play money. A challenge runs on one bucket only, set when it's created.
+ */
+export type CreditBucket = 'bought' | 'welcome';
 
 /**
  * Welcome credits: play money for credit challenges. Never withdrawable, sendable or mixed with
@@ -78,6 +85,9 @@ export class CreditEntry extends BaseEntity {
 
   @Column({ type: 'varchar', length: 12 })
   kind: CreditKind;
+
+  @Column({ type: 'varchar', length: 8, default: 'welcome' })
+  bucket: CreditBucket;
 
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
   amount: bigint;
@@ -180,7 +190,7 @@ export class SponsorContribution extends BaseEntity {
   @Column({ type: 'uuid', nullable: true })
   orgId: string | null;
 
-  @Column({ type: 'varchar', length: 44 })
+  @Column({ type: 'varchar', length: 64 })
   wallet: string;
 
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
@@ -247,4 +257,193 @@ export class Setting {
 
   @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
+}
+
+export type PayoutCurrency = 'NGN' | 'USDC';
+
+/**
+ * Where a member wants withdrawals sent: a Nigerian bank account or a Solana USDC address.
+ * Never edited: changing details means removing the old one and adding a new one, so the
+ * cooling-off period after a change can't be skipped.
+ */
+@Entity('payout_accounts')
+export class PayoutAccount extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  @Column({ type: 'varchar', length: 4 })
+  currency: PayoutCurrency;
+
+  @Column({ type: 'varchar', length: 12, nullable: true })
+  bankCode: string | null;
+
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  bankName: string | null;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  accountNumber: string | null;
+
+  /** As the member typed it, until name enquiry (Rubies) confirms it. */
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  accountName: string | null;
+
+  /** Set once the bank confirmed the name on the account. */
+  @Column({ type: 'boolean', default: false })
+  nameVerified: boolean;
+
+  @Column({ type: 'varchar', length: 44, nullable: true })
+  address: string | null;
+
+  /** Paystack transfer recipient for this bank account, created on the first automatic payout. */
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  recipientCode: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  removedAt: Date | null;
+}
+
+export type WithdrawalStatus = 'requested' | 'approved' | 'sending' | 'paid' | 'rejected' | 'cancelled';
+
+/**
+ * A request to cash out bought credits. The credits leave the balance (a 'cashout' entry) the
+ * moment it's made, so they can't be staked twice; a rejected or cancelled request puts them back
+ * ('cashout_back'). The rate, amount and destination are locked in when it's made.
+ * requested → approved (one admin, or two above the limit) → paid, with the bank or chain reference.
+ * With Paystack Transfers on, approved → sending (transfer started) → paid, or back to approved if
+ * the transfer fails, so it can be retried or rejected.
+ */
+@Entity('withdrawals')
+export class Withdrawal extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  @Column('uuid')
+  accountId: string;
+
+  @Column({ type: 'varchar', length: 4 })
+  currency: PayoutCurrency;
+
+  /** Credits taken, in 6-decimal units. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  credits: bigint;
+
+  /** Naira per credit for NGN; 1 for USDC. */
+  @Column({ type: 'numeric', precision: 14, scale: 2 })
+  rate: string;
+
+  /** What gets sent: kobo for NGN, USDC base units for USDC. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  payoutMinor: bigint;
+
+  /** Copy of the payout account when the request was made. */
+  @Column({ type: 'jsonb' })
+  destination: { bankCode?: string | null; bankName?: string | null; accountNumber?: string | null; accountName?: string | null; address?: string | null };
+
+  @Index()
+  @Column({ type: 'varchar', length: 10, default: 'requested' })
+  status: WithdrawalStatus;
+
+  /** Admins who approved, in order. */
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  approvals: string[];
+
+  /** How many approvals this one needs (1, or 2 above the limit). */
+  @Column({ type: 'smallint', default: 1 })
+  approvalsNeeded: number;
+
+  @Column({ type: 'uuid', nullable: true })
+  decidedById: string | null;
+
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  note: string | null;
+
+  /** Bank transfer reference or Solana signature. Unique, so one payment can't close two requests. */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  payoutRef: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  paidAt: Date | null;
+
+  /** Paystack transfers tried so far; each try gets its own reference. */
+  @Column({ type: 'smallint', default: 0 })
+  transferAttempts: number;
+}
+
+/** usdc: Solana USDC to a derived address. stellar: Stellar USDC to the treasury with a personal memo. */
+export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar';
+
+/**
+ * Where a member sends money to buy credits: their own Rubies account number (naira by bank
+ * transfer) or their own Solana deposit address (USDC). One of each per person. The USDC address
+ * is derived from DEPOSIT_SEED and `derivationIndex`; no private key is stored.
+ */
+@Entity('deposit_accounts')
+@Unique(['userId', 'provider'])
+export class DepositAccount extends BaseEntity {
+  @Column('uuid')
+  userId: string;
+
+  @Column({ type: 'varchar', length: 8 })
+  provider: DepositProvider;
+
+  /** Rubies account number, or the Solana owner address. */
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 44 })
+  address: string;
+
+  /** Rubies: bank and account name to show. USDC: the token account that receives it. */
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  bankName: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  accountName: string | null;
+
+  @Column({ type: 'varchar', length: 44, nullable: true })
+  tokenAccount: string | null;
+
+  @Column({ type: 'integer', nullable: true })
+  derivationIndex: number | null;
+
+  /** Paystack: the customer code the account number belongs to; incoming transfers name it. */
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  externalRef: string | null;
+
+  /** USDC: when money last arrived that hasn't been moved to the treasury yet. */
+  @Column({ type: 'timestamptz', nullable: true })
+  sweepDueAt: Date | null;
+}
+
+/**
+ * Money that arrived at a deposit account and was turned into bought credits, once per
+ * provider transaction (`externalId`: Rubies session id, or Solana signature + address).
+ */
+@Entity('deposits')
+@Unique(['provider', 'externalId'])
+export class Deposit extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  @Column({ type: 'varchar', length: 8 })
+  provider: DepositProvider;
+
+  @Column({ type: 'varchar', length: 140 })
+  externalId: string;
+
+  /** Kobo for naira, base units for USDC. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  amountMinor: bigint;
+
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  credits: bigint;
+
+  /** Naira per credit for Rubies; 1 for USDC. */
+  @Column({ type: 'numeric', precision: 14, scale: 2 })
+  rate: string;
+
+  /** Who sent it, as the provider reported it. For support and risk checks. */
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  sender: string | null;
 }

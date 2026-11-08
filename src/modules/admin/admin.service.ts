@@ -1,6 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { PublicKey } from '@solana/web3.js';
 import { Brackets, In, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { ADMIN_ROLES, type AdminRole } from '../../common/auth.js';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
@@ -14,7 +13,7 @@ import { person } from '../challenges/views.js';
 import { Dispute } from '../disputes/entities/dispute.entity.js';
 import { Organization } from '../organizations/entities/organization.entities.js';
 import { CreditEntry, LedgerEntry, Purchase, SponsorContribution } from '../payments/entities/payment.entities.js';
-import { SolanaService } from '../payments/solana/solana.service.js';
+import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { RiskFlag, RiskSignal } from '../risk/entities/risk.entities.js';
 import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.js';
@@ -41,7 +40,7 @@ export class AdminService {
     @InjectRepository(SponsorContribution) private readonly sponsorRows: Repository<SponsorContribution>,
     @InjectRepository(CreditEntry) private readonly creditRows: Repository<CreditEntry>,
     @InjectRepository(Purchase) private readonly purchaseRows: Repository<Purchase>,
-    private readonly solana: SolanaService,
+    private readonly chain: EscrowChain,
     private readonly risk: RiskService,
     private readonly settings: SettingsService,
     private readonly audit: AuditService,
@@ -265,10 +264,10 @@ export class AdminService {
    * forfeits straight to the treasury wallet when a challenge settles; nobody here can move it.
    */
   async treasury() {
-    const wallet = this.solana.treasury ?? null;
+    const wallet = this.chain.treasuryAddress;
     const [config, usdc] = await Promise.all([
-      this.solana.fetchConfig().catch(() => null),
-      wallet ? this.solana.tokenAccountBalance(this.solana.ata(wallet)) : Promise.resolve(null),
+      this.chain.fetchConfig().catch(() => null),
+      wallet ? this.chain.usdcBalance(wallet).catch(() => null) : Promise.resolve(null),
     ]);
     const settled = await this.challenges.find({ where: { status: 'ended', platformRevenue: Not(IsNull()) }, order: { settledAt: 'DESC' } });
     const join = (c: Challenge) => c.platformJoinFees ?? 0n;
@@ -297,19 +296,20 @@ export class AdminService {
       return { month: m.label, joinFees: toUsd(sum(inMonth, join)), forfeitShare: toUsd(sum(inMonth, total) - sum(inMonth, join)) };
     });
 
-    const explorer = (a: string) => `https://explorer.solana.com/address/${a}${this.solana.cluster === 'mainnet-beta' ? '' : `?cluster=${this.solana.cluster}`}`;
+    const explorer = (a: string) => this.chain.explorerAddress(a);
     const fees = await this.settings.fees();
     const liquidity = await this.liquidity(explorer);
     return {
       liquidity,
-      cluster: this.solana.cluster,
-      wallet: wallet ? { address: wallet.toBase58(), explorer: explorer(wallet.toBase58()), usdc: usdc === null ? null : toUsd(usdc) } : null,
+      cluster: this.chain.network,
+      chain: this.chain.kind,
+      wallet: wallet ? { address: wallet, explorer: explorer(wallet), usdc: usdc === null ? null : toUsd(usdc) } : null,
       // The program only pays the treasury it has on record; the API's setting must match it.
       program: config
         ? {
-            treasury: config.treasury.toBase58(),
-            matches: wallet ? config.treasury.equals(wallet) : false,
-            admin: config.admin.toBase58(),
+            treasury: config.treasury,
+            matches: wallet ? config.treasury === wallet : false,
+            admin: config.admin,
             joinPercent: config.joinFeeBps / 100,
             platformSharePercent: config.feeBps / 100,
             paused: config.paused,
@@ -343,16 +343,17 @@ export class AdminService {
    * must cover them. Also flags card payments that need a manual check.
    */
   private async liquidity(explorer: (a: string) => string) {
-    const platform = this.solana.platform?.publicKey ?? null;
+    const platform = this.chain.platformAddress;
     const [usdc, sol, held, purchases] = await Promise.all([
-      platform ? this.solana.tokenAccountBalance(this.solana.ata(platform)).catch(() => null) : Promise.resolve(null),
-      platform ? this.solana.connection.getBalance(platform).catch(() => null) : Promise.resolve(null),
+      platform ? this.chain.usdcBalance(platform).catch(() => null) : Promise.resolve(null),
+      platform ? this.chain.nativeBalance(platform).catch(() => null) : Promise.resolve(null),
       this.sponsorRows.createQueryBuilder('s').select('COALESCE(SUM(s.fee), 0)', 'sum').addSelect('COUNT(*)', 'n').where("s.fee_status = 'held'").getRawOne<{ sum: string; n: string }>(),
       this.purchaseRows.createQueryBuilder('p').select('p.status', 'status').addSelect('COUNT(*)', 'n').where("p.status IN ('pending', 'mismatch')").groupBy('p.status').getRawMany<{ status: string; n: string }>(),
     ]);
     const owed = BigInt(held?.sum ?? '0');
     return {
-      platformWallet: platform ? { address: platform.toBase58(), explorer: explorer(platform.toBase58()), usdc: usdc === null ? null : toUsd(usdc), sol: sol === null ? null : sol / 1e9 } : null,
+      // `sol` is the chain's native coin: SOL on Solana, XLM on Stellar (`native` says which).
+      platformWallet: platform ? { address: platform, explorer: explorer(platform), usdc: usdc === null ? null : toUsd(usdc), sol, native: this.chain.kind === 'stellar' ? 'XLM' : 'SOL' } : null,
       sponsorFeesHeld: { amount: toUsd(owed), count: Number(held?.n ?? 0) },
       /** null when the balance couldn't be read. */
       covered: usdc === null ? null : usdc >= owed,
@@ -489,7 +490,7 @@ export class AdminService {
         const parts = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'completed', 'failed', 'refunded']) });
         const owedStakes = parts.filter((p) => !p.claimed).reduce((s, p) => s + (p.settled ? p.claimable : p.stake), 0n);
         const expected = c.status === 'ended' ? owedStakes : owedStakes + c.sponsorPool;
-        const onChain = await this.solana.tokenAccountBalance(new PublicKey(c.vaultPda!));
+        const onChain = await this.chain.escrowBalance(c.challengePda!, c.vaultPda!);
         const openDisputes = await this.disputes.countBy({ challengeId: c.id, status: In(['new', 'in_review', 'waiting_on_user']) });
         const finishers = parts.filter((p) => p.completed).length;
         const settlement =
@@ -525,7 +526,7 @@ export class AdminService {
         ...alerts.map((a) => ({ id: a.id, at: a.createdAt.toISOString(), kind: a.kind.replace(/_/g, ' '), detail: a.detail, amount: 0, severity: a.weight >= 30 ? 'High' : a.weight >= 15 ? 'Medium' : 'Low', signature: null })),
         ...large.filter((l) => -l.amount >= 1000n * USDC).map((l) => ({ id: l.id, at: l.createdAt.toISOString(), kind: 'Large sponsor deposit', detail: `${toUsd(-l.amount)} USDC sponsored`, amount: toUsd(-l.amount), severity: 'Low', signature: l.signature })),
       ].sort((a, b) => b.at.localeCompare(a.at)),
-      program: { id: this.solana.program.programId.toBase58(), cluster: this.solana.cluster, adminCanWithdraw: false },
+      program: { id: this.chain.contractId, cluster: this.chain.network, chain: this.chain.kind, adminCanWithdraw: false },
     };
   }
 

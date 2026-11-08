@@ -2,13 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { PublicKey } from '@solana/web3.js';
 import { In, LessThan, LessThanOrEqual, Repository, type EntityManager } from 'typeorm';
 import { Events, type ChallengeEvent, type ParticipantEvent } from '../../common/events.js';
 import { completed, distribute, duelOutcome, forfeit, isDuel, penalty } from '../../common/settlement-math.js';
 import { CreditsService } from '../credits/credits.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { SolanaService } from '../payments/solana/solana.service.js';
+import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { FeedItem } from '../community/entities/community.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { Verification } from '../verification/entities/verification.entities.js';
@@ -33,7 +32,7 @@ export class LifecycleService {
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly participation: ParticipationService,
     private readonly verification: VerificationService,
-    private readonly solana: SolanaService,
+    private readonly chain: EscrowChain,
     private readonly notifications: NotificationsService,
     private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
@@ -126,7 +125,7 @@ export class LifecycleService {
           for (const { p, pen } of results.filter((r) => r.done)) {
             const payout = p.stake - pen + d.rewardPerFinisher;
             await m.update(Participant, { id: p.id }, { claimable: payout, claimed: true });
-            if (payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id, m);
+            if (payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id, m, c.creditPool);
           }
         }
         await m.update(Challenge, { id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: finishers, rewardPerFinisher: d.rewardPerFinisher });
@@ -149,7 +148,7 @@ export class LifecycleService {
     const score = (p: Participant) => (c.mode === 'days' ? p.verifiedCount : p.progress);
     const pay = async (p: Participant, payout: bigint, won: boolean) => {
       await m.update(Participant, { id: p.id }, { settled: true, completed: won, penalty: p.stake > payout ? p.stake - payout : 0n, status: won ? 'completed' : 'failed', claimable: payout, claimed: true });
-      if (c.currency === 'credits' && payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id, m);
+      if (c.currency === 'credits' && payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id, m, c.creditPool);
     };
     let winner: Participant | null = null;
     if (ps.length === 1) {
@@ -178,10 +177,10 @@ export class LifecycleService {
         continue;
       }
       if (c.onChain && p.wallet && c.challengePda) {
-        const onChain = await this.solana.fetchParticipant(new PublicKey(c.challengePda), new PublicKey(p.wallet)).catch(() => null);
+        const onChain = await this.chain.fetchParticipant(c.challengePda, p.wallet).catch(() => null);
         if (onChain) {
-          p.stake = BigInt(onChain.stake.toString());
-          p.joinFee = BigInt(onChain.joinFee.toString());
+          p.stake = onChain.stake;
+          p.joinFee = onChain.joinFee;
           await this.participation.activate(c, p, null);
           continue;
         }

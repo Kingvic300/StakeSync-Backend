@@ -20,6 +20,7 @@ export class RentService {
   private readonly log = new Logger('Rent');
   private readonly drip: number;
   private readonly perDay: number;
+  private readonly stellar: boolean;
 
   constructor(
     @InjectRepository(Wallet) private readonly wallets: Repository<Wallet>,
@@ -28,9 +29,12 @@ export class RentService {
   ) {
     this.drip = config.get<number>('solana.rentDripLamports') ?? 3_000_000;
     this.perDay = config.get<number>('solana.rentDripsPerDay') ?? 3;
+    this.stellar = config.get('chain') === 'stellar';
   }
 
   async ensure(wallet: Wallet) {
+    // Stellar has no per-account rent for joining: the platform pays every fee.
+    if (this.stellar) return;
     const balance = await this.solana.solBalance(new PublicKey(wallet.address));
     if (balance >= MIN_LAMPORTS) return;
     const today = new Date().toISOString().slice(0, 10);

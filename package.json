@@ -39,6 +39,7 @@
     "@nestjs/websockets": "^12.1.2",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
+    "@stellar/stellar-sdk": "17.3.0",
     "bs58": "^6.0.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",

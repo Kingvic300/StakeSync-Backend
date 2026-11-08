@@ -36,7 +36,7 @@ describe('Confirming a sponsorship', () => {
     const ledger = { createQueryBuilder: () => insert };
     const solana = {
       confirmExternal: vi.fn(async () => true),
-      verifyUsdcTransfer: vi.fn(async () => opts.transferOk ?? true),
+      verifySponsor: vi.fn(async () => opts.transferOk ?? true),
       fetchChallenge: vi.fn(async () => null),
     };
     const worker = { recordSponsorFee: vi.fn() };
@@ -52,8 +52,8 @@ describe('Confirming a sponsorship', () => {
     const { svc, rows, solana, worker } = setup();
     expect(await svc.confirmSponsor('s1', 'SIG1', 'u1')).toEqual({ status: 'sponsored' });
     expect(rows.get('s1')!.status).toBe('confirmed');
-    expect((solana.verifyUsdcTransfer.mock.calls[0] as unknown[])[2]).toMatchObject({ toBase58: expect.any(Function) });
-    expect(String((solana.verifyUsdcTransfer.mock.calls[0] as unknown as [unknown, unknown, { toBase58(): string }])[2].toBase58())).toBe(pda);
+    // Checked against this challenge's escrow, from this sponsor's wallet, for the full amount.
+    expect(solana.verifySponsor.mock.calls[0]).toEqual(['SIG1', sponsorWallet, pda, '', 50_000_000n]);
     expect(worker.recordSponsorFee).toHaveBeenCalledTimes(1);
   });
 

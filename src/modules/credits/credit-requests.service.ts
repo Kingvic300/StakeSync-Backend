@@ -144,7 +144,7 @@ export class CreditRequestsService {
       const res = await m.update(CreditRequest, { id, status: 'pending' }, { status, granted, decidedById: adminId, decisionNote: note.trim(), decidedAt: new Date() });
       if (!res.affected) throw new AppError('already_decided', 'Another admin already decided this request.', HttpStatus.CONFLICT);
       if (granted) {
-        await m.createQueryBuilder().insert().into(CreditEntry).values({ userId: r.userId, challengeId: null, kind: 'grant', amount: granted, ref: `grant:${id}` }).orIgnore().execute();
+        await m.createQueryBuilder().insert().into(CreditEntry).values({ userId: r.userId, challengeId: null, kind: 'grant', bucket: 'welcome', amount: granted, ref: `grant:${id}` }).orIgnore().execute();
       }
     });
 

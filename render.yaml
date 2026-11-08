@@ -77,6 +77,9 @@ services:
         sync: false
       - key: TREASURY_WALLET
         sync: false
+      # Buy credits with USDC on Stellar (treasury multisig + per-person memo). Read-only: no secret.
+      - key: STELLAR_DEPOSIT_ACCOUNT
+        value: GCBTZNFG23ZGMFRFQFAS3ZZD4C4767GFBHZG7XBAR3OE5PZOECED2YGX
       - key: PLATFORM_SECRET_KEY
         sync: false
       - key: VERIFIER_SECRET_KEY

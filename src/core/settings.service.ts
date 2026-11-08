@@ -28,12 +28,36 @@ export interface PlatformFees {
   orgSponsorBps?: number;
 }
 
+/**
+ * What one credit is worth in naira when it's withdrawn. Set by a Super admin; until it's set,
+ * naira withdrawals stay closed. Deposits use their own price (CREDIT_PRICE), and the gap between
+ * the two covers conversion when someone takes out a different currency than they put in.
+ * USDC is always 1 credit = 1 USDC.
+ */
+export interface CreditRates {
+  ngnPerCreditSell: number | null;
+  /** Naira per credit when buying by bank transfer. Null: CREDIT_PRICE (if Paystack charges NGN). */
+  ngnPerCreditBuy?: number | null;
+}
+
+export interface WithdrawalLimits {
+  minUsd: number;
+  /** Per person, across all their requests in the last 24 hours. */
+  dailyMaxUsd: number;
+  /** At or above this, a second admin has to approve too. */
+  dualApprovalUsd: number;
+  /** New payout details wait this long before money can go to them. */
+  cooldownHours: number;
+}
+
 const DEFAULTS: Record<string, unknown> = {
   penalty_structures: DEFAULT_STRUCTURES,
   /** Platform fees in bps (100 = 1%). Must match the on-chain Config; fixed per challenge at creation. */
   fees: { forfeitBps: 6000, joinBps: 200, orgSponsorBps: 500 },
   banner: null,
   limits: { maxStakeUsd: 500, maxSponsorUsd: 100_000, maxParticipants: 10_000, maxDurationDays: 128 },
+  rates: { ngnPerCreditSell: null, ngnPerCreditBuy: null } satisfies CreditRates,
+  withdrawal_limits: { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 200, cooldownHours: 24 } satisfies WithdrawalLimits,
 };
 
 @Injectable()
@@ -62,6 +86,14 @@ export class SettingsService {
 
   structures() {
     return this.get<PenaltyStructure[]>('penalty_structures');
+  }
+
+  rates() {
+    return this.get<CreditRates>('rates');
+  }
+
+  withdrawalLimits() {
+    return this.get<WithdrawalLimits>('withdrawal_limits');
   }
 
   limits() {

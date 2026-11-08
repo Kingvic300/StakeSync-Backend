@@ -190,7 +190,7 @@ export class Wallet extends BaseEntity {
   user?: Relation<User>;
 
   @Index({ unique: true })
-  @Column({ type: 'varchar', length: 44 })
+  @Column({ type: 'varchar', length: 64 })
   address: string;
 
   /**
@@ -210,7 +210,7 @@ export class Wallet extends BaseEntity {
 
   /** Address that first funded this wallet with SOL, a Sybil signal (PRD §11). */
   @Index()
-  @Column({ type: 'varchar', length: 44, nullable: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
   fundedBy: string | null;
 
   /** SOL rent top-ups sent to this wallet today (capped), and the day they count for. */

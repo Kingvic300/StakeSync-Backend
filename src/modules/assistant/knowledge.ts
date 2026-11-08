@@ -28,7 +28,7 @@ const comingSoon = (f: KnowledgeFacts) =>
 - A wallet is only needed to buy credits once that opens. Joining a credit challenge never reads or charges your wallet.
 - Asking for more credits: Wallet → Ask for credits. Pick $25, $50 or $100 and say in a sentence what they're for. A person (an admin) approves or declines it, usually within a day, and you get a notification; they may grant less than asked. One request can be open at a time, up to 3 requests in 30 days, and you need a confirmed email.
 - Leaving a challenge: open the challenge → Leave challenge. Your whole stake is forfeited (it goes to the challenge's forfeit pool) and the joining fee isn't returned, however your days went so far. Checks stop at once, you stay listed as not finished, and you can't rejoin. It can't be undone. Leaving USDC challenges isn't available yet; no-stake challenges can be left any time with nothing lost.
-- Only credits you bought can be cashed out to a bank account, and that's coming soon too. Welcome credits and anything you win stay credits. Credits can't be sent to other people.
+- Credits come in two kinds that never mix: welcome credits (free, play money) and bought credits. Each credit challenge takes one kind only, chosen by the host. Buy credits from Wallet → Buy credits: by bank transfer to your own account number (naira) or by card. Bought credits, and anything you win with them, can be withdrawn from Wallet → Withdraw to a Nigerian bank account in your name, in naira. USDC top-ups and withdrawals are coming soon. New payout details wait 24 hours first. The Stake-Sync team checks and sends each withdrawal, usually within a working day, and you can cancel until it's approved. Each way of paying shows as soon as it's switched on. Welcome credits and what you win with them stay credits. Credits can't be sent to other people.
 `;
 
 export const knowledge = (f: KnowledgeFacts) => `
@@ -68,7 +68,7 @@ Signed in:
 1. Sign up with email (confirm it from the email we send) or Google.
 2. Onboarding asks whether you've used a crypto wallet before. New to crypto: we set up a balance (an embedded wallet) for you behind the scenes. Already have one: connect Phantom, Solflare or Backpack.
 3. Onboarding also offers to connect the accounts you use (GitHub, LeetCode, Duolingo…). It's optional: you can skip and connect later, only when a challenge needs it.
-4. Every new account gets ${f.welcomeCredits} welcome credits: play money for credit challenges only. They can't be withdrawn and winnings in credit challenges stay credits. Credit challenges need no wallet signature and use the same fees as money challenges, paid in credits (see Fees).
+4. Every new account gets ${f.welcomeCredits} welcome credits: play money for credit challenges only. They can't be withdrawn, they only work in welcome-credit challenges, and winnings there stay welcome credits. Credit challenges need no wallet signature and use the same fees as money challenges, paid in credits (see Fees).
 ${comingSoon(f)}
 
 # Money: USDC on Solana only

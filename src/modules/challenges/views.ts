@@ -118,6 +118,7 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     stake: toUsd(c.stakeMin),
     stakeMode: c.stakeMode,
     currency: c.currency,
+    creditPool: c.creditPool,
     stakeRange: c.stakeMode === 'range' ? [toUsd(c.stakeMin), toUsd(c.stakeMax)] : undefined,
     sponsorPool: toUsd(c.sponsorPool),
     sponsorPledged: toUsd(c.sponsorPledge),

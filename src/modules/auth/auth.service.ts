@@ -5,6 +5,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
 import { IsNull, Repository } from 'typeorm';
 import {
@@ -331,15 +333,18 @@ export class AuthService {
 
   /** Message a wallet signs to prove ownership. Used for sign-in and for linking. */
   async walletNonce(address: string, purpose: 'login' | 'link', userId: string | null) {
-    try {
-      new PublicKey(address);
-    } catch {
-      throw new AppError('invalid_wallet', "That doesn't look like a Solana wallet address.");
+    const stellar = StrKey.isValidEd25519PublicKey(address);
+    if (!stellar) {
+      try {
+        new PublicKey(address);
+      } catch {
+        throw new AppError('invalid_wallet', "That doesn't look like a Solana or Stellar wallet address.");
+      }
     }
     const nonce = randomToken(16);
     // Names the site and expires, so a signature can't be replayed elsewhere or later (SIWS style).
     const domain = new URL(this.config.get<string>('appUrl') ?? 'https://usestakesync.xyz').host;
-    const message = `${domain} wants you to ${purpose === 'login' ? 'sign in with' : 'link'} this Solana wallet:\n${address}\n\nThis costs nothing and doesn't approve any payment.\n\nURI: https://${domain}\nNonce: ${nonce}\nIssued At: ${new Date().toISOString()}\nExpiration Time: ${new Date(Date.now() + 10 * MINUTE).toISOString()}`;
+    const message = `${domain} wants you to ${purpose === 'login' ? 'sign in with' : 'link'} this ${stellar ? 'Stellar' : 'Solana'} wallet:\n${address}\n\nThis costs nothing and doesn't approve any payment.\n\nURI: https://${domain}\nNonce: ${nonce}\nIssued At: ${new Date().toISOString()}\nExpiration Time: ${new Date(Date.now() + 10 * MINUTE).toISOString()}`;
     await this.token('wallet_nonce', userId, 10 * MINUTE, { address, message, purpose }, nonce);
     return { message, nonce };
   }
@@ -353,7 +358,7 @@ export class AuthService {
     }
     let ok = false;
     try {
-      ok = verifyEd25519(new PublicKey(address).toBytes(), new TextEncoder().encode(d.message), bs58.decode(signature));
+      ok = StrKey.isValidEd25519PublicKey(address) ? verifyStellar(address, d.message, bs58.decode(signature)) : verifyEd25519(new PublicKey(address).toBytes(), new TextEncoder().encode(d.message), bs58.decode(signature));
     } catch {
       ok = false;
     }
@@ -605,4 +610,16 @@ export class AuthService {
     }
     return t;
   }
+}
+
+/**
+ * A Stellar wallet's signature over the sign-in message. Wallets sign the SEP-53 form, a hash of
+ * "Stellar Signed Message:\n" plus the message; some sign the message bytes as they are. Both prove
+ * the same key signed the same one-time message.
+ */
+function verifyStellar(address: string, message: string, signature: Uint8Array) {
+  const key = Keypair.fromPublicKey(address);
+  const sig = Buffer.from(signature);
+  const sep53 = createHash('sha256').update(Buffer.concat([Buffer.from('Stellar Signed Message:\n'), Buffer.from(message)])).digest();
+  return key.verify(sep53, sig) || key.verify(Buffer.from(message), sig);
 }

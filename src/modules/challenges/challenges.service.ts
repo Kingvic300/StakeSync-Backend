@@ -171,9 +171,11 @@ export class ChallengesService {
     // Health data is read by the mobile app, which isn't out yet.
     if (dto.providers.includes('health') && !healthEnabled()) throw new AppError('provider_off', 'Step and distance checks need the Stake-Sync mobile app, which is coming soon. Pick another way to check progress.');
     const credits = dto.currency === 'credits';
+    // Bought credits are real money: they get the same caps and checks as USDC stakes.
+    const bought = credits && dto.creditPool === 'bought';
     if (credits && dto.stakeMode === 'none') throw new AppError('invalid_stake', 'Credit challenges need a stake. Set one, or choose no stake without credits.');
     // Members confirm each other's days, so the money on the line stays small.
-    if (!credits && dto.providers.includes('friends') && stakeMax > FRIEND_CHECK_MAX_STAKE * USDC) {
+    if ((!credits || bought) && dto.providers.includes('friends') && stakeMax > FRIEND_CHECK_MAX_STAKE * USDC) {
       throw new AppError('invalid_stake', `Challenges checked by friends can have a stake of up to $${FRIEND_CHECK_MAX_STAKE}.`);
     }
     const pledge = toUnits(dto.pool ?? 0);
@@ -218,6 +220,7 @@ export class ChallengesService {
       stakeMin,
       stakeMax,
       currency: credits ? 'credits' : 'usd',
+      creditPool: bought ? 'bought' : 'welcome',
       sponsorPledge: pledge,
       mode: dto.mode,
       durationDays: dto.duration,
@@ -237,7 +240,7 @@ export class ChallengesService {
       endsAt: new Date(startsAt.getTime() + dto.duration * DAY * 1000),
       timezone: tz,
       difficulty: dto.difficulty ?? (dto.duration <= 14 ? 'Hard' : 'Steady'),
-      verificationLevel: levelFor(credits ? 0 : Number(stakeMax / USDC), Number(pledge / USDC)),
+      verificationLevel: levelFor(credits && !bought ? 0 : Number(stakeMax / USDC), Number(pledge / USDC)),
       forfeitsToFinishers: dto.forfeits ?? true,
       chatEnabled: dto.chat ?? true,
       // Credits follow the same fee model as USDC (joining fee + platform share of forfeits).
@@ -629,7 +632,7 @@ export class ChallengesService {
         // A pending join only took credits if its stake entry exists.
         if (p.status === 'pending' && !(await this.credits.staked(`stake:${p.id}`))) continue;
         // Stake and joining fee both come back, as with the escrow.
-        if (p.stake + p.joinFee > 0n) await this.credits.add(p.userId, 'refund', p.stake + p.joinFee, `refund:${p.id}`, c.id);
+        if (p.stake + p.joinFee > 0n) await this.credits.add(p.userId, 'refund', p.stake + p.joinFee, `refund:${p.id}`, c.id, undefined, c.creditPool);
         await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
       }
     }

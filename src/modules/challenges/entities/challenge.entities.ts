@@ -1,4 +1,5 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, type Relation, Unique } from 'typeorm';
+import type { CreditBucket } from '../../payments/entities/payment.entities.js';
 import { BaseEntity } from '../../../common/base.entity.js';
 import { bigintColumn } from '../../../common/money.js';
 
@@ -204,6 +205,10 @@ export class Challenge extends BaseEntity {
   @Column({ type: 'varchar', length: 8, default: 'usd' })
   currency: StakeCurrency;
 
+  /** Credit challenges only: which credits it takes. Bought-credit winnings can be withdrawn. */
+  @Column({ type: 'varchar', length: 8, default: 'welcome' })
+  creditPool: CreditBucket;
+
   /** Confirmed sponsor deposits (mirrors the on-chain pool). */
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
   sponsorPool: bigint;
@@ -312,10 +317,10 @@ export class Challenge extends BaseEntity {
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, nullable: true })
   chainId: bigint | null;
 
-  @Column({ type: 'varchar', length: 44, nullable: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
   challengePda: string | null;
 
-  @Column({ type: 'varchar', length: 44, nullable: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
   vaultPda: string | null;
 
   @Column({ type: 'varchar', length: 100, nullable: true })
@@ -375,7 +380,7 @@ export class Participant extends BaseEntity {
   @Column('uuid')
   userId: string;
 
-  @Column({ type: 'varchar', length: 44, nullable: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
   wallet: string | null;
 
   @Column({ type: 'varchar', length: 10, nullable: true })
@@ -397,7 +402,7 @@ export class Participant extends BaseEntity {
   @Column({ type: 'timestamptz' })
   acceptedAt: Date;
 
-  @Column({ type: 'varchar', length: 44, nullable: true })
+  @Column({ type: 'varchar', length: 100, nullable: true })
   participantPda: string | null;
 
   @Column({ type: 'varchar', length: 100, nullable: true })

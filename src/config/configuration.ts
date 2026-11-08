@@ -67,6 +67,25 @@ export default () => ({
     github: { clientId: process.env.GITHUB_CLIENT_ID, clientSecret: process.env.GITHUB_CLIENT_SECRET },
     wakatime: { clientId: process.env.WAKATIME_CLIENT_ID, clientSecret: process.env.WAKATIME_CLIENT_SECRET },
   },
+  /** Which chain this API's escrow runs on. One API per chain, like devnet and mainnet. */
+  chain: (process.env.CHAIN === 'stellar' ? 'stellar' : 'solana') as 'solana' | 'stellar',
+  stellar: {
+    network: process.env.STELLAR_NETWORK === 'testnet' ? 'testnet' : 'mainnet',
+    passphrase: process.env.STELLAR_NETWORK === 'testnet' ? 'Test SDF Network ; September 2015' : 'Public Global Stellar Network ; September 2015',
+    rpcUrl: process.env.STELLAR_RPC_URL || (process.env.STELLAR_NETWORK === 'testnet' ? 'https://soroban-testnet.stellar.org' : 'https://mainnet.sorobanrpc.com'),
+    /** Stake-Sync escrow contract (StakeSync-SmartContract/stellar). */
+    contractId: process.env.STELLAR_CONTRACT_ID || 'CDQL7OSOOU3AEWAZS2B5GFBNY5B3FUIXB3UXV2VR6V75QJ76TJHQVPTO',
+    /** Circle USDC's Stellar Asset Contract. */
+    usdcSac: process.env.STELLAR_USDC_SAC || 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+    /** Pays every network fee and creates escrows. Keep XLM in it. */
+    platformSecret: process.env.STELLAR_PLATFORM_SECRET,
+    verifierSecret: process.env.STELLAR_VERIFIER_SECRET,
+    treasury: process.env.STELLAR_TREASURY,
+    /** Bid per transaction, in stroops. The default 100 is often too low on mainnet. */
+    inclusionFee: num(process.env.STELLAR_INCLUSION_FEE, 1_000),
+    /** Most the platform pays to send one wallet transaction, in stroops (0.5 XLM; normal ones cost about 0.01). */
+    maxFeeStroops: num(process.env.STELLAR_MAX_FEE_STROOPS, 5_000_000),
+  },
   solana: {
     cluster: process.env.SOLANA_CLUSTER || 'mainnet-beta',
     rpcUrl: process.env.SOLANA_RPC_URL || (process.env.SOLANA_CLUSTER === 'devnet' ? 'https://api.devnet.solana.com' : 'https://api.mainnet-beta.solana.com'),

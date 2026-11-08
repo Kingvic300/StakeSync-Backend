@@ -3,7 +3,6 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { PublicKey, type TransactionInstruction } from '@solana/web3.js';
 import { randomInt } from 'node:crypto';
 import { In, IsNull, Not, Repository } from 'typeorm';
 import { Events, type ChallengeEvent, type MoneyEvent, type ParticipantEvent } from '../../common/events.js';
@@ -15,17 +14,16 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { Verification } from '../verification/entities/verification.entities.js';
 import { VerificationService } from '../verification/verification.service.js';
 import { LedgerEntry, SponsorContribution } from './entities/payment.entities.js';
-import { programErrorCode, SolanaService, type Outcome } from './solana/solana.service.js';
+import { EscrowChain, type ChainOp, type Outcome } from './chain/escrow-chain.js';
 import { errMsg } from '../../common/errors.js';
 
 const HOUR = 3600_000;
 /** Misses wait this long before going on-chain, so an outage declared soon after can still protect them. */
 const MISS_HOLD = 6 * HOUR;
 const BATCH = 6;
-const ERR = { AlreadyRecorded: 6014, PeriodProtected: 6015, PeriodNotOver: 6013, NotOpen: 6006, AlreadySettled: 6024, NotDisputed: 6021 };
 
 /**
- * Everything the backend does on Solana on its own: creating escrows, writing verification results
+ * Everything the backend does on-chain (Solana or Stellar) on its own: creating escrows, writing verification results
  * with the verifier key, resolving disputes, cancelling, and cranking settlement (PRD §17, §27).
  */
 @Injectable()
@@ -41,7 +39,7 @@ export class ChainWorkerService {
     @InjectRepository(Dispute) private readonly disputes: Repository<Dispute>,
     @InjectRepository(LedgerEntry) private readonly ledger: Repository<LedgerEntry>,
     @InjectRepository(SponsorContribution) private readonly sponsors: Repository<SponsorContribution>,
-    private readonly solana: SolanaService,
+    private readonly chain: EscrowChain,
     private readonly verification: VerificationService,
     private readonly notifications: NotificationsService,
     private readonly events: EventEmitter2,
@@ -52,7 +50,7 @@ export class ChainWorkerService {
 
   /** One run of each job at a time. */
   private async once(name: string, fn: () => Promise<void>) {
-    if (!this.enabled || !this.solana.ready || this.busy.has(name)) return;
+    if (!this.enabled || !this.chain.ready || this.busy.has(name)) return;
     this.busy.add(name);
     try {
       await fn();
@@ -78,14 +76,11 @@ export class ChainWorkerService {
         if (c.startsAt.getTime() < Date.now() + 10 * 60_000) continue; // lifecycle expires it
         const id = c.chainId ?? BigInt(Date.now()) * 1000n + BigInt(randomInt(1000));
         if (!c.chainId) await this.challenges.update({ id: c.id }, { chainId: id });
-        const creator = this.solana.platform!.publicKey;
-        const pda = this.solana.pdas.challenge(creator, id);
         try {
           // Idempotent: a previous attempt may have landed.
-          const existing = await this.solana.fetchChallenge(pda);
-          let sig = c.createSig;
-          if (!existing) {
-            const ix = await this.solana.createChallengeIx(id, {
+          const made = await this.chain.createChallenge(
+            id,
+            {
               rulesHash: Buffer.from(c.rulesHash, 'hex'),
               stakeMin: c.stakeMin,
               stakeMax: c.stakeMax,
@@ -100,17 +95,19 @@ export class ChainWorkerService {
               freezePeriods: c.freezePeriods,
               maxParticipants: c.participantLimit ?? 0,
               forfeitsToFinishers: c.forfeitsToFinishers,
-            });
-            sig = await this.solana.send([ix]);
-          }
-          const onChain = await this.solana.fetchChallenge(pda);
+            },
+            c.createSig,
+            (sig) => this.challenges.update({ id: c.id }, { createSig: sig }).then(() => undefined),
+          );
+          if ('pendingSig' in made) continue; // an earlier attempt may still land; check next tick
+          const onChain = await this.chain.fetchChallenge(made.ref);
           await this.challenges.update(
             { id: c.id, status: 'pending_chain' },
             {
               status: 'open',
-              challengePda: pda.toBase58(),
-              vaultPda: this.solana.pdas.vault(pda).toBase58(),
-              createSig: sig,
+              challengePda: made.ref,
+              vaultPda: made.vault,
+              createSig: made.sig,
               // The program's copy of the fees is what applies; keep ours identical.
               feeBps: onChain?.feeBps ?? c.feeBps,
               joinFeeBps: onChain?.joinFeeBps ?? c.joinFeeBps,
@@ -129,7 +126,7 @@ export class ChainWorkerService {
   @Cron(CronExpression.EVERY_MINUTE)
   recordResults() {
     return this.once('record', async () => {
-      if (!this.solana.verifier) return;
+      if (!this.chain.hasVerifier) return;
       const rows = await this.verifications.find({ where: { chainStatus: 'queued' }, order: { decidedAt: 'ASC' }, take: 120 });
       if (!rows.length) return;
       const challenges = await this.challenges.findBy({ id: In([...new Set(rows.map((r) => r.challengeId))]) });
@@ -147,11 +144,11 @@ export class ChainWorkerService {
         for (let i = 0; i < mine.length; i += BATCH) {
           const batch = mine.slice(i, i + BATCH);
           const ixs = await Promise.all(
-            batch.map((r) => this.solana.recordPeriodIx(new PublicKey(c.challengePda!), new PublicKey(parts.find((p) => p.id === r.participantId)!.wallet!), r.period, r.chainOutcome as Outcome)),
+            batch.map((r) => this.chain.recordPeriodOp(c.challengePda!, parts.find((p) => p.id === r.participantId)!.wallet!, r.period, r.chainOutcome as Outcome)),
           );
           await this.verifications.update({ id: In(batch.map((r) => r.id)) }, { chainStatus: 'sent' });
           try {
-            const sig = await this.solana.send(ixs, [this.solana.verifier]);
+            const sig = await this.chain.send(ixs, { verifier: true });
             await this.verifications.update({ id: In(batch.map((r) => r.id)) }, { chainStatus: 'confirmed', chainSig: sig, chainError: null });
           } catch {
             // One bad entry fails the whole transaction: retry each on its own.
@@ -162,13 +159,14 @@ export class ChainWorkerService {
     });
   }
 
-  private async recordOne(c: Challenge, p: Participant, r: Verification, ix: TransactionInstruction) {
+  private async recordOne(c: Challenge, p: Participant, r: Verification, ix: ChainOp) {
     try {
-      const sig = await this.solana.send([ix], [this.solana.verifier!]);
+      const sig = await this.chain.send([ix], { verifier: true });
       await this.verifications.update({ id: r.id }, { chainStatus: 'confirmed', chainSig: sig, chainError: null });
     } catch (e) {
-      const code = programErrorCode(e);
-      const chainP = await this.solana.fetchParticipant(new PublicKey(c.challengePda!), new PublicKey(p.wallet!)).catch(() => null);
+      const code = this.chain.errorCode(e);
+      const ERR = this.chain.errors;
+      const chainP = await this.chain.fetchParticipant(c.challengePda!, p.wallet!).catch(() => null);
       if (code === ERR.AlreadyRecorded && chainP) {
         await this.verifications.update({ id: r.id }, { chainStatus: 'confirmed', chainError: 'already on chain' });
       } else if (code === ERR.PeriodProtected) {
@@ -190,17 +188,17 @@ export class ChainWorkerService {
   @Cron(CronExpression.EVERY_MINUTE)
   resolveDisputes() {
     return this.once('disputes', async () => {
-      if (!this.solana.verifier) return;
+      if (!this.chain.hasVerifier) return;
       const list = await this.disputes.findBy({ chainResolveStatus: 'queued' });
       for (const d of list) {
         const c = await this.challenges.findOneByOrFail({ id: d.challengeId });
         const p = await this.participants.findOneByOrFail({ id: d.participantId });
         try {
-          const ix = await this.solana.resolveDisputeIx(new PublicKey(c.challengePda!), new PublicKey(p.wallet!), d.period, d.status === 'approved');
-          const sig = await this.solana.send([ix], [this.solana.verifier]);
+          const ix = await this.chain.resolveDisputeOp(c.challengePda!, p.wallet!, d.period, d.status === 'approved');
+          const sig = await this.chain.send([ix], { verifier: true });
           await this.disputes.update({ id: d.id }, { chainResolveStatus: 'confirmed', chainResolveSig: sig });
         } catch (e) {
-          if (programErrorCode(e) === ERR.NotDisputed) {
+          if (this.chain.errorCode(e) === this.chain.errors.NotDisputed) {
             await this.disputes.update({ id: d.id }, { chainResolveStatus: 'confirmed' });
           } else {
             this.log.warn(`resolve dispute ${d.id} failed: ${errMsg(e)}`);
@@ -220,10 +218,9 @@ export class ChainWorkerService {
   /** An edited challenge's old escrow: cancel it so nobody can join under the old rules. */
   @OnEvent('challenge.escrow_replaced', { async: true })
   async onEscrowReplaced(e: { challengeId: string; oldEscrow: string }) {
-    const pda = new PublicKey(e.oldEscrow);
     try {
-      const chain = await this.solana.fetchChallenge(pda);
-      if (chain?.status.open) await this.solana.send([await this.solana.cancelIx(pda)]);
+      const chain = await this.chain.fetchChallenge(e.oldEscrow);
+      if (chain?.status === 'open') await this.chain.send([await this.chain.cancelOp(e.oldEscrow)]);
     } catch (err) {
       this.log.warn(`cancelling replaced escrow ${e.oldEscrow} failed: ${errMsg(err)}`);
     }
@@ -240,11 +237,11 @@ export class ChainWorkerService {
   private async cancelOnChain(challengeId: string) {
     const c = await this.challenges.findOneByOrFail({ id: challengeId });
     if (!c.challengePda) return;
-    const pda = new PublicKey(c.challengePda);
-    const chain = await this.solana.fetchChallenge(pda);
-    if (chain?.status.open) {
+    const pda = c.challengePda;
+    const chain = await this.chain.fetchChallenge(pda);
+    if (chain?.status === 'open') {
       try {
-        await this.solana.send([await this.solana.cancelIx(pda)]);
+        await this.chain.send([await this.chain.cancelOp(pda)]);
       } catch (e) {
         this.log.warn(`cancel ${c.slug} failed: ${errMsg(e)}`);
         return;
@@ -279,28 +276,28 @@ export class ChainWorkerService {
   }
 
   private async settleChallenge(c: Challenge) {
-    const pda = new PublicKey(c.challengePda!);
-    let chain = await this.solana.fetchChallenge(pda);
+    const pda = c.challengePda!;
+    let chain = await this.chain.fetchChallenge(pda);
     if (!chain) return;
     if (chain.openDisputes > 0) return;
-    if (chain.status.open) {
+    if (chain.status === 'open') {
       const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'failed']), settled: false });
       const unsettled: Participant[] = [];
       for (const p of ps) {
-        const cp = await this.solana.fetchParticipant(pda, new PublicKey(p.wallet!));
+        const cp = await this.chain.fetchParticipant(pda, p.wallet!);
         if (cp && !cp.settled) unsettled.push(p);
       }
       for (let i = 0; i < unsettled.length; i += BATCH) {
-        const ixs = await Promise.all(unsettled.slice(i, i + BATCH).map((p) => this.solana.settleParticipantIx(pda, new PublicKey(p.wallet!))));
+        const ixs = await Promise.all(unsettled.slice(i, i + BATCH).map((p) => this.chain.settleParticipantOp(pda, p.wallet!)));
         try {
-          await this.solana.send(ixs);
+          await this.chain.send(ixs);
         } catch (e) {
-          if (programErrorCode(e) !== ERR.AlreadySettled) throw e;
+          if (this.chain.errorCode(e) !== this.chain.errors.AlreadySettled) throw e;
         }
       }
-      chain = (await this.solana.fetchChallenge(pda))!;
+      chain = (await this.chain.fetchChallenge(pda))!;
       if (chain.settledCount < chain.participantCount) return; // someone not in our DB; next tick
-      await this.solana.send(await this.solana.finalizeIxs(pda));
+      await this.chain.send(await this.chain.finalizeOps(pda));
     }
     await this.finalizeLocal(c);
   }
@@ -309,15 +306,15 @@ export class ChainWorkerService {
   private async finalizeLocal(c: Challenge) {
     const fresh = await this.challenges.findOneByOrFail({ id: c.id });
     if (fresh.status === 'ended') return;
-    const pda = new PublicKey(c.challengePda!);
-    const chain = (await this.solana.fetchChallenge(pda))!;
-    if (!chain.status.settled) return;
-    const reward = BigInt(chain.rewardPerFinisher.toString());
+    const pda = c.challengePda!;
+    const chain = (await this.chain.fetchChallenge(pda))!;
+    if (chain.status !== 'settled') return;
+    const reward = chain.rewardPerFinisher;
     const ps = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'failed']), settled: false });
     for (const p of ps) {
-      const cp = await this.solana.fetchParticipant(pda, new PublicKey(p.wallet!));
+      const cp = await this.chain.fetchParticipant(pda, p.wallet!);
       if (!cp) continue;
-      const pen = BigInt(cp.penalty.toString());
+      const pen = cp.penalty;
       const claimable = cp.completed ? p.stake - pen + reward : 0n;
       await this.participants.update({ id: p.id }, { settled: true, completed: cp.completed, penalty: pen, claimable, status: cp.completed ? 'completed' : 'failed' });
       this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
@@ -330,8 +327,8 @@ export class ChainWorkerService {
         rewardPerFinisher: reward,
         finisherCount: chain.finisherCount,
         // What the program sent to the treasury, for the admin Treasury page.
-        platformRevenue: BigInt(chain.treasuryAmount.toString()),
-        platformJoinFees: BigInt(chain.joinFees.toString()),
+        platformRevenue: chain.treasuryAmount,
+        platformJoinFees: chain.joinFees,
       },
     );
     this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
@@ -352,8 +349,8 @@ export class ChainWorkerService {
    */
   async recordSponsorFee(s: SponsorContribution, signature: string) {
     if (s.fee <= 0n || s.feeStatus !== 'none') return;
-    const platform = this.solana.requirePlatform().publicKey;
-    if (!(await this.solana.verifyUsdcTransfer(signature, new PublicKey(s.wallet), platform, s.fee))) {
+    const platform = this.chain.platformAddress;
+    if (!platform || !(await this.chain.verifyTransfer(signature, s.wallet, platform, s.fee))) {
       this.log.warn(`sponsorship ${s.id}: fee not found in ${signature}`);
       return;
     }
@@ -381,13 +378,12 @@ export class ChainWorkerService {
   /** Cancelled: each fee goes back to the wallet it came from. Ended: fees go to the treasury. */
   private async releaseSponsorFees(c: Pick<Challenge, 'id' | 'status'>) {
     const held = await this.sponsors.findBy({ challengeId: c.id, feeStatus: 'held' });
-    const platform = this.solana.requirePlatform().publicKey;
     for (const s of held) {
       const refund = c.status === 'cancelled';
-      const to = refund ? new PublicKey(s.wallet) : this.solana.treasury;
+      const to = refund ? s.wallet : this.chain.treasuryAddress;
       if (!to) return; // no treasury configured; stays held
       try {
-        const sig = await this.solana.send(this.solana.usdcTransferIxs(platform, to, s.fee, platform));
+        const sig = await this.chain.platformTransfer(to, s.fee);
         await this.sponsors.update({ id: s.id, feeStatus: 'held' }, { feeStatus: refund ? 'refunded' : 'paid' });
         if (refund) {
           await this.ledger

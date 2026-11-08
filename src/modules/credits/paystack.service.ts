@@ -21,6 +21,20 @@ const BASE = 'https://api.paystack.co';
 export const MIN_PURCHASE = 1;
 export const MAX_PURCHASE = 500;
 
+/** Webhook events handed to the deposits and withdrawals services (each reads the details back from Paystack). */
+export const PAYSTACK_ACCOUNT_CHARGE = 'paystack.account_charge';
+export const PAYSTACK_TRANSFER = 'paystack.transfer';
+
+/**
+ * Per-member account numbers (Dedicated Virtual Accounts) and automatic payouts (Transfers) need a
+ * registered business on Paystack. Each has its own switch, off by default.
+ */
+/** The HTTP status Paystack itself answered with, when a call was refused (0 if it never answered). */
+export const upstreamStatus = (e: unknown) => (e instanceof AppError && typeof e.details?.upstream === 'number' ? e.details.upstream : 0);
+
+export const paystackAccountsEnabled = () => paystackEnabled() && process.env.PAYSTACK_DVA_ENABLED === 'true';
+export const paystackTransfersEnabled = () => paystackEnabled() && process.env.PAYSTACK_TRANSFERS_ENABLED === 'true';
+
 /** Card top-ups are live only with a key and PAYSTACK_ENABLED=true; otherwise the apps show "Coming soon". */
 export const paystackEnabled = () => Boolean(process.env.PAYSTACK_SECRET_KEY) && process.env.PAYSTACK_ENABLED === 'true';
 
@@ -87,7 +101,8 @@ export class PaystackService {
     return key;
   }
 
-  private async call<T>(path: string, init: RequestInit = {}) {
+  /** Calls Paystack's API with the secret key. Also used for account numbers, bank lookups and transfers. */
+  async call<T>(path: string, init: RequestInit = {}) {
     let res: Response;
     try {
       res = await fetch(`${BASE}${path}`, {
@@ -102,7 +117,7 @@ export class PaystackService {
     const body = (await res.json().catch(() => null)) as { status?: boolean; message?: string; data?: T } | null;
     if (!res.ok || !body?.status) {
       this.log.warn(`${path}: ${res.status} ${body?.message ?? ''}`);
-      throw new AppError('payment_failed', body?.message ?? 'The payment provider refused this request.', HttpStatus.BAD_GATEWAY);
+      throw new AppError('payment_failed', body?.message ?? 'The payment provider refused this request.', HttpStatus.BAD_GATEWAY, { upstream: res.status });
     }
     return body.data as T;
   }
@@ -205,7 +220,7 @@ export class PaystackService {
     await this.data.transaction(async (m) => {
       // Only one settlement wins; a replayed webhook or a second tab finds it already paid.
       const res = await m.update(Purchase, { id: purchase.id, status: 'pending' }, { status: 'paid', paidMinor: paid, settledAt: new Date() });
-      if (res.affected) await this.credits.add(purchase.userId, 'purchase', purchase.credits, `paystack:${reference}`, null, m);
+      if (res.affected) await this.credits.add(purchase.userId, 'purchase', purchase.credits, `paystack:${reference}`, null, m, 'bought');
     });
     return { status: 'success' as const, credits: toUsd(purchase.credits) };
   }
@@ -220,21 +235,26 @@ export class PaystackService {
       this.logs.security('paystack_bad_signature', 'Paystack webhook with an invalid signature', {}, {}, 'error');
       throw new AppError('bad_signature', 'Invalid signature.', HttpStatus.UNAUTHORIZED);
     }
-    let event: { event?: string; data?: { reference?: string } };
+    let event: { event?: string; data?: { reference?: string; channel?: string } };
     try {
       event = JSON.parse(raw.toString('utf8')) as typeof event;
     } catch {
       return { received: true };
     }
     const reference = event.data?.reference;
-    if (event.event === 'charge.success' && reference) {
-      try {
-        await this.settle(reference);
-      } catch (e) {
-        const status = e instanceof HttpException ? e.getStatus() : 500;
-        this.log.warn(`webhook ${reference}: ${errMsg(e)}`);
-        if (status >= 500) throw e;
+    if (!reference) return { received: true };
+    try {
+      if (event.event === 'charge.success') {
+        // A card checkout we started, or a bank transfer into someone's own account number.
+        if (await this.purchases.findOneBy({ reference })) await this.settle(reference);
+        else if (event.data?.channel === 'dedicated_nuban') await this.events?.emitAsync(PAYSTACK_ACCOUNT_CHARGE, { reference });
+      } else if (event.event === 'transfer.success' || event.event === 'transfer.failed' || event.event === 'transfer.reversed') {
+        await this.events?.emitAsync(PAYSTACK_TRANSFER, { reference });
       }
+    } catch (e) {
+      const status = e instanceof HttpException ? e.getStatus() : 500;
+      this.log.warn(`webhook ${event.event} ${reference}: ${errMsg(e)}`);
+      if (status >= 500) throw e;
     }
     return { received: true };
   }

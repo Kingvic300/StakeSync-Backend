@@ -116,6 +116,11 @@ export class CreateChallengeDto {
   @IsIn(['usd', 'credits'])
   currency?: 'usd' | 'credits';
 
+  /** Credit challenges: 'welcome' (play money, the default) or 'bought' (winnings can be withdrawn). Never mixed. */
+  @IsOptional()
+  @IsIn(['welcome', 'bought'])
+  creditPool?: 'welcome' | 'bought';
+
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

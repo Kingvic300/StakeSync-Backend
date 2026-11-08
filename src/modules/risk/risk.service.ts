@@ -2,11 +2,13 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
+import { StrKey } from '@stellar/stellar-sdk';
 import { In, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { AppError } from '../../common/errors.js';
 import { Events, type LinkedEvent, type UserEvent, type WalletLinkedEvent } from '../../common/events.js';
 import type { VerificationLevel } from '../challenges/entities/challenge.entities.js';
 import { Participant } from '../challenges/entities/challenge.entities.js';
+import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.js';
 import { RiskFlag, RiskSignal, type SignalKind } from './entities/risk.entities.js';
@@ -58,6 +60,7 @@ export class RiskService {
     @InjectRepository(ConnectedAccount) private readonly connections: Repository<ConnectedAccount>,
     @InjectRepository(Participant) private readonly participants: Repository<Participant>,
     private readonly solana: SolanaService,
+    private readonly chain: EscrowChain,
   ) {}
 
   async score(userId: string) {
@@ -162,7 +165,7 @@ export class RiskService {
     // who controls them.
     if (e.kind !== 'external') return;
     const funder = await this.firstFunder(e.address).catch(() => null);
-    if (!funder || funder === this.solana.platform?.publicKey.toBase58()) return;
+    if (!funder || funder === this.solana.platform?.publicKey.toBase58() || funder === this.chain.platformAddress) return;
     await this.wallets.update({ address: e.address }, { fundedBy: funder });
     const siblings = await this.wallets.find({ where: { fundedBy: funder, address: Not(e.address) }, take: 25 });
     const others = siblings.filter((w) => w.userId !== e.userId);
@@ -185,6 +188,7 @@ export class RiskService {
 
   /** The address that sent this wallet its first SOL, from its oldest transactions. */
   private async firstFunder(address: string) {
+    if (StrKey.isValidEd25519PublicKey(address)) return this.stellarFunder(address);
     const conn = this.solana.connection;
     const key = new PublicKey(address);
     let before: string | undefined;
@@ -203,5 +207,15 @@ export class RiskService {
       if (p?.type === 'transfer' && p.info?.destination === address && p.info.source) return p.info.source;
     }
     return null;
+  }
+
+  /** The account that created this Stellar account (its first operation), from Horizon. */
+  private async stellarFunder(address: string) {
+    const horizon = process.env.STELLAR_HORIZON_URL || (process.env.STELLAR_NETWORK === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org');
+    const res = await fetch(`${horizon}/accounts/${address}/operations?order=asc&limit=1`, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { _embedded?: { records?: { type?: string; funder?: string; account?: string }[] } };
+    const first = body._embedded?.records?.[0];
+    return first?.type === 'create_account' && first.account === address ? (first.funder ?? null) : null;
   }
 }

@@ -5,7 +5,7 @@ import { DataSource, LessThan, Repository, type EntityManager } from 'typeorm';
 import { AppError } from '../../common/errors.js';
 import { Events, type CreditsLowEvent, type UserEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
-import { CreditEntry, type CreditKind } from '../payments/entities/payment.entities.js';
+import { CreditEntry, type CreditBucket, type CreditKind } from '../payments/entities/payment.entities.js';
 
 /** Every new account starts with this much, in dollars, to stake on credit challenges. */
 export const WELCOME_CREDITS = 100;
@@ -21,11 +21,14 @@ export const CREDIT_LABEL: Record<CreditKind, string> = {
   payout: 'Credits returned',
   refund: 'Credits refunded',
   grant: 'Credits granted',
+  cashout: 'Withdrawal',
+  cashout_back: 'Withdrawal returned',
 };
 
 /**
- * Welcome credits: play money that only credit challenges accept. They never touch the escrow,
- * so they can't be withdrawn, sent or cashed out, and anything won with them stays credits.
+ * Credits, in two buckets that never mix (see CreditBucket). Welcome credits are play money: they
+ * can't be withdrawn, and anything won with them stays welcome credits. Bought credits, and
+ * anything won with them, can be withdrawn. A credit challenge takes one bucket only.
  * Credit challenges follow the same fee model as USDC ones: a joining fee on top of the stake,
  * and the platform share of forfeits is removed at settlement.
  */
@@ -42,45 +45,68 @@ export class CreditsService {
     await this.add(e.userId, 'welcome', toUnits(WELCOME_CREDITS), `welcome:${e.userId}`);
   }
 
-  async balance(userId: string, manager: EntityManager = this.entries.manager) {
-    const r = await manager
-      .createQueryBuilder(CreditEntry, 'e')
-      .select('COALESCE(SUM(e.amount), 0)', 'sum')
-      .where('e.user_id = :userId', { userId })
-      .getRawOne<{ sum: string }>();
+  /** Total credits, or one bucket's. */
+  async balance(userId: string, manager: EntityManager = this.entries.manager, bucket?: CreditBucket) {
+    const qb = manager.createQueryBuilder(CreditEntry, 'e').select('COALESCE(SUM(e.amount), 0)', 'sum').where('e.user_id = :userId', { userId });
+    if (bucket) qb.andWhere('e.bucket = :bucket', { bucket });
+    const r = await qb.getRawOne<{ sum: string }>();
     return BigInt(r?.sum ?? '0');
+  }
+
+  /** Both buckets at once. */
+  async balances(userId: string) {
+    const rows = await this.entries
+      .createQueryBuilder('e')
+      .select('e.bucket', 'bucket')
+      .addSelect('COALESCE(SUM(e.amount), 0)', 'sum')
+      .where('e.user_id = :userId', { userId })
+      .groupBy('e.bucket')
+      .getRawMany<{ bucket: CreditBucket; sum: string }>();
+    const of = (b: CreditBucket) => BigInt(rows.find((r) => r.bucket === b)?.sum ?? '0');
+    return { bought: of('bought'), welcome: of('welcome') };
   }
 
   /**
    * Idempotent: a ref that's already recorded is left alone. Pass `manager` to write inside a
    * caller's transaction, so the entry commits or rolls back with the rest of the settlement.
    */
-  async add(userId: string, kind: CreditKind, amount: bigint, ref: string, challengeId: string | null = null, manager: EntityManager = this.entries.manager) {
-    await manager.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind, amount, ref }).orIgnore().execute();
+  async add(
+    userId: string,
+    kind: CreditKind,
+    amount: bigint,
+    ref: string,
+    challengeId: string | null = null,
+    manager: EntityManager = this.entries.manager,
+    bucket: CreditBucket = 'welcome',
+  ) {
+    await manager.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind, amount, ref, bucket }).orIgnore().execute();
   }
 
   /**
    * Takes a stake plus its joining fee from the balance, as two entries in one transaction.
    * Spends are serialised per person, so two joins at once can't use the same credits; repeating
-   * a ref takes nothing more. `feeRef` must be unique per join, like `ref`.
+   * a ref takes nothing more. `feeRef` must be unique per join, like `ref`. Only the challenge's
+   * bucket counts: welcome credits can't pay into a bought-credit challenge, or the other way round.
    */
-  async stake(userId: string, amount: bigint, ref: string, challengeId: string, fee = 0n, feeRef = `fee:${ref}`) {
+  async stake(userId: string, amount: bigint, ref: string, challengeId: string, fee = 0n, feeRef = `fee:${ref}`, bucket: CreditBucket = 'welcome') {
     const low = toUnits(LOW_CREDITS);
     const left = await this.data.transaction(async (m) => {
       await m.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`credits:${userId}`]);
       const done = await m.findOneBy(CreditEntry, { ref });
       if (done) return;
-      const balance = await this.balance(userId, m);
+      const balance = await this.balance(userId, m, bucket);
       if (balance < amount + fee) {
         const feeNote = fee > 0n ? ` You need $${toUsd(amount + fee).toFixed(2)}: the $${toUsd(amount).toFixed(2)} stake plus the $${toUsd(fee).toFixed(2)} joining fee.` : '';
-        throw new AppError('insufficient_credits', `You have $${toUsd(balance).toFixed(2)} in credits.${feeNote} Choose a smaller stake.`, HttpStatus.PAYMENT_REQUIRED, {
+        const which = bucket === 'bought' ? 'bought credits (welcome credits can’t be used here)' : 'welcome credits (bought credits can’t be used here)';
+        throw new AppError('insufficient_credits', `This challenge takes ${which}. You have $${toUsd(balance).toFixed(2)}.${feeNote} Choose a smaller stake.`, HttpStatus.PAYMENT_REQUIRED, {
           balance: toUsd(balance),
           stake: toUsd(amount),
           fee: toUsd(fee),
+          bucket,
         });
       }
-      await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'staked', amount: -amount, ref }).execute();
-      if (fee > 0n) await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'join_fee', amount: -fee, ref: feeRef }).execute();
+      await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'staked', amount: -amount, ref, bucket }).execute();
+      if (fee > 0n) await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'join_fee', amount: -fee, ref: feeRef, bucket }).execute();
       // Only when this stake is what crossed the line, so it isn't repeated on every join.
       const after = balance - amount - fee;
       return balance >= low && after < low ? after : null;
@@ -89,18 +115,12 @@ export class CreditsService {
   }
 
   /**
-   * Credits that could be cashed out: only what was bought, and never more than the balance.
-   * Welcome credits and winnings stay credits. (Cash-out itself opens with card top-ups.)
+   * Credits that can be withdrawn: the bought bucket, which includes winnings from bought-credit
+   * challenges. Withdrawals already asked for have left it. Welcome credits never count.
    */
-  async cashable(userId: string, balance?: bigint) {
-    const r = await this.entries
-      .createQueryBuilder('e')
-      .select('COALESCE(SUM(e.amount), 0)', 'sum')
-      .where("e.user_id = :userId AND e.kind = 'purchase'", { userId })
-      .getRawOne<{ sum: string }>();
-    const bought = BigInt(r?.sum ?? '0');
-    const have = balance ?? (await this.balance(userId));
-    return bought < have ? (bought > 0n ? bought : 0n) : have > 0n ? have : 0n;
+  async cashable(userId: string, manager: EntityManager = this.entries.manager) {
+    const bought = await this.balance(userId, manager, 'bought');
+    return bought > 0n ? bought : 0n;
   }
 
   staked(ref: string) {

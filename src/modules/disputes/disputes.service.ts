@@ -2,7 +2,6 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { PublicKey } from '@solana/web3.js';
 import { In, LessThan, Repository } from 'typeorm';
 import { openImage } from '../../common/images.js';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
@@ -18,7 +17,7 @@ import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { chainFailure } from '../payments/solana/chain-errors.js';
-import { SolanaService } from '../payments/solana/solana.service.js';
+import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { User } from '../users/entities/user.entities.js';
 import { ProofSubmission, Verification } from '../verification/entities/verification.entities.js';
 import { VerificationService } from '../verification/verification.service.js';
@@ -52,7 +51,7 @@ export class DisputesService {
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly challengesService: ChallengesService,
     private readonly verification: VerificationService,
-    private readonly solana: SolanaService,
+    private readonly chain: EscrowChain,
     private readonly storage: StorageService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
@@ -106,8 +105,7 @@ export class DisputesService {
 
     // The on-chain hold, signed by the person's wallet.
     if (c.onChain && p.wallet) {
-      const ix = await this.solana.openDisputeIx(new PublicKey(c.challengePda!), new PublicKey(p.wallet), period);
-      return { dispute: this.userView(d, c), status: 'needs_signature' as const, ...(await this.solana.buildForWallet([ix])) };
+      return { dispute: this.userView(d, c), status: 'needs_signature' as const, ...(await this.chain.openDisputeTx(c.challengePda!, p.wallet, period)) };
     }
     await this.activate(d.id);
     return { dispute: this.userView(await this.disputes.findOneByOrFail({ id: d.id }), c), status: 'opened' as const };
@@ -117,7 +115,7 @@ export class DisputesService {
     const d = await this.disputes.findOneBy({ id, userId });
     if (!d) throw notFound('dispute');
     try {
-      await this.solana.confirmExternal(signature);
+      await this.chain.confirmExternal(signature);
     } catch (e) {
       throw chainFailure(e);
     }

@@ -10,10 +10,14 @@ import {
   ChainEvent,
   CreditEntry,
   CreditRequest,
+  Deposit,
+  DepositAccount,
   LedgerEntry,
+  PayoutAccount,
   Purchase,
   Setting,
   SponsorContribution,
+  Withdrawal,
 } from '../modules/payments/entities/payment.entities.js';
 import { Achievement, ReputationRecord } from '../modules/reputation/entities/reputation.entities.js';
 import { BlockedIp } from '../core/security/blocked-ip.entity.js';
@@ -44,6 +48,10 @@ export const ENTITIES = [
   CreditEntry,
   CreditRequest,
   Purchase,
+  PayoutAccount,
+  Withdrawal,
+  Deposit,
+  DepositAccount,
   SponsorContribution,
   ChainEvent,
   Setting,
