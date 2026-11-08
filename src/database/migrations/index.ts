@@ -26,6 +26,7 @@ import { Deposits1794400000000 } from './1794400000000-Deposits.js';
 import { PaystackAccountsAndTransfers1794500000000 } from './1794500000000-PaystackAccountsAndTransfers.js';
 import { StellarAddresses1794600000000 } from './1794600000000-StellarAddresses.js';
 import { StellarDeposits1794700000000 } from './1794700000000-StellarDeposits.js';
+import { StellarPayouts1794800000000 } from './1794800000000-StellarPayouts.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -55,4 +56,5 @@ export const MIGRATIONS = [
   PaystackAccountsAndTransfers1794500000000,
   StellarAddresses1794600000000,
   StellarDeposits1794700000000,
+  StellarPayouts1794800000000,
 ];

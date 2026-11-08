@@ -292,8 +292,12 @@ export class PayoutAccount extends BaseEntity {
   @Column({ type: 'boolean', default: false })
   nameVerified: boolean;
 
-  @Column({ type: 'varchar', length: 44, nullable: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
   address: string | null;
+
+  /** Stellar memo for exchange addresses that need one. */
+  @Column({ type: 'varchar', length: 28, nullable: true })
+  memo: string | null;
 
   /** Paystack transfer recipient for this bank account, created on the first automatic payout. */
   @Column({ type: 'varchar', length: 60, nullable: true })
@@ -339,7 +343,7 @@ export class Withdrawal extends BaseEntity {
 
   /** Copy of the payout account when the request was made. */
   @Column({ type: 'jsonb' })
-  destination: { bankCode?: string | null; bankName?: string | null; accountNumber?: string | null; accountName?: string | null; address?: string | null };
+  destination: { bankCode?: string | null; bankName?: string | null; accountNumber?: string | null; accountName?: string | null; address?: string | null; memo?: string | null };
 
   @Index()
   @Column({ type: 'varchar', length: 10, default: 'requested' })

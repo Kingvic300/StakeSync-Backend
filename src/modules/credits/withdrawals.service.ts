@@ -3,6 +3,8 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PublicKey } from '@solana/web3.js';
+import { StrKey } from '@stellar/stellar-sdk';
+import { stellarDepositsEnabled } from './stellar-deposits.js';
 import { DataSource, In, IsNull, LessThan, QueryFailedError, Repository } from 'typeorm';
 import { AppError, notFound } from '../../common/errors.js';
 import { toUnits, toUsd, USDC } from '../../common/money.js';
@@ -17,10 +19,11 @@ import { PAYSTACK_TRANSFER, paystackEnabled, PaystackService, paystackTransfersE
 import { RubiesService, rubiesEnabled } from './rubies.service.js';
 
 /**
- * USDC payouts are off until the platform wallet has SOL for fees: set USDC_PAYOUTS_ENABLED=true.
+ * USDC payouts go out on Stellar, from the treasury, sent by the team like bank payouts. They're on
+ * once Stellar deposits are (STELLAR_DEPOSIT_ACCOUNT); USDC_PAYOUTS_ENABLED=true/false overrides.
  * Naira (bank) payouts work either way.
  */
-export const usdcPayoutsEnabled = () => process.env.USDC_PAYOUTS_ENABLED === 'true';
+export const usdcPayoutsEnabled = () => (process.env.USDC_PAYOUTS_ENABLED ? process.env.USDC_PAYOUTS_ENABLED === 'true' : stellarDepositsEnabled());
 const USDC_OFF = 'USDC withdrawals are coming soon. Withdraw to a Nigerian bank account for now.';
 
 /** Payout accounts a person can keep at once. */
@@ -34,6 +37,21 @@ export interface NewPayoutAccount {
   accountNumber?: string;
   accountName?: string;
   address?: string;
+  /** Stellar memo, for exchange deposit addresses that need one. */
+  memo?: string;
+}
+
+/** A Stellar account address (G…). Contract and muxed addresses can't take a plain USDC payment. */
+export function isStellarAddress(a: string) {
+  return StrKey.isValidEd25519PublicKey(a);
+}
+
+/** An exchange's memo: a number (ID memo) or up to 28 bytes of text. Empty means none. */
+export function cleanMemo(m: string | undefined) {
+  const memo = (m ?? '').trim();
+  if (!memo) return null;
+  if (/^\d{1,19}$/.test(memo) && BigInt(memo) <= 18446744073709551615n) return memo;
+  return Buffer.byteLength(memo) <= 28 && /^[\x20-\x7e]+$/.test(memo) ? memo : undefined;
 }
 
 /** Kobo for NGN at `ngnPerCredit`, or USDC base units 1:1. Rounds down, so we never send more than the credits are worth. */
@@ -122,8 +140,10 @@ export class WithdrawalsService {
     } else {
       if (!usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
       const address = (dto.address ?? '').trim();
-      if (!isSolanaAddress(address)) throw new AppError('invalid_address', 'That isn’t a Solana address. Copy it again from your wallet, on the Solana network.');
-      row = { currency: 'USDC', address };
+      if (!isStellarAddress(address)) throw new AppError('invalid_address', 'That isn’t a Stellar address. It starts with G and is 56 characters. Copy it again from your exchange or wallet, on the Stellar network.');
+      const memo = cleanMemo(dto.memo);
+      if (memo === undefined) throw new AppError('invalid_memo', 'That memo isn’t valid. Use the number or short text your exchange shows (up to 28 characters).');
+      row = { currency: 'USDC', address, memo };
     }
     const saved = await this.accounts.save(this.accounts.create({ ...row, userId }));
     const limits = await this.settings.withdrawalLimits();
@@ -193,7 +213,7 @@ export class WithdrawalsService {
           credits,
           rate: payout.rate,
           payoutMinor: payout.payoutMinor,
-          destination: { bankCode: account.bankCode, bankName: account.bankName, accountNumber: account.accountNumber, accountName: account.accountName, address: account.address },
+          destination: { bankCode: account.bankCode, bankName: account.bankName, accountNumber: account.accountNumber, accountName: account.accountName, address: account.address, memo: account.memo },
           approvalsNeeded,
         }),
       );
@@ -382,7 +402,7 @@ export class WithdrawalsService {
     return { status: done ? 'approved' : 'requested', approvals: approvals.length, approvalsNeeded: w.approvalsNeeded };
   }
 
-  /** After the money left the bank or the treasury wallet. `reference` is the bank reference or Solana signature. */
+  /** After the money left the bank or the treasury wallet. `reference` is the bank reference or Stellar transaction hash. */
   async markPaid(adminId: string, id: string, reference: string) {
     const ref = reference.trim();
     const w = await this.withdrawals.findOneBy({ id });
@@ -445,7 +465,7 @@ export class WithdrawalsService {
 
   private destinationText(w: Withdrawal) {
     const d = w.destination;
-    return w.currency === 'NGN' ? `${d.bankName} ••••${(d.accountNumber ?? '').slice(-4)}` : `${(d.address ?? '').slice(0, 4)}…${(d.address ?? '').slice(-4)}`;
+    return w.currency === 'NGN' ? `${d.bankName} ••••${(d.accountNumber ?? '').slice(-4)}` : `${(d.address ?? '').slice(0, 4)}…${(d.address ?? '').slice(-4)}${d.memo ? ` (memo ${d.memo})` : ''}`;
   }
 
   private accountView(a: PayoutAccount, cooldownHours: number) {
@@ -453,7 +473,7 @@ export class WithdrawalsService {
     return {
       id: a.id,
       currency: a.currency,
-      label: a.currency === 'NGN' ? `${a.bankName} ••••${(a.accountNumber ?? '').slice(-4)}` : `${(a.address ?? '').slice(0, 4)}…${(a.address ?? '').slice(-4)}`,
+      label: a.currency === 'NGN' ? `${a.bankName} ••••${(a.accountNumber ?? '').slice(-4)}` : `${(a.address ?? '').slice(0, 4)}…${(a.address ?? '').slice(-4)}${a.memo ? ` · memo ${a.memo}` : ''}`,
       accountName: a.accountName,
       nameVerified: a.nameVerified,
       opensAt: opensAt > new Date() ? opensAt.toISOString() : null,

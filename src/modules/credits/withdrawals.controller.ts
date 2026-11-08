@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ValidateIf } from 'class-validator';
+import { IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { Admin, CurrentUser, type AuthUser } from '../../common/auth.js';
 import { AppError } from '../../common/errors.js';
 import { AuditService } from '../../core/audit.service.js';
@@ -34,8 +34,13 @@ class PayoutAccountDto {
 
   @ValidateIf((d: PayoutAccountDto) => d.currency === 'USDC')
   @IsString()
-  @Length(32, 44, { message: 'That isn’t a Solana address.' })
+  @Length(56, 56, { message: 'That isn’t a Stellar address. It starts with G and is 56 characters.' })
   address?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(28, { message: 'A memo is at most 28 characters.' })
+  memo?: string;
 }
 
 class WithdrawDto {
@@ -51,7 +56,7 @@ class WithdrawDto {
 
 class PaidDto {
   @IsString()
-  @Length(6, 100, { message: 'Paste the bank transfer reference or the Solana transaction signature.' })
+  @Length(6, 100, { message: 'Paste the bank transfer reference or the Stellar transaction hash.' })
   reference: string;
 }
 
