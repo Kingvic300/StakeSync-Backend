@@ -156,7 +156,7 @@ export class PaymentsService {
         rewardsWelcome: toUsd(rewardsWelcome),
       },
       /** How credits can be bought right now (card through Paystack when it's set up). */
-      buyCredits: this.paystack.info(),
+      buyCredits: await this.paystack.info(),
     };
   }
 

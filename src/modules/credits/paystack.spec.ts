@@ -111,3 +111,35 @@ describe('Paystack settlement against the recorded purchase (audit H4, M1)', () 
     expect(unknown.added).toHaveLength(0);
   });
 });
+
+describe('Card price follows the admin buy rate', () => {
+  const env = { ...process.env };
+  beforeEach(() => {
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test';
+    process.env.PAYSTACK_ENABLED = 'true';
+    process.env.CREDIT_PRICE = '1600';
+  });
+  afterEach(() => {
+    process.env = { ...env };
+  });
+
+  const service = (ngnPerCreditBuy: number | null) =>
+    new PaystackService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, undefined, { rates: async () => ({ ngnPerCreditBuy }) } as never);
+
+  it('charges the rate set in admin settings, the same one bank transfers use', async () => {
+    process.env.PAYSTACK_CURRENCY = 'NGN';
+    expect(await service(1500).price()).toEqual({ currency: 'NGN', perCredit: 1500, minorPerCredit: 150_000n });
+    expect(await service(1500).info()).toMatchObject({ card: true, currency: 'NGN', pricePerCredit: 1500 });
+  });
+
+  it('falls back to CREDIT_PRICE when no rate is set', async () => {
+    process.env.PAYSTACK_CURRENCY = 'NGN';
+    expect(await service(null).price()).toEqual({ currency: 'NGN', perCredit: 1600, minorPerCredit: 160_000n });
+  });
+
+  it('ignores the naira rate when Paystack charges in dollars', async () => {
+    process.env.PAYSTACK_CURRENCY = 'USD';
+    process.env.CREDIT_PRICE = '1';
+    expect(await service(1500).price()).toEqual({ currency: 'USD', perCredit: 1, minorPerCredit: 100n });
+  });
+});

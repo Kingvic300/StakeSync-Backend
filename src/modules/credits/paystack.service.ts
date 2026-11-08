@@ -9,6 +9,7 @@ import { AppError, errMsg, notFound, unavailable } from '../../common/errors.js'
 import { Events, type TamperingEvent } from '../../common/events.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { LogsService } from '../../core/logs/logs.service.js';
+import { SettingsService } from '../../core/settings.service.js';
 import { Purchase } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { CreditsService } from './credits.service.js';
@@ -93,6 +94,7 @@ export class PaystackService {
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(Purchase) private readonly purchases: Repository<Purchase>,
     @Optional() private readonly events?: EventEmitter2,
+    @Optional() private readonly settings?: SettingsService,
   ) {}
 
   private secret() {
@@ -122,10 +124,21 @@ export class PaystackService {
     return body.data as T;
   }
 
-  /** What the apps show on the Buy credits sheet. */
-  info() {
-    if (!paystackEnabled()) return { card: false as const };
+  /**
+   * What one credit costs by card. In naira, the buy rate set in admin settings wins over
+   * CREDIT_PRICE, the same rate bank transfers use, so both ways always charge the same.
+   */
+  async price() {
     const p = creditPrice();
+    if (p.currency !== 'NGN') return p;
+    const rate = (await this.settings?.rates())?.ngnPerCreditBuy;
+    return rate && Number.isFinite(rate) && rate > 0 ? { currency: p.currency, perCredit: rate, minorPerCredit: BigInt(Math.round(rate * 100)) } : p;
+  }
+
+  /** What the apps show on the Buy credits sheet. */
+  async info() {
+    if (!paystackEnabled()) return { card: false as const };
+    const p = await this.price();
     return { card: true as const, currency: p.currency, pricePerCredit: p.perCredit, min: MIN_PURCHASE, max: MAX_PURCHASE };
   }
 
@@ -137,7 +150,7 @@ export class PaystackService {
     const user = await this.users.findOneBy({ id: userId });
     if (!user) throw notFound('account');
     if (!user.email || !user.emailVerifiedAt) throw new AppError('email_required', 'Confirm your email first. Paystack sends your receipt there.', HttpStatus.FORBIDDEN);
-    const { currency, minorPerCredit } = creditPrice();
+    const { currency, minorPerCredit } = await this.price();
     const reference = `ss_${randomUUID().replace(/-/g, '')}`;
     const amountMinor = minorPerCredit * BigInt(credits);
     // Recorded before the checkout exists, so settlement compares against what we asked for.
