@@ -292,9 +292,10 @@ export class AdminService {
    */
   async treasury() {
     const wallet = this.chain.treasuryAddress;
-    const [config, usdc] = await Promise.all([
+    const [config, usdc, native] = await Promise.all([
       this.chain.fetchConfig().catch(() => null),
       wallet ? this.chain.usdcBalance(wallet).catch(() => null) : Promise.resolve(null),
+      wallet ? this.chain.nativeBalance(wallet).catch(() => null) : Promise.resolve(null),
     ]);
     const settled = await this.challenges.find({ where: { status: 'ended', platformRevenue: Not(IsNull()) }, order: { settledAt: 'DESC' } });
     const join = (c: Challenge) => c.platformJoinFees ?? 0n;
@@ -330,7 +331,8 @@ export class AdminService {
       liquidity,
       cluster: this.chain.network,
       chain: this.chain.kind,
-      wallet: wallet ? { address: wallet, explorer: explorer(wallet), usdc: usdc === null ? null : toUsd(usdc) } : null,
+      // `native` is the chain's own coin (XLM on Stellar, SOL on Solana); `coin` says which.
+      wallet: wallet ? { address: wallet, explorer: explorer(wallet), usdc: usdc === null ? null : toUsd(usdc), native, coin: this.chain.kind === 'stellar' ? 'XLM' : 'SOL' } : null,
       // The program only pays the treasury it has on record; the API's setting must match it.
       program: config
         ? {
