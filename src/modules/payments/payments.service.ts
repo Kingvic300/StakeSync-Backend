@@ -65,7 +65,20 @@ export class PaymentsService {
     const realMoney = realMoneyEnabled();
     const onChain = this.wallets
       .find({ where: { userId }, order: { primary: 'DESC', createdAt: 'ASC' } })
-      .then((ws) => Promise.all(ws.map(async (w) => ({ w, usdc: realMoney ? await this.chain.usdcBalance(w.address).catch(() => null) : null }))));
+      .then((ws) =>
+        Promise.all(
+          ws.map(async (w) => {
+            // Wallets from an older chain (Solana) can't be read on this one: no balance, flagged instead.
+            const here = this.chain.isWalletAddress(w.address);
+            const read = realMoney && here;
+            const [usdc, native] = await Promise.all([
+              read ? this.chain.usdcBalance(w.address).catch(() => null) : Promise.resolve(null),
+              read ? this.chain.nativeBalance(w.address).catch(() => null) : Promise.resolve(null),
+            ]);
+            return { w, here, usdc, native };
+          }),
+        ),
+      );
     const [balances, all, rewards, creditBalance] = await Promise.all([
       onChain,
       this.participants.find({ where: { userId, status: Not('pending') }, relations: { challenge: true } }),
@@ -93,18 +106,33 @@ export class PaymentsService {
     const primary = wallets.find((w) => w.primary) ?? wallets[0];
     // Stakes and transfers are paid from the main wallet, so that's what's available. null when
     // the chain couldn't be read, so the app says so instead of showing $0.
-    const main = primary && realMoney ? balances.find((b) => b.w.id === primary.id)!.usdc : 0n;
+    const mainRow = primary ? balances.find((b) => b.w.id === primary.id)! : null;
+    // A main wallet from another chain holds nothing usable here: 0, not "couldn't read".
+    const main = mainRow && realMoney && mainRow.here ? mainRow.usdc : 0n;
+    const coin = this.chain.kind === 'stellar' ? 'XLM' : 'SOL';
     return {
       /** False until mainnet: no USDC balance is read, and the apps show buying credits as coming soon. */
       realMoney,
       address: primary ? `${primary.address.slice(0, 4)}…${primary.address.slice(-4)}` : null,
       available: main === null ? null : toUsd(main),
+      /** The main wallet's own coin (XLM on Stellar): only for its account minimum, Stake-Sync pays fees. */
+      native: mainRow?.here && realMoney ? { coin, amount: mainRow.native } : null,
+      /** The main wallet is on another chain (an old Solana wallet): link a wallet on this chain to stake. */
+      mainWalletOtherChain: Boolean(mainRow && !mainRow.here),
       locked: toUsd(locked),
       claimable: toUsd(claimable),
       forfeited: toUsd(forfeited),
       /** Everything won on top of stakes: USDC claims plus credit winnings in both buckets. */
       lifetimeRewards: toUsd(BigInt(rewards?.sum ?? '0') + rewardsBought + rewardsWelcome),
-      wallets: balances.map(({ w, usdc }) => ({ address: w.address, kind: w.kind, primary: w.primary, usdc: usdc === null ? null : toUsd(usdc) })),
+      wallets: balances.map(({ w, here, usdc, native }) => ({
+        address: w.address,
+        kind: w.kind,
+        primary: w.primary,
+        /** Which chain the address belongs to; only this API's chain has balances. */
+        chain: here ? this.chain.kind : this.chain.kind === 'stellar' ? 'solana' : 'stellar',
+        usdc: usdc === null ? null : toUsd(usdc),
+        native: here ? { coin, amount: native } : null,
+      })),
       claims: parts
         .filter((p) => !p.claimed && p.claimable > 0n)
         .map((p) => ({
