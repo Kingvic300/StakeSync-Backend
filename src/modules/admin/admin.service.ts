@@ -510,6 +510,108 @@ export class AdminService {
     };
   }
 
+  /**
+   * Credit challenges and where each one is in settlement: running, in its dispute window, waiting
+   * on something (and what), ready, or settled in the last 14 days. Settlement itself runs every
+   * minute (LifecycleService); this only reports. Amounts are credits (1 credit = $1).
+   */
+  async creditSettlements() {
+    const recent = new Date(Date.now() - 14 * DAY);
+    const list = await this.challenges
+      .createQueryBuilder('c')
+      .where("c.currency = 'credits'")
+      .andWhere(new Brackets((w) => w.where("c.status IN ('open', 'live', 'settling')").orWhere("c.status IN ('ended', 'cancelled') AND c.updated_at > :recent", { recent })))
+      .orderBy('c.ends_at', 'ASC')
+      .take(300)
+      .getMany();
+    const now = new Date();
+    const rows = await Promise.all(
+      list.map(async (c) => {
+        const parts = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'completed', 'failed', 'refunded']) });
+        const inPot = parts.filter((p) => p.status !== 'refunded');
+        const unsettled = inPot.filter((p) => !p.settled);
+        const openDisputes = await this.disputes.countBy({ challengeId: c.id, status: In(['new', 'in_review', 'waiting_on_user']) });
+        const pendingDays = await this.verifications.countBy({ challengeId: c.id, state: In(['pending', 'unavailable', 'disputed']) });
+        // Active members still missing a final result for some day (what the settlement run waits for).
+        const decided = await this.verifications
+          .createQueryBuilder('v')
+          .select('v.participant_id', 'pid')
+          .addSelect('COUNT(*)::int', 'n')
+          .where("v.challenge_id = :id AND v.state IN ('verified', 'failed', 'excused')", { id: c.id })
+          .andWhere(c.mode === 'count' ? 'v.period = :last' : '1=1', { last: c.periodCount - 1 })
+          .groupBy('v.participant_id')
+          .getRawMany<{ pid: string; n: number }>();
+        const done = new Map(decided.map((d) => [d.pid, d.n]));
+        const missingResults = parts
+          .filter((p) => p.status === 'active')
+          .filter((p) => {
+            if (c.mode === 'count') return (done.get(p.id) ?? 0) < 1;
+            const frozen = p.freezeFrom === null ? 0 : Math.max(0, Math.min(c.freezePeriods, c.periodCount - p.freezeFrom));
+            return (done.get(p.id) ?? 0) < c.periodCount - frozen;
+          }).length;
+        const settleAt = settleAfter(c);
+        const waiting = [
+          openDisputes ? plural(openDisputes, 'open dispute') : null,
+          pendingDays ? `${plural(pendingDays, 'day')} still being checked` : null,
+          missingResults ? `${plural(missingResults, 'member')} missing a day’s result` : null,
+        ].filter((x): x is string => Boolean(x));
+        const stage =
+          c.status === 'cancelled'
+            ? 'Cancelled'
+            : c.status === 'ended'
+              ? 'Settled'
+              : c.status !== 'settling'
+                ? 'Running'
+                : now < settleAt
+                  ? 'Dispute window'
+                  : waiting.length
+                    ? 'Waiting'
+                    : 'Ready to settle';
+        const finishers = inPot.filter((p) => p.completed).length;
+        const forfeited = inPot.filter((p) => p.settled).reduce((s, p) => s + (p.completed ? p.penalty : p.stake), 0n);
+        return {
+          id: c.slug,
+          title: c.title,
+          kind: c.creditPool,
+          stage,
+          endsAt: c.endsAt.toISOString(),
+          settleAt: settleAt.toISOString(),
+          settledAt: c.settledAt?.toISOString() ?? null,
+          people: inPot.length,
+          /** Credits locked right now: unsettled stakes plus the pool until it's paid out or returned. */
+          held: toUsd(unsettled.reduce((s, p) => s + p.stake, 0n) + (c.status === 'ended' || c.status === 'cancelled' ? 0n : c.sponsorPool)),
+          stakes: toUsd(inPot.reduce((s, p) => s + p.stake, 0n)),
+          joinFees: toUsd(inPot.reduce((s, p) => s + p.joinFee, 0n)),
+          pool: toUsd(c.sponsorPool),
+          waiting,
+          result:
+            c.status === 'ended'
+              ? { finishers, returned: toUsd(inPot.filter((p) => p.completed).reduce((s, p) => s + p.stake - p.penalty, 0n)), rewardEach: toUsd(c.rewardPerFinisher ?? 0n), forfeited: toUsd(forfeited) }
+              : null,
+        };
+      }),
+    );
+    const sum = (kind: 'bought' | 'welcome', f: (r: (typeof rows)[number]) => number) => rows.filter((r) => r.kind === kind).reduce((s, r) => s + f(r), 0);
+    const signals = await this.signals.find({ where: { kind: In(['shared_funding', 'duplicate_proof', 'rapid_join_claim']), createdAt: MoreThan(new Date(Date.now() - 7 * DAY)) }, order: { createdAt: 'DESC' }, take: 50 });
+    const bigPools = await this.creditRows.find({ where: { kind: 'sponsored', createdAt: MoreThan(new Date(Date.now() - 7 * DAY)) }, order: { createdAt: 'DESC' }, take: 100 });
+    return {
+      totals: {
+        heldBought: sum('bought', (r) => r.held),
+        heldWelcome: sum('welcome', (r) => r.held),
+        pools: sum('bought', (r) => (r.stage === 'Settled' || r.stage === 'Cancelled' ? 0 : r.pool)),
+        ready: rows.filter((r) => r.stage === 'Ready to settle').length,
+        waiting: rows.filter((r) => r.stage === 'Waiting').length,
+      },
+      challenges: rows,
+      alerts: [
+        ...signals.map((a) => ({ id: a.id, at: a.createdAt.toISOString(), kind: a.kind.replace(/_/g, ' '), detail: a.detail, severity: a.weight >= 30 ? 'High' : a.weight >= 15 ? 'Medium' : 'Low' })),
+        ...bigPools
+          .filter((e) => -e.amount >= 1000n * USDC)
+          .map((e) => ({ id: e.id, at: e.createdAt.toISOString(), kind: 'Large sponsorship', detail: `${toUsd(-e.amount).toLocaleString('en')} bought credits added to a sponsor pool`, severity: 'Low' })),
+      ].sort((a, b) => b.at.localeCompare(a.at)),
+    };
+  }
+
   async escrow() {
     const list = await this.challenges.find({ where: { onChain: true, status: In(['open', 'live', 'settling', 'ended', 'cancelled']), vaultPda: Not(IsNull()) }, order: { startsAt: 'DESC' }, take: 100 });
     const challenges = await Promise.all(

@@ -432,6 +432,14 @@ export class AdminController {
     return this.health.resolve(user.id, id, dto.reason);
   }
 
+  // ---------- credits and settlements (read only) ----------
+
+  @Admin('view_finance')
+  @Get('settlements')
+  settlements() {
+    return this.admin.creditSettlements();
+  }
+
   // ---------- escrow (read only) ----------
 
   @Admin('view_finance')
