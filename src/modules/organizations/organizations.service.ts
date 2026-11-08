@@ -49,9 +49,11 @@ export class OrganizationsService {
     config: ConfigService,
   ) {
     this.adminUrl = (config.get<string>('adminUrl') ?? '').replace(/\/$/, '');
+    this.appUrl = (config.get<string>('appUrl') ?? process.env.APP_URL ?? '').replace(/\/$/, '');
   }
 
   private readonly adminUrl: string;
+  private readonly appUrl: string;
   private readonly log = new Logger('Organizations');
 
   private async bySlug(slug: string) {
@@ -484,10 +486,92 @@ export class OrganizationsService {
     const os = await this.orgs.find({ order: { createdAt: 'DESC' } });
     return Promise.all(
       os.map(async (o) => {
-        const v = await this.view(o);
-        return { name: o.name, slug: o.slug, kind: o.kind, members: v.members, challenges: v.challenges.length, sponsored: v.sponsored, plan: o.plan, verification: o.verification === 'verified' ? 'Verified' : o.verification === 'pending' ? 'Pending' : 'Rejected', applied: o.createdAt.toISOString().slice(0, 10), hue: o.hue };
+        // Viewed as an owner so private and members-only challenges count too.
+        const v = await this.view(o, undefined, 'Owner');
+        return {
+          name: o.name,
+          slug: o.slug,
+          kind: o.kind,
+          avatarUrl: o.avatarUrl,
+          website: o.website,
+          about: o.about,
+          members: v.members,
+          challenges: v.challenges.length,
+          sponsored: v.sponsored,
+          plan: o.plan,
+          verification: o.verification === 'verified' ? 'Verified' : o.verification === 'pending' ? 'Pending' : 'Rejected',
+          applied: o.createdAt.toISOString().slice(0, 10),
+          hue: o.hue,
+        };
       }),
     );
+  }
+
+  /** Everything an admin needs to judge or support an organization, in one read. */
+  async adminDetail(slug: string) {
+    const o = await this.orgs.findOneBy({ slug });
+    if (!o) throw notFound('organization');
+    const [memberRows, challenges, sponsorships, creator] = await Promise.all([
+      this.members.find({ where: { orgId: o.id }, order: { createdAt: 'ASC' }, take: 500 }),
+      this.challenges.find({ where: { orgId: o.id }, order: { startsAt: 'DESC' }, take: 200 }),
+      this.sponsors.find({ where: { orgId: o.id, status: 'confirmed' }, order: { createdAt: 'DESC' }, take: 200 }),
+      this.users.findOneBy({ id: o.createdById }),
+    ]);
+    const userIds = [...new Set([...memberRows.map((m) => m.userId), ...sponsorships.map((s) => s.sponsorUserId)])];
+    const people = userIds.length ? await this.users.findBy({ id: In(userIds) }) : [];
+    const who = (id: string) => people.find((u) => u.id === id);
+    const order: Record<string, number> = { Owner: 0, Admin: 1, Moderator: 2, Member: 3 };
+    const verification = o.verification === 'verified' ? 'Verified' : o.verification === 'pending' ? 'Pending' : 'Rejected';
+    return {
+      slug: o.slug,
+      name: o.name,
+      kind: o.kind,
+      about: o.about,
+      website: o.website,
+      avatarUrl: o.avatarUrl,
+      hue: o.hue,
+      plan: o.plan,
+      verification,
+      verificationReason: o.verificationReason,
+      createdAt: o.createdAt.toISOString(),
+      inviteCode: o.inviteCode,
+      publicUrl: this.appUrl ? `${this.appUrl}/orgs/${o.slug}` : null,
+      createdBy: creator ? { name: creator.name, handle: creator.handle, email: creator.email } : null,
+      members: memberRows
+        .map((m) => {
+          const u = who(m.userId);
+          return { name: u?.name ?? 'Unknown', handle: u?.handle ?? '', email: u?.email ?? null, hue: u?.hue ?? 250, avatarUrl: u?.avatarUrl ?? null, role: m.role, joined: m.createdAt.toISOString() };
+        })
+        .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.joined.localeCompare(b.joined)),
+      challenges: challenges.map((c) => ({
+        slug: c.slug,
+        title: c.title,
+        status: c.status,
+        privacy: c.privacy,
+        currency: c.currency,
+        creditPool: c.currency === 'credits' ? c.creditPool : null,
+        participants: c.participantCount,
+        stake: c.stakeMode === 'none' ? 0 : toUsd(c.stakeMin),
+        pool: toUsd(c.sponsorPool),
+        startsAt: c.startsAt.toISOString(),
+        url: this.appUrl ? `${this.appUrl}/c/${c.slug}` : null,
+      })),
+      sponsorships: sponsorships.map((s) => ({
+        id: s.id,
+        challenge: challenges.find((c) => c.id === s.challengeId)?.title ?? '',
+        amount: toUsd(s.amount),
+        fee: toUsd(s.fee),
+        by: who(s.sponsorUserId)?.name ?? 'Unknown',
+        at: s.createdAt.toISOString(),
+        inCredits: s.wallet === 'credits',
+        reclaimed: s.reclaimed,
+      })),
+      totals: {
+        sponsored: toUsd(sponsorships.reduce((n, s) => n + s.amount, 0n)),
+        fees: toUsd(sponsorships.reduce((n, s) => n + s.fee, 0n)),
+        live: challenges.filter((c) => c.status === 'live' || c.status === 'open').length,
+      },
+    };
   }
 
   async decide(adminId: string, slug: string, approve: boolean, reason: string) {

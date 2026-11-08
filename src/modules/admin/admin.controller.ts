@@ -404,6 +404,12 @@ export class AdminController {
     return this.orgs.adminList();
   }
 
+  @Admin()
+  @Get('orgs/:slug')
+  orgDetail(@Param('slug') slug: string) {
+    return this.orgs.adminDetail(slug);
+  }
+
   @Admin('approve_orgs')
   @Post('orgs/:slug/decision')
   @HttpCode(204)
