@@ -49,6 +49,11 @@ export class ChainWorkerService {
   }
 
   /** One run of each job at a time. */
+  /** The challenge has no escrow yet, or its escrow is on the chain this API runs. Others are left alone. */
+  private mine(c: Pick<Challenge, 'challengePda'>) {
+    return !c.challengePda || this.chain.ownsRef(c.challengePda);
+  }
+
   private async once(name: string, fn: () => Promise<void>) {
     if (!this.enabled || !this.chain.ready || this.busy.has(name)) return;
     this.busy.add(name);
@@ -134,7 +139,7 @@ export class ChainWorkerService {
       const now = Date.now();
       const ready = rows.filter((r) => {
         const c = challenges.find((x) => x.id === r.challengeId)!;
-        if (!c.challengePda) return false;
+        if (!c.challengePda || !this.mine(c)) return false;
         if (r.chainOutcome !== 'missed') return true;
         const hold = now > settleAfter(c).getTime() - 8 * HOUR ? 0 : MISS_HOLD;
         return now - (r.decidedAt?.getTime() ?? now) >= hold;
@@ -192,6 +197,7 @@ export class ChainWorkerService {
       const list = await this.disputes.findBy({ chainResolveStatus: 'queued' });
       for (const d of list) {
         const c = await this.challenges.findOneByOrFail({ id: d.challengeId });
+        if (!this.mine(c)) continue;
         const p = await this.participants.findOneByOrFail({ id: d.participantId });
         try {
           const ix = await this.chain.resolveDisputeOp(c.challengePda!, p.wallet!, d.period, d.status === 'approved');
@@ -218,6 +224,7 @@ export class ChainWorkerService {
   /** An edited challenge's old escrow: cancel it so nobody can join under the old rules. */
   @OnEvent('challenge.escrow_replaced', { async: true })
   async onEscrowReplaced(e: { challengeId: string; oldEscrow: string }) {
+    if (!this.chain.ownsRef(e.oldEscrow)) return;
     try {
       const chain = await this.chain.fetchChallenge(e.oldEscrow);
       if (chain?.status === 'open') await this.chain.send([await this.chain.cancelOp(e.oldEscrow)]);
@@ -230,13 +237,13 @@ export class ChainWorkerService {
   retryCancellations() {
     return this.once('cancel', async () => {
       const list = await this.challenges.find({ where: { status: 'cancelled', settledAt: IsNull() } });
-      for (const c of list) if (c.challengePda) await this.cancelOnChain(c.id);
+      for (const c of list) if (c.challengePda && this.mine(c)) await this.cancelOnChain(c.id);
     });
   }
 
   private async cancelOnChain(challengeId: string) {
     const c = await this.challenges.findOneByOrFail({ id: challengeId });
-    if (!c.challengePda) return;
+    if (!c.challengePda || !this.mine(c)) return;
     const pda = c.challengePda;
     const chain = await this.chain.fetchChallenge(pda);
     if (chain?.status === 'open') {
@@ -265,7 +272,7 @@ export class ChainWorkerService {
     return this.once('settle', async () => {
       const list = await this.challenges.findBy({ status: 'settling', onChain: true });
       for (const c of list) {
-        if (Date.now() < settleAfter(c).getTime()) continue;
+        if (!this.mine(c) || Date.now() < settleAfter(c).getTime()) continue;
         if (await this.disputes.existsBy({ challengeId: c.id, status: In(['new', 'in_review', 'waiting_on_user']) })) continue;
         if (await this.verifications.existsBy({ challengeId: c.id, chainStatus: In(['queued', 'sent']) })) continue;
         if (await this.verifications.existsBy({ challengeId: c.id, state: In(['pending', 'unavailable']) })) continue;
@@ -376,7 +383,8 @@ export class ChainWorkerService {
   }
 
   /** Cancelled: each fee goes back to the wallet it came from. Ended: fees go to the treasury. */
-  private async releaseSponsorFees(c: Pick<Challenge, 'id' | 'status'>) {
+  private async releaseSponsorFees(c: Pick<Challenge, 'id' | 'status' | 'challengePda'>) {
+    if (!this.mine(c)) return; // fees held on another chain's platform wallet
     const held = await this.sponsors.findBy({ challengeId: c.id, feeStatus: 'held' });
     for (const s of held) {
       const refund = c.status === 'cancelled';

@@ -100,6 +100,8 @@ export abstract class EscrowChain {
   abstract readonly errors: EscrowErrors;
 
   abstract isWalletAddress(address: string): boolean;
+  /** A challenge's escrow reference (challengePda) is on this chain. Challenges left on an older chain fail this and are skipped. */
+  abstract ownsRef(ref: string): boolean;
   abstract explorerAddress(address: string): string;
   abstract errorCode(e: unknown): number | undefined;
 

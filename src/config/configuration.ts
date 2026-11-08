@@ -67,7 +67,8 @@ export default () => ({
     wakatime: { clientId: process.env.WAKATIME_CLIENT_ID, clientSecret: process.env.WAKATIME_CLIENT_SECRET },
   },
   /** Which chain this API's escrow runs on. One API per chain, like devnet and mainnet. */
-  chain: (process.env.CHAIN === 'stellar' ? 'stellar' : 'solana') as 'solana' | 'stellar',
+  /** Escrow chain. Stake-Sync runs on Stellar; the Solana escrow is no longer used. */
+  chain: 'stellar' as 'solana' | 'stellar',
   stellar: {
     network: process.env.STELLAR_NETWORK === 'testnet' ? 'testnet' : 'mainnet',
     passphrase: process.env.STELLAR_NETWORK === 'testnet' ? 'Test SDF Network ; September 2015' : 'Public Global Stellar Network ; September 2015',
@@ -79,7 +80,8 @@ export default () => ({
     /** Pays every network fee and creates escrows. Keep XLM in it. */
     platformSecret: process.env.STELLAR_PLATFORM_SECRET,
     verifierSecret: process.env.STELLAR_VERIFIER_SECRET,
-    treasury: process.env.STELLAR_TREASURY,
+    /** Admin multisig account that receives fees. Must match the contract's treasury. */
+    treasury: process.env.STELLAR_TREASURY || 'GCBTZNFG23ZGMFRFQFAS3ZZD4C4767GFBHZG7XBAR3OE5PZOECED2YGX',
     /** Bid per transaction, in stroops. The default 100 is often too low on mainnet. */
     inclusionFee: num(process.env.STELLAR_INCLUSION_FEE, 1_000),
     /** Most the platform pays to send one wallet transaction, in stroops (0.5 XLM; normal ones cost about 0.01). */

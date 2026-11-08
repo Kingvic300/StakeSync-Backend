@@ -613,7 +613,9 @@ export class AdminService {
   }
 
   async escrow() {
-    const list = await this.challenges.find({ where: { onChain: true, status: In(['open', 'live', 'settling', 'ended', 'cancelled']), vaultPda: Not(IsNull()) }, order: { startsAt: 'DESC' }, take: 100 });
+    const list = (await this.challenges.find({ where: { onChain: true, status: In(['open', 'live', 'settling', 'ended', 'cancelled']), vaultPda: Not(IsNull()) }, order: { startsAt: 'DESC' }, take: 100 })).filter(
+      (c) => this.chain.ownsRef(c.challengePda!),
+    );
     const challenges = await Promise.all(
       list.map(async (c) => {
         const parts = await this.participants.findBy({ challengeId: c.id, status: In(['active', 'completed', 'failed', 'refunded']) });

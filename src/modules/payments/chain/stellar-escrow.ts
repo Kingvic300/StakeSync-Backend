@@ -149,6 +149,11 @@ export class StellarEscrow extends EscrowChain {
     return StrKey.isValidEd25519PublicKey(address);
   }
 
+  /** Stellar challenges have a numeric id from the contract; Solana ones have a base58 address. */
+  ownsRef(ref: string) {
+    return /^\d+$/.test(ref);
+  }
+
   explorerAddress(address: string) {
     const net = this.network === 'stellar-mainnet' ? 'public' : 'testnet';
     return `https://stellar.expert/explorer/${net}/${address.startsWith('C') ? 'contract' : 'account'}/${address}`;

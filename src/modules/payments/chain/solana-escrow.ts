@@ -47,6 +47,15 @@ export class SolanaEscrow extends EscrowChain {
     }
   }
 
+  ownsRef(ref: string) {
+    try {
+      pk(ref);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   explorerAddress(address: string) {
     const c = this.solana.cluster;
     return `https://explorer.solana.com/address/${address}${c === 'mainnet-beta' ? '' : `?cluster=${c}`}`;

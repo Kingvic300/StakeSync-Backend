@@ -80,6 +80,11 @@ services:
       # Buy credits with USDC on Stellar (treasury multisig + per-person memo). Read-only: no secret.
       - key: STELLAR_DEPOSIT_ACCOUNT
         value: GCBTZNFG23ZGMFRFQFAS3ZZD4C4767GFBHZG7XBAR3OE5PZOECED2YGX
+      # Stellar escrow (the chain is set in code). Platform pays network fees: keep ~30 XLM in it.
+      - key: STELLAR_PLATFORM_SECRET
+        sync: false
+      - key: STELLAR_VERIFIER_SECRET
+        sync: false
       - key: PLATFORM_SECRET_KEY
         sync: false
       - key: VERIFIER_SECRET_KEY
