@@ -43,7 +43,8 @@ export class LogsService implements OnApplicationShutdown {
   private buffer: Entry[] = [];
   private flushing = false;
   private readonly timer: NodeJS.Timeout;
-  private readonly keep: { info: number; warn: number; error: number };
+  /** Days to keep every log except security events, which are never deleted automatically. */
+  private readonly keepDays: number;
 
   constructor(
     @InjectRepository(ServerLog) private readonly logs: Repository<ServerLog>,
@@ -52,11 +53,7 @@ export class LogsService implements OnApplicationShutdown {
   ) {
     this.timer = setInterval(() => void this.flush(), 2000);
     this.timer.unref();
-    this.keep = {
-      info: config.get<number>('logs.keepInfoDays') ?? 14,
-      warn: config.get<number>('logs.keepWarnDays') ?? 30,
-      error: config.get<number>('logs.keepErrorDays') ?? 90,
-    };
+    this.keepDays = Math.max(1, config.get<number>('logs.keepDays') ?? 30);
   }
 
   private push(e: Entry) {
@@ -129,10 +126,21 @@ export class LogsService implements OnApplicationShutdown {
     await this.flush();
   }
 
+  /**
+   * Deletes server logs older than a month (LOG_KEEP_DAYS). Security events (sign-ins, lockouts,
+   * blocked addresses, bad signatures) are kept for investigations. Batched so a big backlog never
+   * holds a long lock.
+   */
   @Cron(CronExpression.EVERY_DAY_AT_3AM)
   async prune() {
-    for (const [level, days] of Object.entries(this.keep)) {
-      await this.logs.query(`DELETE FROM server_logs WHERE level = $1 AND created_at < now() - ($2 || ' days')::interval`, [level, String(days)]);
+    for (let i = 0; i < 200; i++) {
+      const res: unknown = await this.logs.query(
+        `DELETE FROM server_logs WHERE id IN (SELECT id FROM server_logs WHERE kind <> 'security' AND created_at < now() - ($1 || ' days')::interval LIMIT 5000)`,
+        [String(this.keepDays)],
+      );
+      // TypeORM's Postgres driver returns [rows, deletedCount] for a DELETE.
+      const deleted = Array.isArray(res) && typeof res[1] === 'number' ? res[1] : 0;
+      if (deleted < 5000) break;
     }
     await this.groups.query(`DELETE FROM error_groups WHERE status = 'resolved' AND last_seen < now() - interval '90 days'`);
   }

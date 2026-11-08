@@ -49,9 +49,8 @@ export default () => ({
   },
   logs: {
     /** Days to keep each level in the server log. */
-    keepInfoDays: num(process.env.LOG_KEEP_INFO_DAYS, 14),
-    keepWarnDays: num(process.env.LOG_KEEP_WARN_DAYS, 30),
-    keepErrorDays: num(process.env.LOG_KEEP_ERROR_DAYS, 90),
+    /** Requests, app messages and errors are deleted after this many days. Security events are kept. */
+    keepDays: num(process.env.LOG_KEEP_DAYS, 30),
   },
   auth: {
     jwtSecret: process.env.JWT_SECRET || 'dev-only-change-me',
