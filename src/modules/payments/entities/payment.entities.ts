@@ -61,7 +61,7 @@ export class LedgerEntry extends BaseEntity {
   externalRef: string | null;
 }
 
-export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'payout' | 'refund' | 'grant' | 'cashout' | 'cashout_back';
+export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'sponsored' | 'sponsor_fee' | 'payout' | 'refund' | 'grant' | 'cashout' | 'cashout_back';
 
 /**
  * Credits come in two buckets that never mix. 'bought' credits were paid for (NGN or USDC); they,

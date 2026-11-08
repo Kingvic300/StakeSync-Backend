@@ -7,7 +7,7 @@ import { randomCode } from '../../common/crypto.js';
 import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ChallengeEvent } from '../../common/events.js';
-import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, USDC } from '../../common/money.js';
+import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, toUsd, USDC } from '../../common/money.js';
 import { ladderBps } from '../../common/settlement-math.js';
 import { AuditService } from '../../core/audit.service.js';
 import { SettingsService } from '../../core/settings.service.js';
@@ -31,6 +31,7 @@ import { healthEnabled } from '../../common/providers.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
 import { currentPeriod } from './schedule.js';
 import { challengeView, defaultUnit, person, requirementText } from './views.js';
+import { plural } from '../../common/plural.js';
 
 const DAY = 86_400;
 /** Highest stake (USD) when other members confirm the days. */
@@ -69,16 +70,16 @@ function defaultConfig(c: CreateChallengeDto): VerificationConfig {
     if (p === 'reading') {
       if (!given.reading) throw new AppError('invalid_verification', 'Upload the book and set the pages for each day.');
       if (c.mode !== 'days') throw new AppError('invalid_verification', 'Reading challenges run day by day.');
-      if (given.reading.plan.length !== c.duration) throw new AppError('invalid_verification', `The reading plan has ${given.reading.plan.length} days but the challenge runs ${c.duration}. Set pages for every day.`);
+      if (given.reading.plan.length !== c.duration) throw new AppError('invalid_verification', `The reading plan has ${plural(given.reading.plan.length, 'day')} but the challenge runs ${plural(c.duration, 'day')}. Set pages for every day.`);
       if (given.reading.questions && given.reading.questions.length !== c.duration) {
-        throw new AppError('invalid_verification', `Questions are set for ${given.reading.questions.length} days but the challenge runs ${c.duration}. Write questions for every day.`);
+        throw new AppError('invalid_verification', `Questions are set for ${plural(given.reading.questions.length, 'day')} but the challenge runs ${plural(c.duration, 'day')}. Write questions for every day.`);
       }
       out.reading = given.reading;
     }
   }
   const sched = out.leetcode?.schedule;
   if (sched && c.mode === 'days' && sched.length !== c.duration) {
-    throw new AppError('invalid_verification', `The problem list has ${sched.length} days but the challenge runs ${c.duration}. Add problems for every day.`);
+    throw new AppError('invalid_verification', `The problem list has ${plural(sched.length, 'day')} but the challenge runs ${plural(c.duration, 'day')}. Add problems for every day.`);
   }
   if (given.criteria) {
     // Photo-checked rules are judged by reviewers from the daily photo, so the challenge needs one.
@@ -179,7 +180,9 @@ export class ChallengesService {
       throw new AppError('invalid_stake', `Challenges checked by friends can have a stake of up to $${FRIEND_CHECK_MAX_STAKE}.`);
     }
     const pledge = toUnits(dto.pool ?? 0);
-    if (credits && pledge > 0n) throw new AppError('invalid_pool', 'Sponsor pools are paid in USDC, so they can’t be added to a credit challenge.');
+    // Sponsor pools are paid in bought credits. Welcome credits are play money, so their challenges have none.
+    if (credits && !bought && pledge > 0n) throw new AppError('invalid_pool', 'Welcome-credit challenges don’t have sponsor pools. Switch to bought credits to add one.');
+    if (pledge > 0n && dto.format === 'duel') throw new AppError('invalid_pool', '1-on-1s don’t have sponsor pools: the winner takes the other person’s stake.');
     if (pledge > BigInt(limits.maxSponsorUsd) * USDC) throw new AppError('invalid_pool', `Sponsor pools are capped at $${limits.maxSponsorUsd.toLocaleString('en')}.`);
 
     // Requirement
@@ -283,6 +286,7 @@ export class ChallengesService {
     if (dto.privacy === 'org' && !org) throw new AppError('invalid_privacy', 'Members-only challenges need an organization as the host.');
 
     const fields = await this.fieldsFrom(dto, user);
+    await this.checkCreditPool(fields, userId, org);
     const c = this.challenges.create({
       ...fields,
       slug: await this.uniqueSlug(dto.title),
@@ -296,9 +300,44 @@ export class ChallengesService {
     c.rulesHash = hash;
     const saved = await this.challenges.save(c);
     await this.rules.save(this.rules.create({ challengeId: saved.id, doc, hash }));
+    try {
+      await this.fundCreditPool(saved, userId, org);
+    } catch (e) {
+      // Balance spent elsewhere since the check: don't leave a challenge whose pool was never paid.
+      await this.rules.delete({ challengeId: saved.id });
+      await this.challenges.delete({ id: saved.id });
+      throw e;
+    }
     // The escrow is created on Solana in the background (ChainWorker); no-money challenges are ready now.
     this.events.emit(fields.onChain ? 'challenge.needs_chain' : Events.ChallengeCreated, { challengeId: saved.id } satisfies ChallengeEvent);
     return this.view(saved, userId);
+  }
+
+  /** The organization fee on a credit sponsor pool: same rate as on-chain sponsorship. */
+  private async creditPoolFee(pledge: bigint, org: Organization | null) {
+    return org ? (pledge * BigInt((await this.settings.fees()).orgSponsorBps ?? 500)) / 10_000n : 0n;
+  }
+
+  /** Before saving: a bought-credit sponsor pool must be covered by the publisher's bought credits. */
+  private async checkCreditPool(c: Pick<Challenge, 'currency' | 'creditPool' | 'sponsorPledge'>, userId: string, org: Organization | null) {
+    if (c.currency !== 'credits' || c.creditPool !== 'bought' || c.sponsorPledge <= 0n) return;
+    const need = c.sponsorPledge + (await this.creditPoolFee(c.sponsorPledge, org));
+    const have = await this.credits.balance(userId, undefined, 'bought');
+    if (have < need) {
+      throw new AppError('insufficient_credits', `Sponsor pools are paid in bought credits. You need ${toUsd(need).toFixed(2)} and have ${toUsd(have).toFixed(2)}. Buy credits or lower the pool.`, HttpStatus.PAYMENT_REQUIRED);
+    }
+  }
+
+  /**
+   * Pays a bought-credit sponsor pool from the publisher's bought credits once the challenge is
+   * saved. It goes to finishers at settlement, or back to the payer if the challenge is cancelled
+   * or nobody finishes. Organizations pay their fee on top.
+   */
+  private async fundCreditPool(c: Challenge, userId: string, org: Organization | null) {
+    if (c.currency !== 'credits' || c.creditPool !== 'bought' || c.sponsorPledge <= 0n || c.sponsorPool > 0n) return;
+    await this.credits.sponsor(userId, c.id, c.sponsorPledge, await this.creditPoolFee(c.sponsorPledge, org));
+    await this.challenges.update({ id: c.id }, { sponsorPool: c.sponsorPledge });
+    c.sponsorPool = c.sponsorPledge;
   }
 
   private async feesFor() {
@@ -572,19 +611,22 @@ export class ChallengesService {
       throw new AppError('rules_locked', 'Someone has joined, so the rules are locked for everyone. You can still edit the description and banner.', HttpStatus.CONFLICT);
     }
     if (c.sponsorPool > 0n) {
-      throw new AppError('rules_locked', 'Sponsor money is already in escrow under these rules. Cancel this challenge and create a new one to change them.', HttpStatus.CONFLICT);
+      throw new AppError('rules_locked', 'A sponsor pool is already paid in under these rules. Cancel this challenge (the pool comes back) and create a new one to change them.', HttpStatus.CONFLICT);
     }
     const user = await this.users.findOneByOrFail({ id: c.creatorId });
     const org = c.orgId ? await this.orgs.findOneBy({ id: c.orgId }) : null;
     if (dto.privacy === 'org' && !org) throw new AppError('invalid_privacy', 'Members-only challenges need an organization as the host.');
     const oldEscrow = c.challengePda;
-    Object.assign(c, await this.fieldsFrom(dto, user));
+    const fields = await this.fieldsFrom(dto, user);
+    await this.checkCreditPool(fields, userId, org);
+    Object.assign(c, fields);
     // A new escrow gets a new on-chain id; the old one is cancelled in the background.
     Object.assign(c, { chainId: null, challengePda: null, vaultPda: null, createSig: null });
     const { doc, hash } = rulesDocument(c, user.name, org?.name ?? null);
     c.rulesHash = hash;
     const saved = await this.challenges.save(c);
     await this.rules.update({ challengeId: saved.id }, { doc, hash });
+    await this.fundCreditPool(saved, userId, org);
     await this.audit.log(userId, 'Edited challenge rules', c.title, 'before anyone joined');
     if (oldEscrow) this.events.emit('challenge.escrow_replaced', { challengeId: saved.id, oldEscrow });
     if (saved.onChain) this.events.emit('challenge.needs_chain', { challengeId: saved.id } satisfies ChallengeEvent);
@@ -635,6 +677,8 @@ export class ChallengesService {
         if (p.stake + p.joinFee > 0n) await this.credits.add(p.userId, 'refund', p.stake + p.joinFee, `refund:${p.id}`, c.id, undefined, c.creditPool);
         await this.participants.update({ id: p.id }, { status: 'refunded', claimed: true });
       }
+      // The sponsor pool, and any organization fee, go back to whoever paid them.
+      if (c.sponsorPool > 0n) await this.credits.refundSponsor(c.id, true);
     }
     await this.notifications.notifyMany(
       ps.filter((p) => p.status !== 'pending').map((p) => p.userId),

@@ -120,6 +120,8 @@ export class LifecycleService {
           await m.update(Participant, { id: p.id }, { settled: true, completed: done, penalty: pen, status: done ? 'completed' : 'failed' });
         }
         const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.forfeitsToFinishers);
+        // Nobody finished: a credit sponsor pool goes back to whoever paid it (the organization fee is kept).
+        if (c.currency === 'credits' && d.sponsorsReclaim && c.sponsorPool > 0n) await this.credits.refundSponsor(c.id, false, m);
         // Credits pay out straight into the balance; there's nothing to claim. Forfeits nobody wins are gone.
         if (c.currency === 'credits') {
           for (const { p, pen } of results.filter((r) => r.done)) {

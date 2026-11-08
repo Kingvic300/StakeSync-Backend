@@ -74,6 +74,16 @@ export class PaymentsService {
     const buckets = await this.credits.balances(userId);
     // Credit stakes have their own balance and never count as money.
     const parts = all.filter((p) => p.challenge!.currency !== 'credits');
+    // Credit winnings: what a settled finisher got beyond their own stake (less any penalty), by bucket.
+    const won = (pool: 'bought' | 'welcome') =>
+      all
+        .filter((p) => p.challenge!.currency === 'credits' && p.challenge!.creditPool === pool && p.settled && p.claimable > 0n)
+        .reduce((s, p) => {
+          const back = p.stake - p.penalty;
+          return s + (p.claimable > back ? p.claimable - back : 0n);
+        }, 0n);
+    const rewardsBought = won('bought');
+    const rewardsWelcome = won('welcome');
     const creditsLocked = all.filter((p) => p.challenge!.currency === 'credits' && p.status === 'active' && !p.settled).reduce((s, p) => s + p.stake, 0n);
     const wallets = balances.map((b) => b.w);
     const locked = parts.filter((p) => p.status === 'active' && !p.settled).reduce((s, p) => s + p.stake, 0n);
@@ -91,7 +101,8 @@ export class PaymentsService {
       locked: toUsd(locked),
       claimable: toUsd(claimable),
       forfeited: toUsd(forfeited),
-      lifetimeRewards: toUsd(BigInt(rewards?.sum ?? '0')),
+      /** Everything won on top of stakes: USDC claims plus credit winnings in both buckets. */
+      lifetimeRewards: toUsd(BigInt(rewards?.sum ?? '0') + rewardsBought + rewardsWelcome),
       wallets: balances.map(({ w, usdc }) => ({ address: w.address, kind: w.kind, primary: w.primary, usdc: usdc === null ? null : toUsd(usdc) })),
       claims: parts
         .filter((p) => !p.claimed && p.claimable > 0n)
@@ -111,6 +122,9 @@ export class PaymentsService {
         welcome: toUsd(buckets.welcome),
         locked: toUsd(creditsLocked),
         cashable: toUsd(buckets.bought > 0n ? buckets.bought : 0n),
+        /** Lifetime winnings in each bucket. Bought winnings can be withdrawn; welcome winnings can't. */
+        rewardsBought: toUsd(rewardsBought),
+        rewardsWelcome: toUsd(rewardsWelcome),
       },
       /** How credits can be bought right now (card through Paystack when it's set up). */
       buyCredits: this.paystack.info(),

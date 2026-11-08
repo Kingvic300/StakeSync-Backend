@@ -36,15 +36,15 @@ export class CameraAdapter implements VerificationAdapter {
     const goal = ctx.challenge.verificationConfig.camera?.reps ?? 100;
     const ok = ctx.proofs.filter(accepted);
     const reps = ok.reduce((s, p) => s + (p.value ?? 0), 0);
-    if (reps >= goal) return { outcome: 'verified', detail: `${reps} reps in ${plural(ok.length, 'set')}`, units: reps, evidence: { sets: ok.map((p) => p.id) } };
+    if (reps >= goal) return { outcome: 'verified', detail: `${plural(reps, 'rep')} in ${plural(ok.length, 'set')}`, units: reps, evidence: { sets: ok.map((p) => p.id) } };
     if (ctx.proofs.some((p) => p.status === 'pending_review')) return { outcome: 'waiting', detail: 'A set is being checked' };
-    if (ctx.now.getTime() < ctx.to.getTime() + HOUR) return { outcome: 'waiting', detail: `${reps} of ${goal} reps so far` };
-    return { outcome: 'failed', detail: `${reps} of ${goal} reps`, units: reps };
+    if (ctx.now.getTime() < ctx.to.getTime() + HOUR) return { outcome: 'waiting', detail: `${reps} of ${plural(goal, 'rep')} so far` };
+    return { outcome: 'failed', detail: `${reps} of ${plural(goal, 'rep')}`, units: reps };
   }
 
   async count(ctx: AdapterContext): Promise<CountResult> {
     const reps = ctx.proofs.filter(accepted).reduce((s, p) => s + (p.value ?? 0), 0);
-    return { total: reps, detail: `${reps} reps` };
+    return { total: reps, detail: plural(reps, 'rep') };
   }
 }
 
@@ -133,11 +133,11 @@ export class CheckinAdapter implements VerificationAdapter {
     const place = (ok[0]?.payload.place as string | undefined) ?? 'the place';
     const stayed = ok.length ? Math.round((ok[ok.length - 1].takenAt!.getTime() - ok[0].takenAt!.getTime()) / 60_000) : 0;
     if (ok.length && (!min || stayed >= min)) {
-      return { outcome: 'verified', detail: min ? `${stayed} minutes at ${place}` : `Checked in at ${place}`, evidence: { checkins: ok.map((p) => ({ at: p.takenAt, distanceM: p.payload.distanceM })) } };
+      return { outcome: 'verified', detail: min ? `${plural(stayed, 'minute')} at ${place}` : `Checked in at ${place}`, evidence: { checkins: ok.map((p) => ({ at: p.takenAt, distanceM: p.payload.distanceM })) } };
     }
     if (ctx.proofs.some((p) => p.status === 'pending_review')) return { outcome: 'waiting', detail: 'A check-in is being reviewed' };
     if (ctx.now.getTime() < ctx.to.getTime()) return { outcome: 'waiting', detail: ok.length ? `Check out after ${min - stayed} more minutes` : 'Waiting for your check-in' };
-    return { outcome: 'failed', detail: ok.length ? `Only ${stayed} of ${min} minutes at ${place}` : 'No check-in that day' };
+    return { outcome: 'failed', detail: ok.length ? `Only ${stayed} of ${plural(min, 'minute')} at ${place}` : 'No check-in that day' };
   }
 
   async count(ctx: AdapterContext): Promise<CountResult> {
@@ -155,7 +155,7 @@ export class ReadingAdapter implements VerificationAdapter {
     const ok = ctx.proofs.filter(accepted);
     if (ok.length) {
       const mins = Math.round((ok[0].durationSec ?? 0) / 60);
-      return { outcome: 'verified', detail: `${ok[0].note}, ${mins} minutes, quiz ${ok[0].value ?? 0}%`, units: 1, evidence: { reading: ok[0].payload } };
+      return { outcome: 'verified', detail: `${ok[0].note}, ${plural(mins, 'minute')}, quiz ${ok[0].value ?? 0}%`, units: 1, evidence: { reading: ok[0].payload } };
     }
     const rejected = ctx.proofs.find((p) => p.status === 'rejected');
     if (rejected) return { outcome: 'failed', detail: rejected.reviewReason ?? 'Quiz not passed', evidence: { reading: rejected.payload } };

@@ -27,6 +27,7 @@ import type { JoinDto } from './dto/challenge.dto.js';
 import { Challenge, Participant } from './entities/challenge.entities.js';
 import { currentPeriod } from './schedule.js';
 import { participationView } from './views.js';
+import { plural } from '../../common/plural.js';
 
 /**
  * The result fields the day grid and history read (participationView): everything except the
@@ -375,7 +376,7 @@ export class ParticipationService {
     const cur = currentPeriod(c) ?? (new Date() < c.startsAt ? 0 : c.periodCount);
     const last = first + c.freezePeriods - 1;
     if (first < cur || last >= c.periodCount) {
-      throw new AppError('freeze_invalid', `A freeze covers ${c.freezePeriods} days and has to start today or later, before the last ${c.freezePeriods - 1} days.`);
+      throw new AppError('freeze_invalid', `A freeze covers ${plural(c.freezePeriods, 'day')}. It has to start today or later and end by the challenge's last day.`);
     }
     const missed = await this.verifications.findOne({ where: { participantId: p.id, state: 'failed' }, order: { period: 'DESC' } });
     if (missed && missed.period >= first) throw new AppError('freeze_invalid', 'A freeze can’t cover a day already marked missed.');

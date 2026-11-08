@@ -41,8 +41,8 @@ export class TwitchAdapter implements VerificationAdapter {
     const min = ctx.challenge.verificationConfig.twitch?.minMinutes ?? 60;
     const streams = await twitchStreams(ctx.externalId!, ctx.from, ctx.to);
     const total = streams.reduce((s, v) => s + v.minutes, 0);
-    if (total >= min) return { outcome: 'verified', detail: `${total} minutes streamed`, evidence: { streams }, fingerprints: streams.map((v) => `tw:${v.id}`), units: total };
-    return { outcome: 'failed', detail: `${total} of ${min} minutes streamed on Twitch`, evidence: { streams } };
+    if (total >= min) return { outcome: 'verified', detail: `${plural(total, 'minute')} streamed`, evidence: { streams }, fingerprints: streams.map((v) => `tw:${v.id}`), units: total };
+    return { outcome: 'failed', detail: `${total} of ${plural(min, 'minute')} streamed on Twitch`, evidence: { streams } };
   }
 
   async count(ctx: AdapterContext): Promise<CountResult> {

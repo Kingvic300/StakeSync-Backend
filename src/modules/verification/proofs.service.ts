@@ -24,6 +24,7 @@ import { fetchPost, hasTag, saysDay } from './clients/posts.js';
 import { videoRecordedAt, videoType } from './video-meta.js';
 import { photoMetadataFlags, reviewAgainstRules, summarize, type AutoReview as AutoReviewView, type ImageFacts } from './auto-review.js';
 import { ProofSubmission, Verification } from './entities/verification.entities.js';
+import { plural } from '../../common/plural.js';
 
 const HOUR = 3600_000;
 /** Fastest believable pace per exercise, reps per second. */
@@ -366,9 +367,9 @@ export class ProofsService {
     const exercise = c.verificationConfig.camera?.exercise ?? 'pushups';
     const flags: string[] = [];
     const recount = countReps(dto.angles, exercise);
-    if (Math.abs(recount - dto.reps) > Math.max(2, dto.reps * 0.1)) flags.push(`App counted ${dto.reps} reps; the movement trace shows ${recount}`);
+    if (Math.abs(recount - dto.reps) > Math.max(2, dto.reps * 0.1)) flags.push(`App counted ${plural(dto.reps, 'rep')}; the movement trace shows ${recount}`);
     const pace = dto.reps / Math.max(1, dto.durationSec);
-    if (pace > MAX_PACE[exercise]) flags.push(`${dto.reps} reps in ${dto.durationSec} seconds, faster than people can do them`);
+    if (pace > MAX_PACE[exercise]) flags.push(`${plural(dto.reps, 'rep')} in ${plural(dto.durationSec, 'second')}, faster than people can do them`);
     if (dto.angles.length < dto.reps * 4) flags.push('Movement trace too short for the number of reps');
     // A small random sample is checked by a person even when nothing looks wrong.
     // With fair-play checks on, one set in four is looked at (the app attaches the clip).

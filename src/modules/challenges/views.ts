@@ -8,6 +8,7 @@ import type { Challenge, ChessConfig, Participant, ProviderKey, VerificationConf
 import { distributionText, disputeText, feesText } from './rules.js';
 import { publicConfig } from './verification-config.js';
 import { currentPeriod, localDate, periodEnd } from './schedule.js';
+import { plural } from '../../common/plural.js';
 
 type Person = Pick<User, 'name' | 'handle' | 'hue' | 'avatarUrl'>;
 
@@ -22,7 +23,7 @@ export function requirementText(provider: ProviderKey, cfg: VerificationConfig, 
     solana: { days: 'On-chain activity from your linked wallet', count: 'program deployments' },
     leetcode: { days: 'A new accepted LeetCode submission', count: 'new LeetCode problems solved' },
     codeforces: { days: 'An accepted Codeforces solution', count: 'new Codeforces problems solved' },
-    wakatime: { days: `${cfg.wakatime?.minMinutes ?? 30} minutes of tracked coding`, count: 'hours of tracked coding' },
+    wakatime: { days: `${plural(cfg.wakatime?.minMinutes ?? 30, 'minute')} of tracked coding`, count: 'hours of tracked coding' },
     duolingo: { days: `A Duolingo lesson (${cfg.duolingo?.minXp ?? 10}+ XP)`, count: 'Duolingo XP' },
     chesscom: { days: chessDay(cfg.chesscom, 'Chess.com'), count: chessCount(cfg.chesscom, 'Chess.com') },
     lichess: { days: chessDay(cfg.lichess, 'Lichess'), count: chessCount(cfg.lichess, 'Lichess') },
@@ -30,7 +31,7 @@ export function requirementText(provider: ProviderKey, cfg: VerificationConfig, 
     friends: { days: `Your day, confirmed by ${cfg.friends?.minConfirms && cfg.friends.minConfirms > 1 ? `${cfg.friends.minConfirms} other members` : 'another member'}`, count: 'confirmed days' },
     checkin: { days: checkinDay(cfg.checkin), count: 'check-ins' },
     youtube: { days: `${cfg.youtube?.minUploads && cfg.youtube.minUploads > 1 ? `${cfg.youtube.minUploads} uploads` : 'An upload'} on your YouTube channel`, count: 'YouTube uploads' },
-    twitch: { days: `${cfg.twitch?.minMinutes ?? 60} minutes streamed on Twitch`, count: 'hours streamed on Twitch' },
+    twitch: { days: `${plural(cfg.twitch?.minMinutes ?? 60, 'minute')} streamed on Twitch`, count: 'hours streamed on Twitch' },
     steam: { days: `A new achievement in ${cfg.steam?.game ?? 'the game'} on Steam`, count: `achievements in ${cfg.steam?.game ?? 'the game'}` },
     todoist: { days: `${cfg.todoist?.minTasks ?? 3} tasks completed in Todoist`, count: 'tasks completed in Todoist' },
     camera: { days: `${cfg.camera?.reps ?? 100} camera-counted ${exName}`, count: `camera-counted ${exName}` },
@@ -39,9 +40,9 @@ export function requirementText(provider: ProviderKey, cfg: VerificationConfig, 
       count: cfg.health?.metric === 'steps' ? 'steps' : 'kilometres walked or run',
     },
     photo: { days: 'An approved photo of your progress', count: 'approved progress photos' },
-    reading: { days: `${cfg.reading?.minMinutes ?? 30} minutes reading ${cfg.reading?.bookTitle || 'the book'} and passing the quiz`, count: 'reading days' },
+    reading: { days: `${plural(cfg.reading?.minMinutes ?? 30, 'minute')} reading ${cfg.reading?.bookTitle || 'the book'} and passing the quiz`, count: 'reading days' },
   };
-  return mode === 'days' ? `${t[provider].days} on at least ${required} of ${duration} days` : `${target} ${t[provider].count} in ${duration} days`;
+  return mode === 'days' ? `${t[provider].days} on at least ${required} of ${plural(duration, 'day')}` : `${target} ${t[provider].count} in ${plural(duration, 'day')}`;
 }
 
 export function defaultUnit(provider: ProviderKey, cfg: VerificationConfig) {

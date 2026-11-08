@@ -19,6 +19,7 @@ import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.js';
 import { Verification } from '../verification/entities/verification.entities.js';
 import { AuditEntry } from './entities/admin.entities.js';
+import { plural } from '../../common/plural.js';
 
 const DAY = 86_400_000;
 
@@ -223,7 +224,15 @@ export class AdminService {
     const orgs = rows.length ? await this.orgs.findBy({ id: In(rows.map((c) => c.orgId).filter((x): x is string => Boolean(x))) }) : [];
     return Promise.all(
       rows.map(async (c) => {
-        const staked = await this.participants.createQueryBuilder('p').select('COALESCE(SUM(p.stake), 0)', 'sum').where("p.challenge_id = :id AND p.status IN ('active', 'completed', 'failed') AND p.claimed = false", { id: c.id }).getRawOne<{ sum: string }>();
+        // Credit challenges pay out in full at settlement, so what's held is every unsettled stake (people who
+        // left stay in the pot as forfeits). On-chain stakes stay in the vault until each finisher claims.
+        const credits = c.currency === 'credits';
+        const staked = await this.participants
+          .createQueryBuilder('p')
+          .select('COALESCE(SUM(p.stake), 0)', 'sum')
+          .where(`p.challenge_id = :id AND p.status IN ('active', 'completed', 'failed') AND ${credits ? 'p.settled = false' : 'p.claimed = false'}`, { id: c.id })
+          .getRawOne<{ sum: string }>();
+        const closed = c.status === 'ended' || c.status === 'cancelled';
         const v = await this.verifications.createQueryBuilder('v').select('v.state', 'state').addSelect('COUNT(*)::int', 'n').where('v.challenge_id = :id', { id: c.id }).groupBy('v.state').getRawMany<{ state: string; n: number }>();
         const cnt = (s: string) => v.find((x) => x.state === s)?.n ?? 0;
         const total = cnt('verified') + cnt('failed') + cnt('excused') + cnt('disputed');
@@ -234,9 +243,9 @@ export class AdminService {
           host: orgs.find((o) => o.id === c.orgId)?.name ?? creators.find((u) => u.id === c.creatorId)?.name ?? '',
           status,
           participants: c.participantCount,
-          // Credit stakes aren't held in escrow.
-          escrow: c.currency === 'credits' ? 0 : toUsd(BigInt(staked?.sum ?? '0') + c.sponsorPool),
+          escrow: credits && closed ? 0 : toUsd(BigInt(staked?.sum ?? '0') + c.sponsorPool),
           currency: c.currency,
+          creditPool: credits ? c.creditPool : undefined,
           sponsor: toUsd(c.sponsorPool),
           verifyRate: total ? Math.round(((cnt('verified') + cnt('excused')) / total) * 1000) / 10 : 100,
           disputes: await this.disputes.countBy({ challengeId: c.id }),
@@ -461,7 +470,7 @@ export class AdminService {
       ...onChain.map((c) => ({ at: c.settledAt?.toISOString() ?? null, kind: 'Challenge settled', title: c.title, href: `/challenges?c=${c.slug}`, amount: toUsd(c.platformRevenue ?? 0n), unit: 'USDC' })),
       ...creditChallenges.map((r) => ({ at: r.settledAt ? new Date(r.settledAt).toISOString() : null, kind: 'Credit challenge settled', title: r.title, href: `/challenges?c=${r.slug}`, amount: toUsd(BigInt(r.net) > 0n ? BigInt(r.net) : 0n), unit: 'credits' })),
       ...sponsorFees.map((s) => ({ at: s.updatedAt.toISOString(), kind: 'Sponsor fee released', title: 'Organization sponsorship', href: null, amount: toUsd(s.fee), unit: 'USDC' })),
-      ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Card purchase', title: `${toUsd(p.credits)} credits`, href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
+      ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Card purchase', title: plural(toUsd(p.credits), 'credit'), href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
     ]
       .filter((r) => r.amount > 0)
       .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))

@@ -17,6 +17,7 @@ import { User } from '../users/entities/user.entities.js';
 import { CreditsService } from './credits.service.js';
 import { PAYSTACK_TRANSFER, paystackEnabled, PaystackService, paystackTransfersEnabled, upstreamStatus } from './paystack.service.js';
 import { RubiesService, rubiesEnabled } from './rubies.service.js';
+import { plural } from '../../common/plural.js';
 
 /**
  * USDC payouts go out on Stellar, from the treasury, sent by the team like bank payouts. They're on
@@ -150,7 +151,7 @@ export class WithdrawalsService {
     await this.notifications.notify(userId, {
       kind: 'activity',
       title: 'New payout details added',
-      body: `Withdrawals to them open in ${limits.cooldownHours} hours. If this wasn’t you, change your password and contact support now.`,
+      body: `Withdrawals to them open in ${plural(limits.cooldownHours, 'hour')}. If this wasn’t you, change your password and contact support now.`,
       href: '/wallet',
       dedupeKey: `payout-account:${saved.id}`,
     });
@@ -172,7 +173,7 @@ export class WithdrawalsService {
     const [limits, rates] = await Promise.all([this.settings.withdrawalLimits(), this.settings.rates()]);
     const opensAt = new Date(account.createdAt.getTime() + limits.cooldownHours * HOUR);
     if (opensAt > new Date()) {
-      throw new AppError('payout_cooldown', `New payout details are held for ${limits.cooldownHours} hours to keep your money safe. You can withdraw to this account from ${opensAt.toUTCString().slice(0, 22)} UTC.`, HttpStatus.FORBIDDEN, {
+      throw new AppError('payout_cooldown', `New payout details are held for ${plural(limits.cooldownHours, 'hour')} to keep your money safe. You can withdraw to this account from ${opensAt.toUTCString().slice(0, 22)} UTC.`, HttpStatus.FORBIDDEN, {
         opensAt: opensAt.toISOString(),
       });
     }

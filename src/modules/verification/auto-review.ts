@@ -1,6 +1,7 @@
 import type { Challenge } from '../challenges/entities/challenge.entities.js';
 import { periodEnd, periodStart } from '../challenges/schedule.js';
 import type { ProofSubmission } from './entities/verification.entities.js';
+import { plural } from '../../common/plural.js';
 
 const HOUR = 3600_000;
 /** Without a stored timezone the camera's clock could be up to 14 hours off UTC. */
@@ -90,16 +91,16 @@ export function reviewAgainstRules(p: ProofSubmission, c: Challenge, image?: Ima
       detail: started ? `Started ${fmt(started)}` : 'No start time recorded',
     });
     const recount = Number(p.payload.recount ?? 0);
-    checks.push({ rule: 'Reps confirmed from the movement', ok: recount > 0, detail: `${recount} reps counted from the movement trace` });
+    checks.push({ rule: 'Reps confirmed from the movement', ok: recount > 0, detail: `${plural(recount, 'rep')} counted from the movement trace` });
     const reps = p.value ?? 0;
     const secs = p.durationSec ?? 0;
     checks.push({
       rule: 'A humanly possible pace',
       ok: secs > 0 && reps / secs <= MAX_PACE[did],
-      detail: secs > 0 ? `${reps} reps in ${secs} seconds` : 'No duration recorded',
+      detail: secs > 0 ? `${plural(reps, 'rep')} in ${plural(secs, 'second')}` : 'No duration recorded',
     });
     const samples = Number(p.payload.samples ?? 0);
-    checks.push({ rule: 'Enough movement recorded', ok: samples >= reps * 4, detail: `${samples} samples for ${reps} reps` });
+    checks.push({ rule: 'Enough movement recorded', ok: samples >= reps * 4, detail: `${plural(samples, 'sample')} for ${plural(reps, 'rep')}` });
   }
 
   if (p.kind === 'health') {

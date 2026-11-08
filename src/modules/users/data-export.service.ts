@@ -14,6 +14,7 @@ import { LedgerEntry, SponsorContribution } from '../payments/entities/payment.e
 import { Achievement } from '../reputation/entities/reputation.entities.js';
 import { ProofSubmission, Verification } from '../verification/entities/verification.entities.js';
 import { ConnectedAccount, User, Wallet } from './entities/user.entities.js';
+import { plural } from '../../common/plural.js';
 
 /** One export per person per hour. */
 const EXPORT_INTERVAL_SECS = 3600;
@@ -75,7 +76,7 @@ export class DataExportService {
         wait: string | null;
       }[];
       const retryAfter = Math.max(1, Number(wait ?? 1));
-      throw new AppError('export_rate_limited', `You can download your data once an hour. Try again in ${Math.ceil(retryAfter / 60)} minutes.`, HttpStatus.TOO_MANY_REQUESTS, { retryAfter });
+      throw new AppError('export_rate_limited', `You can download your data once an hour. Try again in ${plural(Math.ceil(retryAfter / 60), 'minute')}.`, HttpStatus.TOO_MANY_REQUESTS, { retryAfter });
     }
     const claimed = new Date(row.data_exported_at);
     try {

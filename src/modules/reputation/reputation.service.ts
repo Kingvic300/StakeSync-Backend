@@ -14,6 +14,7 @@ import { SponsorContribution } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { Verification } from '../verification/entities/verification.entities.js';
 import { Achievement, ReputationRecord } from './entities/reputation.entities.js';
+import { plural } from '../../common/plural.js';
 
 const DIFFICULTY = { Starter: 1, Steady: 1.5, Hard: 2 } as const;
 /** How hard the proof is to fake. API data beats self-submitted photos. */
@@ -66,7 +67,7 @@ export class ReputationService {
       const primary = c.providers[0];
       const detail =
         c.mode === 'days'
-          ? `${p.verifiedCount} of ${c.periodCount} days verified`
+          ? `${p.verifiedCount} of ${plural(c.periodCount, 'day')} verified`
           : `${p.progress} ${c.countUnit ?? ''}`.trim() + (primary === 'leetcode' || primary === 'codeforces' ? ' (new problems)' : '');
       await this.achievements.createQueryBuilder().insert().values({ userId: p.userId, challengeId: c.id, title: c.title, provider: primary, detail, earnedAt: new Date() }).orIgnore().execute();
     }

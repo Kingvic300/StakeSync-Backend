@@ -4,6 +4,7 @@ import { toUsd } from '../../common/money.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
 import type { Challenge } from './entities/challenge.entities.js';
 import { publicConfig } from './verification-config.js';
+import { plural } from '../../common/plural.js';
 
 function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
@@ -48,7 +49,7 @@ export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'stakeMode
 
 export function disputeText(c: Pick<Challenge, 'disputeWindowSecs'>) {
   const hours = Math.round(c.disputeWindowSecs / 3600);
-  return `Any missed day can be disputed until ${hours} hours after the challenge ends. Money affected by a dispute stays locked until a moderator decides. A day can't be marked missed when the verification provider was down.`;
+  return `Any missed day can be disputed until ${plural(hours, 'hour')} after the challenge ends. Money affected by a dispute stays locked until a moderator decides. A day can't be marked missed when the verification provider was down.`;
 }
 
 /**

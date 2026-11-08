@@ -18,6 +18,8 @@ export const CREDIT_LABEL: Record<CreditKind, string> = {
   purchase: 'Credits bought',
   staked: 'Credits staked',
   join_fee: 'Joining fee',
+  sponsored: 'Sponsor pool',
+  sponsor_fee: 'Organization sponsor fee',
   payout: 'Credits returned',
   refund: 'Credits refunded',
   grant: 'Credits granted',
@@ -32,6 +34,9 @@ export const CREDIT_LABEL: Record<CreditKind, string> = {
  * Credit challenges follow the same fee model as USDC ones: a joining fee on top of the stake,
  * and the platform share of forfeits is removed at settlement.
  */
+/** "12.50 credits" for messages. */
+const credits = (units: bigint) => `${toUsd(units).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${units === 1_000_000n ? 'credit' : 'credits'}`;
+
 @Injectable()
 export class CreditsService {
   constructor(
@@ -112,6 +117,41 @@ export class CreditsService {
       return balance >= low && after < low ? after : null;
     });
     if (left !== null && left !== undefined) this.events.emit(Events.CreditsLow, { userId, balance: left } satisfies CreditsLowEvent);
+  }
+
+  /**
+   * Pays a challenge's sponsor pool, plus an organization's fee, from bought credits. Locked and
+   * idempotent like a stake: paying the same challenge's pool twice takes nothing more.
+   */
+  async sponsor(userId: string, challengeId: string, amount: bigint, fee = 0n) {
+    await this.data.transaction(async (m) => {
+      await m.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`credits:${userId}`]);
+      if (await m.findOneBy(CreditEntry, { ref: `sponsor:${challengeId}` })) return;
+      const balance = await this.balance(userId, m, 'bought');
+      if (balance < amount + fee) {
+        const feeNote = fee > 0n ? ` That's the ${credits(amount)} pool plus the ${credits(fee)} organization fee.` : '';
+        throw new AppError('insufficient_credits', `Sponsor pools are paid in bought credits. You need ${credits(amount + fee)} and have ${credits(balance)}.${feeNote} Buy credits or lower the pool.`, HttpStatus.PAYMENT_REQUIRED, {
+          balance: toUsd(balance),
+          pool: toUsd(amount),
+          fee: toUsd(fee),
+          bucket: 'bought',
+        });
+      }
+      await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'sponsored', amount: -amount, ref: `sponsor:${challengeId}`, bucket: 'bought' }).execute();
+      if (fee > 0n) await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'sponsor_fee', amount: -fee, ref: `sponsorfee:${challengeId}`, bucket: 'bought' }).execute();
+    });
+  }
+
+  /**
+   * Gives a challenge's sponsor pool back to whoever paid it, and the organization fee too when
+   * `withFee` (a cancelled challenge). Idempotent. Returns the pool amount refunded.
+   */
+  async refundSponsor(challengeId: string, withFee: boolean, manager: EntityManager = this.entries.manager) {
+    const paid = await manager.findOneBy(CreditEntry, { ref: `sponsor:${challengeId}` });
+    if (paid) await this.add(paid.userId, 'refund', -paid.amount, `sponsorback:${challengeId}`, challengeId, manager, 'bought');
+    const fee = withFee ? await manager.findOneBy(CreditEntry, { ref: `sponsorfee:${challengeId}` }) : null;
+    if (fee) await this.add(fee.userId, 'refund', -fee.amount, `sponsorfeeback:${challengeId}`, challengeId, manager, 'bought');
+    return paid ? -paid.amount : 0n;
   }
 
   /**

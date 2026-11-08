@@ -59,4 +59,4 @@ export interface VerificationAdapter {
   baseline?(ctx: AdapterContext): Promise<Record<string, unknown>>;
 }
 
-export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export { plural } from '../../../common/plural.js';
