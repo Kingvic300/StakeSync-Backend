@@ -1,8 +1,9 @@
 import { JoinRequestsService } from '../requests/join-requests.service.js';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
+import { SponsorContribution } from '../payments/entities/payment.entities.js';
 import { randomCode } from '../../common/crypto.js';
 import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
@@ -129,6 +130,7 @@ export class ChallengesService {
     private readonly credits: CreditsService,
     private readonly events: EventEmitter2,
     @InjectRepository(ReadingBook) private readonly books: Repository<ReadingBook>,
+    @InjectRepository(SponsorContribution) private readonly sponsorRows: Repository<SponsorContribution>,
     private readonly joinRequests: JoinRequestsService,
   ) {}
 
@@ -335,8 +337,16 @@ export class ChallengesService {
    */
   private async fundCreditPool(c: Challenge, userId: string, org: Organization | null) {
     if (c.currency !== 'credits' || c.creditPool !== 'bought' || c.sponsorPledge <= 0n || c.sponsorPool > 0n) return;
-    await this.credits.sponsor(userId, c.id, c.sponsorPledge, await this.creditPoolFee(c.sponsorPledge, org));
+    const fee = await this.creditPoolFee(c.sponsorPledge, org);
+    await this.credits.sponsor(userId, c.id, c.sponsorPledge, fee);
     c.sponsorPool = c.sponsorPledge;
+    // Listed with later sponsorships, so the organization's Sponsorship page and the person's own list show it.
+    // Only a listing: the credits are already paid, so a failure here must not undo the challenge.
+    await this.sponsorRows
+      .save(
+        this.sponsorRows.create({ challengeId: c.id, sponsorUserId: userId, orgId: org?.id ?? null, wallet: 'credits', amount: c.sponsorPledge, fee, status: 'confirmed', signature: `sponsor:${c.id}`, feeStatus: fee > 0n ? 'paid' : 'none' }),
+      )
+      .catch((e: unknown) => new Logger('Challenges').warn(`Sponsor pool for ${c.id} paid but not listed: ${e instanceof Error ? e.message : e}`));
   }
 
   private async feesFor() {

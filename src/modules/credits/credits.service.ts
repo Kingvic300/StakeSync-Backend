@@ -161,6 +161,8 @@ export class CreditsService {
       await this.add(e.userId, 'refund', -e.amount, `back:${e.ref}`, challengeId, manager, 'bought');
       if (e.kind === 'sponsored') pool += -e.amount;
     }
+    // Shown as "Reclaimed" on the sponsor's and the organization's lists.
+    if (paid.length) await manager.query(`UPDATE sponsor_contributions SET reclaimed = true WHERE challenge_id = $1 AND wallet = 'credits'`, [challengeId]);
     return pool;
   }
 
