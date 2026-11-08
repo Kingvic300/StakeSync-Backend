@@ -18,6 +18,12 @@ import { PAYSTACK_ACCOUNT_CHARGE, paystackAccountsEnabled, PaystackService, upst
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, type HorizonPayment } from './stellar-deposits.js';
 
+/** Settings key holding where the Stellar deposit scan left off: `{ account, token }` (Horizon paging token). */
+const STELLAR_CURSOR = 'stellar_deposit_cursor';
+/** Horizon's largest page, and how many pages one scan reads before leaving the rest for the next minute. */
+const STELLAR_PAGE = 200;
+const STELLAR_MAX_PAGES = 10;
+
 /** USDC deposit addresses need DEPOSIT_SEED (64 hex characters) and USDC_DEPOSITS_ENABLED=true. */
 export const usdcDepositsEnabled = () => /^[0-9a-f]{64}$/i.test(process.env.DEPOSIT_SEED ?? '') && process.env.USDC_DEPOSITS_ENABLED === 'true' && process.env.CHAIN !== 'stellar';
 
@@ -373,8 +379,9 @@ export class DepositsService {
   private unmatched = new Set<string>();
 
   /**
-   * Reads the latest payments into the deposit account from Horizon and credits each USDC payment
-   * whose memo belongs to someone. Each payment credits once (its operation id is the deposit's id).
+   * Reads new payments into the deposit account from Horizon, from where the last scan stopped, and
+   * credits each USDC payment whose memo belongs to someone. Each payment credits once (its operation
+   * id is the deposit's id).
    * Returns what was newly credited, per person.
    */
   @Cron(CronExpression.EVERY_MINUTE)
@@ -388,26 +395,26 @@ export class DepositsService {
     const credited = new Map<string, bigint>();
     this.stellarBusy = true;
     try {
-      const res = await fetch(`${horizonUrl()}/accounts/${account}/payments?order=desc&limit=200&join=transactions`, { signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) {
-        this.log.warn(`Horizon payments: HTTP ${res.status}`);
+      const saved = await this.settings.get<{ account: string; token: string } | undefined>(STELLAR_CURSOR);
+      if (saved?.account !== account || !saved.token) {
+        // First run (or a new deposit account): the latest page, then carry on from its newest payment.
+        const page = await this.horizonPayments(account, 'order=desc');
+        if (!page) return credited;
+        await this.creditArrivals(page, account, credited);
+        const newest = page[0]?.paging_token;
+        if (newest) await this.settings.set(STELLAR_CURSOR, { account, token: newest });
         return credited;
       }
-      const body = (await res.json()) as { _embedded?: { records?: HorizonPayment[] } };
-      const arrivals = stellarArrivals(body._embedded?.records ?? [], account);
-      if (!arrivals.length) return credited;
-      const owners = await this.accounts.find({ where: [...new Set(arrivals.map((a) => a.memo).filter((m): m is string => !!m))].map((m) => ({ provider: 'stellar' as const, address: memoKey(m) })) });
-      for (const a of arrivals) {
-        const owner = a.memo ? owners.find((o) => o.address === memoKey(a.memo!)) : undefined;
-        if (!owner) {
-          // No memo, or one that isn't anyone's: the money is in the treasury; support refunds it by hand.
-          if (!this.unmatched.has(a.id)) {
-            this.unmatched.add(a.id);
-            this.log.warn(`Stellar deposit ${a.id} of ${toUsd(a.amount)} USDC from ${a.from ?? 'unknown'} has ${a.memo ? `unknown memo ${a.memo}` : 'no memo'}; refund it manually.`);
-          }
-          continue;
-        }
-        if (await this.credit(owner.userId, 'stellar', a.id, a.amount, a.amount, '1', a.from)) credited.set(owner.userId, (credited.get(owner.userId) ?? 0n) + a.amount);
+      // Every payment since the cursor, oldest first. The cursor moves only after a page is fully
+      // credited, so a crash or a Horizon outage picks up where it stopped and nothing is skipped.
+      let token = saved.token;
+      for (let i = 0; i < STELLAR_MAX_PAGES; i++) {
+        const page = await this.horizonPayments(account, `order=asc&cursor=${encodeURIComponent(token)}`);
+        if (!page?.length) break;
+        await this.creditArrivals(page, account, credited);
+        token = page[page.length - 1].paging_token ?? token;
+        await this.settings.set(STELLAR_CURSOR, { account, token });
+        if (page.length < STELLAR_PAGE) break;
       }
     } catch (e) {
       this.log.warn(`Stellar deposit scan failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -415,6 +422,37 @@ export class DepositsService {
       this.stellarBusy = false;
     }
     return credited;
+  }
+
+  /** One page of payments into the deposit account from Horizon, or null if Horizon refused. */
+  private async horizonPayments(account: string, query: string) {
+    const res = await fetch(`${horizonUrl()}/accounts/${account}/payments?${query}&limit=${STELLAR_PAGE}&join=transactions`, { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) {
+      this.log.warn(`Horizon payments: HTTP ${res.status}`);
+      return null;
+    }
+    const body = (await res.json()) as { _embedded?: { records?: HorizonPayment[] } };
+    return body._embedded?.records ?? [];
+  }
+
+  /** Credits each USDC payment in `records` whose memo belongs to someone, adding it to `credited`. */
+  private async creditArrivals(records: HorizonPayment[], account: string, credited: Map<string, bigint>) {
+    const arrivals = stellarArrivals(records, account);
+    if (!arrivals.length) return;
+    const memos = [...new Set(arrivals.map((a) => a.memo).filter((m): m is string => !!m))];
+    const owners = memos.length ? await this.accounts.find({ where: memos.map((m) => ({ provider: 'stellar' as const, address: memoKey(m) })) }) : [];
+    for (const a of arrivals) {
+      const owner = a.memo ? owners.find((o) => o.address === memoKey(a.memo!)) : undefined;
+      if (!owner) {
+        // No memo, or one that isn't anyone's: the money is in the treasury; support refunds it by hand.
+        if (!this.unmatched.has(a.id)) {
+          this.unmatched.add(a.id);
+          this.log.warn(`Stellar deposit ${a.id} of ${toUsd(a.amount)} USDC from ${a.from ?? 'unknown'} has ${a.memo ? `unknown memo ${a.memo}` : 'no memo'}; refund it manually.`);
+        }
+        continue;
+      }
+      if (await this.credit(owner.userId, 'stellar', a.id, a.amount, a.amount, '1', a.from)) credited.set(owner.userId, (credited.get(owner.userId) ?? 0n) + a.amount);
+    }
   }
 
   /** "I've sent it" for Stellar: scans now instead of waiting for the next minute. */

@@ -22,6 +22,8 @@ export const memoKey = (memo: string) => `memo:${memo}`;
 
 export interface HorizonPayment {
   id: string;
+  /** Horizon's cursor for this record: where the next scan picks up. */
+  paging_token?: string;
   type: string;
   to?: string;
   from?: string;
