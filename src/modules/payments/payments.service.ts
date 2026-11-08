@@ -6,6 +6,7 @@ import { In, IsNull, LessThan, MoreThan, Not, Repository } from 'typeorm';
 import { AppError, conflict, forbidden, notFound } from '../../common/errors.js';
 import { Events, type MoneyEvent } from '../../common/events.js';
 import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, toUsd } from '../../common/money.js';
+import { isDuel } from '../../common/settlement-math.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
 import { CREDIT_LABEL, CreditsService } from '../credits/credits.service.js';
@@ -212,8 +213,9 @@ export class PaymentsService {
   // ---------- sponsoring (PRD §8 rewards, §14) ----------
 
   async sponsor(userId: string, slug: string, amountUsd: number, orgSlug?: string) {
-    if (!realMoneyEnabled()) throw new AppError('real_money_off', REAL_MONEY_OFF, HttpStatus.FORBIDDEN);
     const c = await this.challengesService.visible(slug, userId);
+    if (c.currency === 'credits') return this.sponsorInCredits(userId, c, amountUsd, orgSlug);
+    if (!realMoneyEnabled()) throw new AppError('real_money_off', REAL_MONEY_OFF, HttpStatus.FORBIDDEN);
     if (!c.onChain || !c.challengePda) throw new AppError('not_sponsorable', 'This challenge can’t take sponsorship.');
     if (!['open', 'live'].includes(c.status) || new Date() >= c.endsAt) throw conflict('sponsorship_closed', 'Sponsorship is closed for this challenge.');
     const limits = await this.settings.limits();
@@ -239,6 +241,43 @@ export class PaymentsService {
     const contribution = await this.sponsors.save(this.sponsors.create({ challengeId: c.id, sponsorUserId: userId, orgId, wallet: wallet.address, amount, fee, status: 'pending' }));
     await this.rent.ensure(wallet); // the first sponsorship creates a small account
     return { status: 'needs_signature' as const, contributionId: contribution.id, fee: toUsd(fee), ...(await this.chain.sponsorTx(c.challengePda, wallet.address, amount, fee)) };
+  }
+
+  /** The organization a sponsorship is made for, when the person is one of its owners or admins. */
+  private async sponsoringOrg(userId: string, orgSlug?: string) {
+    if (!orgSlug) return null;
+    const m = await this.members.createQueryBuilder('m').innerJoin('organizations', 'o', 'o.id = m.org_id').where('o.slug = :orgSlug AND m.user_id = :userId', { orgSlug, userId }).getOne();
+    if (!m || !['Owner', 'Admin'].includes(m.role)) throw forbidden('Only owners and admins can sponsor for this organization.');
+    return m.orgId;
+  }
+
+  /**
+   * Adds to a bought-credit challenge's sponsor pool from the person's bought credits. Anyone who can
+   * see the challenge can sponsor it until it ends; organizations pay their fee on top. The pool is
+   * split equally between finishers, or returned to each sponsor if nobody finishes (and with the fee
+   * if the challenge is cancelled).
+   */
+  private async sponsorInCredits(userId: string, c: Challenge, amountUsd: number, orgSlug?: string) {
+    if (c.creditPool !== 'bought') throw new AppError('not_sponsorable', 'Welcome-credit challenges don’t have sponsor pools: welcome credits are play money.');
+    if (isDuel(c)) throw new AppError('not_sponsorable', '1-on-1s don’t have sponsor pools: the winner takes the other person’s stake.');
+    if (!['open', 'live'].includes(c.status) || new Date() >= c.endsAt) throw conflict('sponsorship_closed', 'Sponsorship is closed for this challenge.');
+    const limits = await this.settings.limits();
+    if (!Number.isInteger(amountUsd) || amountUsd < 1) throw new AppError('invalid_amount', 'Sponsor at least 1 credit, in whole credits.');
+    const room = limits.maxSponsorUsd - Math.floor(toUsd(c.sponsorPool));
+    if (amountUsd > room) {
+      throw new AppError('invalid_amount', room > 0 ? `This pool can take up to ${room.toLocaleString('en')} more credits.` : 'This sponsor pool is full.');
+    }
+    const orgId = await this.sponsoringOrg(userId, orgSlug);
+    const amount = toUnits(amountUsd);
+    const fee = orgId ? (amount * BigInt((await this.settings.fees()).orgSponsorBps ?? 500)) / 10_000n : 0n;
+    const ref = `sponsor:${c.id}:${randomUUID()}`;
+    await this.credits.sponsor(userId, c.id, amount, fee, ref);
+    // Kept with the on-chain ones so organizations see it under Sponsorship.
+    await this.sponsors.save(
+      this.sponsors.create({ challengeId: c.id, sponsorUserId: userId, orgId, wallet: 'credits', amount, fee, status: 'confirmed', signature: ref.slice(0, 100), feeStatus: fee > 0n ? 'paid' : 'none' }),
+    );
+    this.events.emit(Events.Sponsored, { userId, challengeId: c.id, amount, signature: ref } satisfies MoneyEvent);
+    return { status: 'sponsored' as const, amount: amountUsd, fee: toUsd(fee) };
   }
 
   /**
@@ -286,6 +325,7 @@ export class PaymentsService {
     const s = await this.sponsors.findOneBy({ id: contributionId, sponsorUserId: userId, status: 'confirmed' });
     if (!s) throw notFound('sponsorship');
     if (s.reclaimed) throw conflict('already_reclaimed', 'You already took this sponsorship back.');
+    if (s.wallet === 'credits') throw conflict('automatic_refund', 'Credit sponsorships come back to your bought credits on their own if the challenge is cancelled or nobody finishes.');
     const c = await this.challenges.findOneByOrFail({ id: s.challengeId });
     if (!(c.status === 'cancelled' || (c.status === 'ended' && c.finisherCount === 0))) {
       throw conflict('cannot_reclaim', 'Sponsorship comes back only if the challenge was cancelled or nobody finished.');

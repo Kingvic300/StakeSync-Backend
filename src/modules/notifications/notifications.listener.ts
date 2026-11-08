@@ -81,7 +81,7 @@ export class NotificationsListener {
     await this.notifications.notify(p.userId, {
       kind: 'activity',
       title: `You're in ${c.title}`,
-      body: `It starts ${starts}. Each day: ${c.requirement}. ${c.freeStrikes ? `You have ${c.freeStrikes} free strikes.` : ''}${p.stake > 0n ? ` Your ${usd(p.stake)} stake is held in escrow until it ends.` : ''}`.trim(),
+      body: `It starts ${starts}. Each day: ${c.requirement}. ${c.freeStrikes ? `You have ${c.freeStrikes} free strikes.` : ''}${p.stake > 0n ? (c.currency === 'credits' ? ` Your ${usd(p.stake)} stake in ${c.creditPool === 'bought' ? 'bought' : 'welcome'} credits is locked to the challenge until it ends.` : ` Your ${usd(p.stake)} stake is held in escrow until it ends.`) : ''}`.trim(),
       href: `/c/${c.slug}`,
       email: true,
       emailAction: 'Open the challenge',
@@ -183,7 +183,7 @@ export class NotificationsListener {
     if (!c || !p) return;
     const credits = c.currency === 'credits';
     if (isDuel(c)) {
-      const unit = credits ? ' in credits' : '';
+      const unit = credits ? ` in ${c.creditPool === 'bought' ? 'bought' : 'welcome'} credits` : '';
       const won = p.completed && p.claimable !== null && p.claimable > p.stake;
       const [title, body] = won
         ? [`You won ${c.title}`, `You were more consistent. ${usd(p.claimable!)}${unit} is in your balance: your stake back plus your winnings, less Stake-Sync’s 20%.`]
@@ -198,7 +198,7 @@ export class NotificationsListener {
         kind: 'completed',
         title: `You completed ${c.title}`,
         body: credits
-          ? 'It’s on your profile as a verified achievement. Your credits and any winnings are back in your balance.'
+          ? `It’s on your profile as a verified achievement. ${p.claimable > 0n ? `${usd(p.claimable)} in ${c.creditPool === 'bought' ? 'bought' : 'welcome'} credits (your stake back plus any winnings) is in your balance.` : 'Your stake and any winnings are back in your balance.'}`
           : 'It’s on your profile as a verified achievement. If you staked, your money and any reward are ready to claim in your wallet.',
         href: credits ? '/wallet' : '/wallet#claims',
         email: true,
@@ -209,7 +209,7 @@ export class NotificationsListener {
       await this.notifications.notify(p.userId, {
         kind: 'activity',
         title: `${c.title} has ended`,
-        body: p.stake > 0n ? `You didn't complete it this time, so your ${usd(p.stake)}${credits ? ' credit' : ''} stake was forfeited under the rules. Missed days you think were wrong can still be disputed until the window closes.` : "You didn't complete it this time. There's always the next one.",
+        body: p.stake > 0n ? `You didn't complete it this time, so your ${usd(p.stake)}${credits ? ` ${c.creditPool === 'bought' ? 'bought' : 'welcome'}-credit` : ''} stake was forfeited under the rules. Missed days you think were wrong can still be disputed until the window closes.` : "You didn't complete it this time. There's always the next one.",
         href: `/c/${c.slug}`,
         email: true,
         emailAction: 'See your results',

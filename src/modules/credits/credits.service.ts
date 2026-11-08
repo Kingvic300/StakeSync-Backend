@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, LessThan, Repository, type EntityManager } from 'typeorm';
+import { DataSource, type EntityManager, In, LessThan, Repository } from 'typeorm';
 import { AppError } from '../../common/errors.js';
 import { Events, type CreditsLowEvent, type UserEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
@@ -120,38 +120,48 @@ export class CreditsService {
   }
 
   /**
-   * Pays a challenge's sponsor pool, plus an organization's fee, from bought credits. Locked and
-   * idempotent like a stake: paying the same challenge's pool twice takes nothing more.
+   * Pays into a bought-credit challenge's sponsor pool, plus an organization's fee, from bought
+   * credits, and adds it to the challenge's pool in the same transaction. Locked per person and
+   * idempotent by `ref`: the same ref never takes credits twice. The challenge must still be open
+   * or live and not past its end, checked with its row locked so settlement can't start meanwhile.
+   * `ref` defaults to the publisher's pool for the challenge.
    */
-  async sponsor(userId: string, challengeId: string, amount: bigint, fee = 0n) {
+  async sponsor(userId: string, challengeId: string, amount: bigint, fee = 0n, ref = `sponsor:${challengeId}`) {
     await this.data.transaction(async (m) => {
       await m.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`credits:${userId}`]);
-      if (await m.findOneBy(CreditEntry, { ref: `sponsor:${challengeId}` })) return;
+      if (await m.findOneBy(CreditEntry, { ref })) return;
+      const [row] = (await m.query('SELECT status, ends_at FROM challenges WHERE id = $1 FOR UPDATE', [challengeId])) as { status: string; ends_at: Date }[];
+      if (!row || !['open', 'live'].includes(row.status) || new Date(row.ends_at) <= new Date()) {
+        throw new AppError('sponsorship_closed', 'Sponsorship is closed for this challenge.', HttpStatus.CONFLICT);
+      }
       const balance = await this.balance(userId, m, 'bought');
       if (balance < amount + fee) {
-        const feeNote = fee > 0n ? ` That's the ${credits(amount)} pool plus the ${credits(fee)} organization fee.` : '';
-        throw new AppError('insufficient_credits', `Sponsor pools are paid in bought credits. You need ${credits(amount + fee)} and have ${credits(balance)}.${feeNote} Buy credits or lower the pool.`, HttpStatus.PAYMENT_REQUIRED, {
+        const feeNote = fee > 0n ? ` That's ${credits(amount)} for the pool plus the ${credits(fee)} organization fee.` : '';
+        throw new AppError('insufficient_credits', `Sponsor pools are paid in bought credits. You need ${credits(amount + fee)} and have ${credits(balance)}.${feeNote} Buy credits or lower the amount.`, HttpStatus.PAYMENT_REQUIRED, {
           balance: toUsd(balance),
           pool: toUsd(amount),
           fee: toUsd(fee),
           bucket: 'bought',
         });
       }
-      await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'sponsored', amount: -amount, ref: `sponsor:${challengeId}`, bucket: 'bought' }).execute();
-      if (fee > 0n) await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'sponsor_fee', amount: -fee, ref: `sponsorfee:${challengeId}`, bucket: 'bought' }).execute();
+      await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'sponsored', amount: -amount, ref, bucket: 'bought' }).execute();
+      if (fee > 0n) await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind: 'sponsor_fee', amount: -fee, ref: `fee:${ref}`, bucket: 'bought' }).execute();
+      await m.query('UPDATE challenges SET sponsor_pool = sponsor_pool + $1 WHERE id = $2', [amount.toString(), challengeId]);
     });
   }
 
   /**
-   * Gives a challenge's sponsor pool back to whoever paid it, and the organization fee too when
-   * `withFee` (a cancelled challenge). Idempotent. Returns the pool amount refunded.
+   * Gives every sponsor of a challenge their part of the pool back, and their organization fees
+   * too when `withFee` (a cancelled challenge). Idempotent. Returns the pool amount refunded.
    */
   async refundSponsor(challengeId: string, withFee: boolean, manager: EntityManager = this.entries.manager) {
-    const paid = await manager.findOneBy(CreditEntry, { ref: `sponsor:${challengeId}` });
-    if (paid) await this.add(paid.userId, 'refund', -paid.amount, `sponsorback:${challengeId}`, challengeId, manager, 'bought');
-    const fee = withFee ? await manager.findOneBy(CreditEntry, { ref: `sponsorfee:${challengeId}` }) : null;
-    if (fee) await this.add(fee.userId, 'refund', -fee.amount, `sponsorfeeback:${challengeId}`, challengeId, manager, 'bought');
-    return paid ? -paid.amount : 0n;
+    const paid = await manager.findBy(CreditEntry, { challengeId, kind: In(withFee ? ['sponsored', 'sponsor_fee'] : ['sponsored']) });
+    let pool = 0n;
+    for (const e of paid) {
+      await this.add(e.userId, 'refund', -e.amount, `back:${e.ref}`, challengeId, manager, 'bought');
+      if (e.kind === 'sponsored') pool += -e.amount;
+    }
+    return pool;
   }
 
   /**

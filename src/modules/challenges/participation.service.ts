@@ -269,7 +269,7 @@ export class ParticipationService {
     await this.notifications.notify(p.userId, {
       kind: 'activity',
       title: `You're in: ${c.title}`,
-      body: p.stake > 0n ? `$${toUsd(p.stake)}${credits ? ' in credits is on the line' : ' is locked in the challenge escrow'}. It starts ${c.startsAt.toUTCString().slice(0, 16)}.` : `It starts ${c.startsAt.toUTCString().slice(0, 16)}.`,
+      body: p.stake > 0n ? `${credits ? `${toUsd(p.stake)} ${c.creditPool === 'bought' ? 'bought' : 'welcome'} credits are on the line` : `$${toUsd(p.stake)} is locked in the challenge escrow`}. It starts ${c.startsAt.toUTCString().slice(0, 16)}.` : `It starts ${c.startsAt.toUTCString().slice(0, 16)}.`,
       href: `/c/${c.slug}`,
       dedupeKey: `joined:${p.id}`,
     });

@@ -165,7 +165,7 @@ export class ChallengesService {
       stakeMin = toUnits(lo);
       stakeMax = toUnits(hi);
     }
-    if (stakeMax > BigInt(limits.maxStakeUsd) * USDC) throw new AppError('invalid_stake', `Stakes are capped at $${limits.maxStakeUsd} for now.`);
+    if (stakeMax > BigInt(limits.maxStakeUsd) * USDC) throw new AppError('invalid_stake', `Stakes are capped at ${limits.maxStakeUsd} credits per person for now.`);
     // Steam and Twitch need keys; until they're set those checks can't run, so don't take money on them.
     if (dto.providers.includes('steam') && !steamEnabled()) throw new AppError('provider_off', 'Steam checks aren’t switched on yet. Pick another way to check progress.');
     if (dto.providers.includes('twitch') && !twitchEnabled()) throw new AppError('provider_off', 'Twitch checks aren’t switched on yet. Pick another way to check progress.');
@@ -183,7 +183,7 @@ export class ChallengesService {
     // Sponsor pools are paid in bought credits. Welcome credits are play money, so their challenges have none.
     if (credits && !bought && pledge > 0n) throw new AppError('invalid_pool', 'Welcome-credit challenges don’t have sponsor pools. Switch to bought credits to add one.');
     if (pledge > 0n && dto.format === 'duel') throw new AppError('invalid_pool', '1-on-1s don’t have sponsor pools: the winner takes the other person’s stake.');
-    if (pledge > BigInt(limits.maxSponsorUsd) * USDC) throw new AppError('invalid_pool', `Sponsor pools are capped at $${limits.maxSponsorUsd.toLocaleString('en')}.`);
+    if (pledge > BigInt(limits.maxSponsorUsd) * USDC) throw new AppError('invalid_pool', `Sponsor pools are capped at ${limits.maxSponsorUsd.toLocaleString('en')} credits.`);
 
     // Requirement
     const days = dto.mode === 'days';
@@ -336,7 +336,6 @@ export class ChallengesService {
   private async fundCreditPool(c: Challenge, userId: string, org: Organization | null) {
     if (c.currency !== 'credits' || c.creditPool !== 'bought' || c.sponsorPledge <= 0n || c.sponsorPool > 0n) return;
     await this.credits.sponsor(userId, c.id, c.sponsorPledge, await this.creditPoolFee(c.sponsorPledge, org));
-    await this.challenges.update({ id: c.id }, { sponsorPool: c.sponsorPledge });
     c.sponsorPool = c.sponsorPledge;
   }
 

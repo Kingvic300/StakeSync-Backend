@@ -101,7 +101,7 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
       'A period can only count against you if the verifier records it as missed.',
       'If a verification provider is down, that period is protected and can never become a miss.',
       c.currency === 'credits'
-        ? 'Credits can’t be sent to other people. Winnings stay credits; only credits you bought can ever be cashed out. Payouts follow these rules only.'
+        ? 'Stakes are locked to this challenge and paid out only by these rules. Credits can’t be sent to other people. Winnings are paid in the same kind of credits as the stakes; only bought credits can be withdrawn.'
         : 'Stake-Sync cannot withdraw escrowed funds. Payouts follow these rules only.',
     ],
   };

@@ -407,7 +407,7 @@ export class AuthService {
 
   async issue(user: User, ctx: RequestContext, admin = false, mfa = false) {
     if (user.status === 'suspended') {
-      throw new AppError('account_suspended', 'This account is suspended. Email stakesync2@gmail.com and we’ll explain what happens next. Any money in active challenges stays safe in escrow.', HttpStatus.FORBIDDEN);
+      throw new AppError('account_suspended', 'This account is suspended. Email stakesync2@gmail.com and we’ll explain what happens next. Your credits in active challenges stay locked to them and settle by their rules.', HttpStatus.FORBIDDEN);
     }
     if (user.status === 'closed') throw new AppError('account_closed', 'This account was closed. Email stakesync2@gmail.com to reopen it.', HttpStatus.FORBIDDEN);
 
