@@ -376,7 +376,7 @@ export class Withdrawal extends BaseEntity {
 }
 
 /** usdc: Solana USDC to a derived address. stellar: Stellar USDC to the treasury with a personal memo. */
-export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar' | 'linq';
+export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar';
 
 /**
  * Where a member sends money to buy credits: their own Rubies account number (naira by bank
@@ -417,73 +417,6 @@ export class DepositAccount extends BaseEntity {
   /** USDC: when money last arrived that hasn't been moved to the treasury yet. */
   @Column({ type: 'timestamptz', nullable: true })
   sweepDueAt: Date | null;
-
-  /** Linq: when the provider verified this person's NIN (their customer reference is `address`). */
-  @Column({ type: 'timestamptz', nullable: true })
-  verifiedAt: Date | null;
-}
-
-export type LinqOrderState = 'open' | 'paid' | 'failed' | 'credited' | 'abandoned';
-
-/**
- * A naira-to-USDC order at Linq: the member pays naira into `accountNumber`, Linq sends USDC on
- * Stellar to our deposit account, and the payment (`txHash`, checked on Horizon) becomes bought
- * credits once. The account details are kept so a refresh never loses where to pay.
- */
-@Entity('linq_orders')
-export class LinqOrderRecord extends BaseEntity {
-  @Index()
-  @Column('uuid')
-  userId: string;
-
-  @Index({ unique: true })
-  @Column({ type: 'varchar', length: 100 })
-  orderId: string;
-
-  @Column({ type: 'varchar', length: 60 })
-  customerRef: string;
-
-  /** USDC asked for, in 6-decimal units. */
-  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
-  amountUsdc: bigint;
-
-  @Column({ type: 'numeric', precision: 16, scale: 2 })
-  amountNgn: string;
-
-  /** Naira per USDC locked into the order. */
-  @Column({ type: 'numeric', precision: 14, scale: 2 })
-  rate: string;
-
-  @Column({ type: 'numeric', precision: 16, scale: 2, default: 0 })
-  fee: string;
-
-  @Column({ type: 'varchar', length: 20 })
-  accountNumber: string;
-
-  @Column({ type: 'varchar', length: 80 })
-  bankName: string;
-
-  @Column({ type: 'varchar', length: 120 })
-  accountName: string;
-
-  @Column({ type: 'timestamptz' })
-  expiresAt: Date;
-
-  @Index()
-  @Column({ type: 'varchar', length: 10, default: 'open' })
-  state: LinqOrderState;
-
-  /** Linq's own status word, as last read. */
-  @Column({ type: 'varchar', length: 60, nullable: true })
-  providerStatus: string | null;
-
-  /** The Stellar payment that delivered it. One payment pays one order. */
-  @Index({ unique: true, where: '"tx_hash" IS NOT NULL' })
-  @Column({ type: 'varchar', length: 64, nullable: true })
-  txHash: string | null;
-
-  @Column({ type: 'timestamptz', nullable: true })
-  creditedAt: Date | null;
 }
 
 /**

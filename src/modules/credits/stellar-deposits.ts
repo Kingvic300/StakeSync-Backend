@@ -32,8 +32,6 @@ export interface HorizonPayment {
   asset_code?: string;
   asset_issuer?: string;
   transaction_successful?: boolean;
-  transaction_hash?: string;
-  created_at?: string;
   transaction?: { memo_type?: string; memo?: string; successful?: boolean };
 }
 
@@ -44,10 +42,6 @@ export interface StellarArrival {
   /** App units (6 decimals); Stellar amounts have 7, the 7th is dropped. */
   amount: bigint;
   from: string | null;
-  /** The Stellar transaction it came in. A Linq delivery is matched to its order by this. */
-  txHash: string | null;
-  /** When it landed (Horizon's created_at), or null if Horizon didn't say. */
-  at: Date | null;
 }
 
 /** "12.3456789" → 12_345_678 (6 decimals, rounded down). Null if it isn't a plain positive amount. */
@@ -70,8 +64,7 @@ export function stellarArrivals(records: HorizonPayment[], account: string): Ste
     // Exchanges send the memo as an ID memo; some send the same number as a text memo.
     const t = r.transaction;
     const memo = t && (t.memo_type === 'id' || t.memo_type === 'text') && /^\d{1,19}$/.test((t.memo ?? '').trim()) ? (t.memo ?? '').trim().replace(/^0+(?=\d)/, '') : null;
-    const at = r.created_at ? new Date(r.created_at) : null;
-    out.push({ id: r.id, memo, amount, from: r.from ?? null, txHash: r.transaction_hash ?? null, at: at && !Number.isNaN(at.getTime()) ? at : null });
+    out.push({ id: r.id, memo, amount, from: r.from ?? null });
   }
   return out;
 }

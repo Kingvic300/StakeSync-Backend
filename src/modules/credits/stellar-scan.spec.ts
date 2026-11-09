@@ -45,7 +45,7 @@ function setup(pages: HorizonPayment[][], cursor?: { account: string; token: str
     urls.push(String(url));
     return Response.json({ _embedded: { records: pages[i++] ?? [] } });
   });
-  const s = new DepositsService(accounts as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, settings as never, notifications as never, data as never);
+  const s = new DepositsService(accounts as never, {} as never, {} as never, {} as never, {} as never, {} as never, settings as never, notifications as never, data as never);
   return { s, store, urls, credited };
 }
 

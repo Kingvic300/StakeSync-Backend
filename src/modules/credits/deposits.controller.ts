@@ -1,10 +1,8 @@
-import { Body, Controller, Delete, Get, Headers, HttpCode, Param, Post, Req, type RawBodyRequest } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { AppError } from '../../common/errors.js';
-import type { Request } from 'express';
 import { DepositsService } from './deposits.service.js';
-import { LINQ_SIGNATURE_HEADER } from './linq.service.js';
 import { paystackEnabled, PaystackService } from './paystack.service.js';
 import { RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { NIGERIAN_BANKS } from './banks.js';
@@ -49,61 +47,6 @@ export class DepositsController {
   @HttpCode(200)
   checkStellar(@CurrentUser() user: AuthUser) {
     return this.deposits.checkStellar(user.id);
-  }
-
-  // ---------- naira through Linq ----------
-
-  /** Registers this member with the naira provider (phone; name and email come from the profile). */
-  @Throttle({ default: { limit: 5, ttl: 3600_000 } })
-  @Post('deposit/naira/customer')
-  @HttpCode(200)
-  nairaCustomer(@CurrentUser() user: AuthUser, @Body() body: { phone?: string }) {
-    return this.deposits.nairaCustomer(user.id, String(body?.phone ?? ''));
-  }
-
-  /** NIN check, once ever. The NIN is passed to the provider and never stored or logged. */
-  @Throttle({ default: { limit: 5, ttl: 3600_000 } })
-  @Post('deposit/naira/kyc')
-  @HttpCode(200)
-  nairaKyc(@CurrentUser() user: AuthUser, @Body() body: { nin?: string }) {
-    return this.deposits.nairaKyc(user.id, String(body?.nin ?? ''));
-  }
-
-  @Throttle({ default: { limit: 30, ttl: 600_000 } })
-  @Get('deposit/naira/quote')
-  nairaQuote() {
-    return this.deposits.nairaQuote();
-  }
-
-  @Throttle({ default: { limit: 10, ttl: 3600_000 } })
-  @Post('deposit/naira/orders')
-  nairaOrder(@CurrentUser() user: AuthUser, @Body() body: { credits?: number }) {
-    return this.deposits.nairaOrder(user.id, Number(body?.credits));
-  }
-
-  @Get('deposit/naira/orders/active')
-  nairaActive(@CurrentUser() user: AuthUser) {
-    return this.deposits.nairaActive(user.id);
-  }
-
-  @Throttle({ default: { limit: 60, ttl: 600_000 } })
-  @Get('deposit/naira/orders/:orderId')
-  nairaStatus(@CurrentUser() user: AuthUser, @Param('orderId') orderId: string) {
-    return this.deposits.nairaStatus(user.id, orderId);
-  }
-
-  @Delete('deposit/naira/orders/:orderId')
-  nairaAbandon(@CurrentUser() user: AuthUser, @Param('orderId') orderId: string) {
-    return this.deposits.nairaAbandon(user.id, orderId);
-  }
-
-  /** Linq signs the raw body (HMAC-SHA256, x-linq-signature). Amounts are read from the chain, not from this. */
-  @Public()
-  @Throttle({ default: { limit: 600, ttl: 60_000 } })
-  @Post('linq/webhook')
-  @HttpCode(200)
-  linqWebhook(@Req() req: RawBodyRequest<Request>, @Headers(LINQ_SIGNATURE_HEADER) signature?: string) {
-    return this.deposits.linqWebhook(req.rawBody, signature);
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */

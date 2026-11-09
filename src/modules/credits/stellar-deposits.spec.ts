@@ -26,7 +26,7 @@ describe('Stellar USDC deposits', () => {
   });
 
   it('credits a USDC payment to the account, with its memo', () => {
-    expect(stellarArrivals([pay({})], ACCOUNT)).toEqual([{ id: '1', memo: '100001', amount: 25_000_000n, from: 'GSENDER', txHash: null, at: null }]);
+    expect(stellarArrivals([pay({})], ACCOUNT)).toEqual([{ id: '1', memo: '100001', amount: 25_000_000n, from: 'GSENDER' }]);
   });
 
   it('accepts the memo number sent as text, and path payments that deliver USDC', () => {
