@@ -5,24 +5,54 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction } from '@solana/spl-token';
 import { Keypair, PublicKey, type ParsedTransactionWithMeta } from '@solana/web3.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { DataSource, IsNull, LessThan, Not, Repository } from 'typeorm';
-import { AppError, notFound, unavailable } from '../../common/errors.js';
+import { DataSource, In, IsNull, LessThan, MoreThan, Not, Repository } from 'typeorm';
+import { AppError, errMsg, notFound, unavailable } from '../../common/errors.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { CreditEntry, Deposit, DepositAccount, type DepositProvider } from '../payments/entities/payment.entities.js';
+import { CreditEntry, Deposit, DepositAccount, LinqOrderRecord, type DepositProvider } from '../payments/entities/payment.entities.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { USDC_DECIMALS } from '../payments/solana/stake-sync.constants.js';
 import { User } from '../users/entities/user.entities.js';
 import { PAYSTACK_ACCOUNT_CHARGE, paystackAccountsEnabled, PaystackService, upstreamStatus } from './paystack.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
-import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, type HorizonPayment } from './stellar-deposits.js';
+import { linqCustomerRef, linqEnabled, linqOutcome, LinqService, parseLinqEvent, validLinqSignature, type LinqWebhookEvent } from './linq.service.js';
+import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, type HorizonPayment, type StellarArrival } from './stellar-deposits.js';
 
 /** Settings key holding where the Stellar deposit scan left off: `{ account, token }` (Horizon paging token). */
 const STELLAR_CURSOR = 'stellar_deposit_cursor';
 /** Horizon's largest page, and how many pages one scan reads before leaving the rest for the next minute. */
 const STELLAR_PAGE = 200;
 const STELLAR_MAX_PAGES = 10;
+
+/** Smallest and largest naira order, in USDC (= credits). */
+const nairaMin = () => Number(process.env.LINQ_MIN_USD || 1);
+const nairaMax = () => Number(process.env.LINQ_MAX_USD || 500);
+/** How long after creating an order a Linq delivery can still be matched to it by amount. */
+const LINQ_MATCH_WINDOW_MS = 48 * 3600_000;
+
+/** A Nigerian mobile number as 11 local digits (08031234567), or null. */
+export function nigerianPhone(raw: string) {
+  const d = (raw ?? '').replace(/[\s\-()]/g, '').replace(/^\+?234/, '0');
+  return /^0[789][01]\d{8}$/.test(d) ? d : null;
+}
+
+/**
+ * The open Linq order a memo-less USDC arrival pays, when exactly one fits: created before it
+ * landed and within the match window, not yet paid by another transaction, for the same amount
+ * (within 1%). Ambiguity means no match; the webhook (which names the transaction) settles it.
+ */
+export function matchLinqOrder(a: Pick<StellarArrival, 'amount' | 'at'>, open: Pick<LinqOrderRecord, 'id' | 'amountUsdc' | 'createdAt' | 'txHash'>[]) {
+  const at = a.at?.getTime() ?? Date.now();
+  const fits = open.filter((o) => {
+    if (o.txHash) return false;
+    const created = o.createdAt.getTime();
+    if (created > at || at - created > LINQ_MATCH_WINDOW_MS) return false;
+    const diff = a.amount > o.amountUsdc ? a.amount - o.amountUsdc : o.amountUsdc - a.amount;
+    return diff * 100n <= o.amountUsdc;
+  });
+  return fits.length === 1 ? fits[0] : null;
+}
 
 /** USDC deposit addresses need DEPOSIT_SEED (64 hex characters) and USDC_DEPOSITS_ENABLED=true. */
 export const usdcDepositsEnabled = () => /^[0-9a-f]{64}$/i.test(process.env.DEPOSIT_SEED ?? '') && process.env.USDC_DEPOSITS_ENABLED === 'true' && process.env.CHAIN !== 'stellar';
@@ -67,7 +97,9 @@ export class DepositsService {
     @InjectRepository(DepositAccount) private readonly accounts: Repository<DepositAccount>,
     @InjectRepository(Deposit) private readonly deposits: Repository<Deposit>,
     @InjectRepository(User) private readonly users: Repository<User>,
+    @InjectRepository(LinqOrderRecord) private readonly linqOrders: Repository<LinqOrderRecord>,
     private readonly rubies: RubiesService,
+    private readonly linq: LinqService,
     private readonly paystack: PaystackService,
     private readonly solana: SolanaService,
     private readonly settings: SettingsService,
@@ -90,6 +122,7 @@ export class DepositsService {
     const bank = mine.find((a) => a.provider === provider);
     const usdc = mine.find((a) => a.provider === 'usdc');
     const stellar = mine.find((a) => a.provider === 'stellar');
+    const linq = mine.find((a) => a.provider === 'linq');
     return {
       bank: provider && price
         ? { enabled: true, pricePerCredit: price, account: bank ? { accountNumber: bank.address, bankName: bank.bankName, accountName: bank.accountName } : null }
@@ -98,6 +131,8 @@ export class DepositsService {
       stellar: stellarDepositsEnabled()
         ? { enabled: true, address: stellarDepositAccount(), memo: stellar ? stellar.address.replace(/^memo:/, '') : null }
         : { enabled: false, address: null, memo: null },
+      // Naira by bank transfer, delivered to us as USDC on Stellar by Linq. 1 USDC = 1 credit.
+      naira: linqEnabled() ? { enabled: true, registered: Boolean(linq), verified: Boolean(linq?.verifiedAt), min: nairaMin(), max: nairaMax() } : { enabled: false, registered: false, verified: false, min: nairaMin(), max: nairaMax() },
     };
   }
 
@@ -443,6 +478,7 @@ export class DepositsService {
     const owners = memos.length ? await this.accounts.find({ where: memos.map((m) => ({ provider: 'stellar' as const, address: memoKey(m) })) }) : [];
     for (const a of arrivals) {
       const owner = a.memo ? owners.find((o) => o.address === memoKey(a.memo!)) : undefined;
+      if (!owner && !a.memo && linqEnabled() && (await this.claimForLinq(a))) continue;
       if (!owner) {
         // No memo, or one that isn't anyone's: the money is in the treasury; support refunds it by hand.
         if (!this.unmatched.has(a.id)) {
@@ -464,6 +500,249 @@ export class DepositsService {
     return { credited: toUsd(credited.get(userId) ?? 0n) };
   }
 
+  // ---------- naira through Linq: bank transfer in, USDC on Stellar to the deposit account ----------
+
+  private linqStuck = new Set<string>();
+
+  private requireLinq() {
+    if (!linqEnabled()) throw unavailable('Paying with naira is being set up. Please try again later.');
+    return stellarDepositAccount()!;
+  }
+
+  /** Registers this member with Linq (once). Name and email come from their profile; phone from them. */
+  async nairaCustomer(userId: string, phoneRaw: string) {
+    this.requireLinq();
+    const user = await this.eligible(userId);
+    const phone = nigerianPhone(phoneRaw);
+    if (!phone) throw new AppError('invalid_phone', 'Enter a Nigerian mobile number, like 08031234567.');
+    if (!user.email) throw new AppError('email_required', 'Add an email to your account first.');
+    const have = await this.accounts.findOneBy({ userId, provider: 'linq' });
+    const [first, ...rest] = user.name.trim().split(/\s+/);
+    const c = await this.linq.provisionCustomer({ customerRef: have?.address ?? linqCustomerRef(userId), firstName: first, lastName: rest.join(' ') || first, email: user.email, phone });
+    if (!have) {
+      await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'linq', address: c.customerRef, verifiedAt: c.verified ? new Date() : null }).orIgnore().execute();
+    } else if (have.address !== c.customerRef || (c.verified && !have.verifiedAt)) {
+      // Linq named the reference this person's identity is bound to: that one is the real one from now on.
+      await this.accounts.update({ id: have.id }, { address: c.customerRef, ...(c.verified && !have.verifiedAt ? { verifiedAt: new Date() } : {}) });
+    }
+    return { registered: true, verified: c.verified };
+  }
+
+  /** NIN check, once per person ever. The NIN goes to Linq and nowhere else: not stored, not logged. */
+  async nairaKyc(userId: string, nin: string) {
+    this.requireLinq();
+    const account = await this.accounts.findOneBy({ userId, provider: 'linq' });
+    if (!account) throw new AppError('naira_not_registered', 'Add your phone number first.', HttpStatus.CONFLICT);
+    if (account.verifiedAt) return { verified: true };
+    const r = await this.linq.submitKyc(account.address, (nin ?? '').replace(/\D/g, ''));
+    if (r.verified) await this.accounts.update({ id: account.id }, { verifiedAt: new Date() });
+    return { verified: r.verified };
+  }
+
+  /** Naira per USDC (= per credit) right now. Shown before ordering; the order locks its own. */
+  async nairaQuote() {
+    this.requireLinq();
+    return { ngnPerCredit: await this.linq.rate(), min: nairaMin(), max: nairaMax() };
+  }
+
+  private nairaView(o: LinqOrderRecord) {
+    return {
+      id: o.orderId,
+      accountNumber: o.accountNumber,
+      bankName: o.bankName,
+      accountName: o.accountName,
+      amountNgn: Number(o.amountNgn),
+      fee: Number(o.fee),
+      credits: toUsd(o.amountUsdc),
+      rate: Number(o.rate),
+      expiresAt: o.expiresAt.toISOString(),
+      state: o.state,
+    };
+  }
+
+  /** A new order: the account to pay into, the naira to send, and until when. One open order at a time. */
+  async nairaOrder(userId: string, credits: number) {
+    const account = this.requireLinq();
+    await this.eligible(userId);
+    const linq = await this.accounts.findOneBy({ userId, provider: 'linq' });
+    if (!linq?.verifiedAt) throw new AppError('naira_kyc_required', 'Verify your NIN first.', HttpStatus.FORBIDDEN);
+    if (!Number.isInteger(credits) || credits < nairaMin() || credits > nairaMax()) {
+      throw new AppError('invalid_amount', `Choose between ${nairaMin()} and ${nairaMax()} credits.`);
+    }
+    const open = await this.linqOrders.findOne({ where: { userId, state: 'open', expiresAt: MoreThan(new Date()) }, order: { createdAt: 'DESC' } });
+    if (open) throw new AppError('naira_order_open', 'You already have an order waiting for payment. Pay it, or start over.', HttpStatus.CONFLICT, { order: this.nairaView(open) });
+    const rate = await this.linq.rate();
+    const o = await this.linq.createOrder({ customerRef: linq.address, amountUsdc: credits, walletAddress: account, rate });
+    const expires = new Date(o.expiresAt);
+    const saved = await this.linqOrders.save(
+      this.linqOrders.create({
+        userId,
+        orderId: o.orderId,
+        customerRef: o.customerRef || linq.address,
+        amountUsdc: BigInt(Math.round((o.amountStableCoin || credits) * 1_000_000)),
+        amountNgn: Number(o.amountNgn).toFixed(2),
+        rate: rate.toFixed(2),
+        fee: Number(o.fee || 0).toFixed(2),
+        accountNumber: String(o.accountNumber).slice(0, 20),
+        bankName: String(o.bankName ?? '').slice(0, 80),
+        accountName: String(o.accountName ?? '').slice(0, 120),
+        expiresAt: Number.isNaN(expires.getTime()) ? new Date(Date.now() + 30 * 60_000) : expires,
+        state: 'open',
+        providerStatus: o.status?.slice(0, 60) ?? null,
+      }),
+    );
+    return this.nairaView(saved);
+  }
+
+  /** The order this member is in the middle of (still payable, or paid and on its way), if any. */
+  async nairaActive(userId: string) {
+    const o = await this.linqOrders.findOne({ where: [{ userId, state: 'open', expiresAt: MoreThan(new Date()) }, { userId, state: 'paid' }], order: { createdAt: 'DESC' } });
+    return { order: o ? this.nairaView(o) : null };
+  }
+
+  /** One order, refreshed from Linq. Both the member and the order id must match. */
+  async nairaStatus(userId: string, orderId: string) {
+    const o = await this.linqOrders.findOneBy({ userId, orderId });
+    if (!o) throw notFound('order');
+    if (o.state === 'open' || o.state === 'paid') await this.refreshLinq(o);
+    return this.nairaView((await this.linqOrders.findOneBy({ id: o.id }))!);
+  }
+
+  /** "Start over": stops showing an unpaid order. If it's paid anyway, it's still credited. */
+  async nairaAbandon(userId: string, orderId: string) {
+    await this.linqOrders.update({ userId, orderId, state: 'open' }, { state: 'abandoned' });
+    return { ok: true };
+  }
+
+  /** Linq's word on an order, then crediting if the USDC has landed. Never throws. */
+  private async refreshLinq(o: LinqOrderRecord) {
+    try {
+      const s = await this.linq.orderStatus(o.customerRef, o.orderId);
+      const outcome = linqOutcome(s?.status);
+      const state = o.state === 'credited' ? 'credited' : outcome === 'paid' ? 'paid' : outcome === 'failed' && o.state !== 'paid' ? 'failed' : o.state;
+      await this.linqOrders.update({ id: o.id, state: Not('credited') }, { providerStatus: s?.status?.slice(0, 60) ?? o.providerStatus, state });
+      if (state === 'paid') {
+        if (o.txHash) await this.settleLinq(o.id, o.txHash);
+        else if (!this.stellarBusy) await this.scanStellar(stellarDepositAccount()!);
+      }
+    } catch (e) {
+      this.log.warn(`Linq order ${o.orderId}: ${errMsg(e)}`);
+    }
+  }
+
+  /**
+   * Linq webhook. Verified over the raw bytes, acknowledged fast (Linq gives up at 10s), and never
+   * trusted for amounts: what gets credited is what Horizon shows arrived in the named transaction.
+   */
+  async linqWebhook(raw: Buffer | undefined, signature: string | undefined) {
+    if (!validLinqSignature(raw, signature, process.env.LINQ_WEBHOOK_SECRET ?? '')) throw new AppError('unauthorized', 'Not allowed.', HttpStatus.UNAUTHORIZED);
+    const event = parseLinqEvent(raw!);
+    if (event) void this.onLinqEvent(event).catch((e) => this.log.error(`Linq webhook ${event.orderId}: ${errMsg(e)}`));
+    return { ok: true };
+  }
+
+  private async onLinqEvent(e: LinqWebhookEvent) {
+    const o = await this.linqOrders.findOneBy({ orderId: e.orderId });
+    // Not one of our onramp orders: nothing here creates a row for an order we never placed.
+    if (!o || o.state === 'credited') return;
+    if (e.event === 'order.failed') {
+      if (o.state !== 'paid') await this.linqOrders.update({ id: o.id, state: Not('credited') }, { state: 'failed', providerStatus: (e.status ?? 'failed').slice(0, 60) });
+      return;
+    }
+    if (e.event === 'order.completed') {
+      await this.linqOrders.update({ id: o.id, state: Not('credited') }, { state: 'paid', providerStatus: (e.status ?? 'completed').slice(0, 60) });
+      if (e.txHash && /^[0-9a-f]{64}$/i.test(e.txHash)) await this.settleLinq(o.id, e.txHash.toLowerCase());
+      else if (!this.stellarBusy) await this.scanStellar(stellarDepositAccount()!);
+    }
+  }
+
+  /**
+   * Credits a Linq order with the USDC that `txHash` brought to the deposit account, once. The
+   * transaction is bound to the order first (a unique index), so one payment can't pay two orders.
+   */
+  private async settleLinq(orderRowId: string, txHash: string, known?: StellarArrival[]) {
+    const account = stellarDepositAccount();
+    if (!account) return false;
+    let arrivals = known;
+    if (!arrivals) {
+      const res = await fetch(`${horizonUrl()}/transactions/${txHash}/payments?limit=200&join=transactions`, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) {
+        this.log.warn(`Linq settle: Horizon ${res.status} for ${txHash}`);
+        return false;
+      }
+      const body = (await res.json()) as { _embedded?: { records?: HorizonPayment[] } };
+      arrivals = stellarArrivals(body._embedded?.records ?? [], account);
+    }
+    if (!arrivals.length) {
+      this.log.error(`Linq transaction ${txHash} brought no USDC to ${account}. Check the order by hand.`);
+      return false;
+    }
+    // Anything already credited by memo isn't Linq's to credit again.
+    const memoCredited = await this.deposits.findBy({ provider: 'stellar', externalId: In(arrivals.map((a) => a.id)) });
+    const amount = arrivals.filter((a) => !memoCredited.some((d) => d.externalId === a.id)).reduce((t, a) => t + a.amount, 0n);
+    if (amount <= 0n) return false;
+    try {
+      const bound = await this.linqOrders
+        .createQueryBuilder()
+        .update()
+        .set({ txHash })
+        .where('id = :id AND (tx_hash IS NULL OR tx_hash = :txHash)', { id: orderRowId, txHash })
+        .execute();
+      if (!bound.affected) {
+        this.log.error(`Linq order ${orderRowId} is already bound to another transaction; ${txHash} needs a manual check.`);
+        return false;
+      }
+    } catch {
+      this.log.error(`Stellar transaction ${txHash} already paid another Linq order. Check order ${orderRowId} by hand.`);
+      return false;
+    }
+    const o = await this.linqOrders.findOneByOrFail({ id: orderRowId });
+    const sender = `Bank transfer ₦${Number(o.amountNgn).toLocaleString('en')} via Linq`;
+    const fresh = await this.credit(o.userId, 'linq', o.orderId, amount, amount, o.rate, sender);
+    await this.linqOrders.update({ id: o.id }, { state: 'credited', creditedAt: o.creditedAt ?? new Date() });
+    if (fresh) this.log.log(`Linq order ${o.orderId}: ${toUsd(amount)} USDC credited to ${o.userId}`);
+    return fresh;
+  }
+
+  /** The scanner found a memo-less USDC payment: is it a Linq delivery? True if it was handled here. */
+  private async claimForLinq(a: StellarArrival) {
+    if (a.txHash) {
+      const bound = await this.linqOrders.findOneBy({ txHash: a.txHash });
+      if (bound) {
+        if (bound.state !== 'credited') await this.settleLinq(bound.id, a.txHash, [a]);
+        return true;
+      }
+    }
+    const senders = (process.env.LINQ_STELLAR_SENDERS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (senders.length && (!a.from || !senders.includes(a.from))) return false;
+    if (!a.txHash) return false;
+    const open = await this.linqOrders.find({ where: { state: In(['open', 'paid', 'abandoned']), txHash: IsNull(), createdAt: MoreThan(new Date(Date.now() - LINQ_MATCH_WINDOW_MS - 3600_000)) } });
+    const match = matchLinqOrder(a, open);
+    if (!match) return false;
+    return this.settleLinq(match.id, a.txHash, [a]);
+  }
+
+  /** Keeps open Linq orders' status fresh and catches deliveries the webhook missed. */
+  @Cron(CronExpression.EVERY_5_MINUTES)
+  async pollLinq() {
+    if (!linqEnabled() || process.env.SCHEDULED_JOBS === 'false') return;
+    const due = await this.linqOrders.find({ where: { state: In(['open', 'paid']), createdAt: MoreThan(new Date(Date.now() - LINQ_MATCH_WINDOW_MS)) }, order: { createdAt: 'ASC' }, take: 25 });
+    for (const o of due) {
+      // Unpaid and long past its window: nothing more will come.
+      if (o.state === 'open' && o.expiresAt.getTime() < Date.now() - 2 * 3600_000) {
+        await this.linqOrders.update({ id: o.id, state: 'open' }, { state: 'failed', providerStatus: 'expired' });
+        continue;
+      }
+      await this.refreshLinq(o);
+    }
+    const stuck = await this.linqOrders.find({ where: { state: 'paid', createdAt: LessThan(new Date(Date.now() - 60 * 60_000)) }, take: 10 });
+    for (const o of stuck) {
+      if (this.linqStuck.has(o.id)) continue;
+      this.linqStuck.add(o.id);
+      this.log.error(`Linq order ${o.orderId} for ${o.userId} is paid but no USDC has been matched to it. Check it by hand.`);
+    }
+  }
+
   // ---------- shared ----------
 
   /** Records the deposit and adds bought credits, once. Returns false if it was already credited. */
@@ -482,7 +761,7 @@ export class DepositsService {
       return true;
     });
     if (!fresh) return false;
-    const what = provider === 'usdc' || provider === 'stellar' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
+    const what = provider === 'usdc' || provider === 'stellar' || provider === 'linq' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
     await this.notifications.notify(userId, {
       kind: 'reward',
       title: `$${toUsd(credits).toFixed(2)} in credits added`,
