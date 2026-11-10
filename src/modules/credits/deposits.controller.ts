@@ -1,11 +1,22 @@
 import { Body, Controller, Get, Headers, HttpCode, Param, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { IsIn, IsString, Length } from 'class-validator';
 import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { AppError } from '../../common/errors.js';
 import { DepositsService } from './deposits.service.js';
 import { paystackEnabled, PaystackService } from './paystack.service.js';
 import { RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { NIGERIAN_BANKS } from './banks.js';
+import { TOPUP_CHAINS } from './wallet-topups.js';
+
+class WalletTopupDto {
+  @IsIn(TOPUP_CHAINS.map((c) => c.id))
+  chain: string;
+
+  @IsString()
+  @Length(60, 100)
+  tx: string;
+}
 
 /** Buying credits by bank transfer or USDC, and the provider callbacks that report arrivals. */
 @Controller('credits')
@@ -47,6 +58,22 @@ export class DepositsController {
   @HttpCode(200)
   checkStellar(@CurrentUser() user: AuthUser) {
     return this.deposits.checkStellar(user.id);
+  }
+
+  /** Paying from a wallet on another chain: the chains on, and this person's tag. */
+  @Throttle({ default: { limit: 20, ttl: 3600_000 } })
+  @Post('deposit/wallet')
+  @HttpCode(200)
+  wallet(@CurrentUser() user: AuthUser) {
+    return this.deposits.walletTopup(user.id);
+  }
+
+  /** The app reports the transaction it sent, then asks again while it confirms. */
+  @Throttle({ default: { limit: 60, ttl: 600_000 } })
+  @Post('deposit/wallet/confirm')
+  @HttpCode(200)
+  confirmWallet(@CurrentUser() user: AuthUser, @Body() dto: WalletTopupDto) {
+    return this.deposits.confirmWalletTopup(user.id, dto.chain, dto.tx);
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */

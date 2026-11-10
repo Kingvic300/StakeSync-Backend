@@ -1,3 +1,4 @@
+import type { TopupChainId } from '../../credits/wallet-topups.js';
 import { Column, Entity, Index, PrimaryColumn, Unique, UpdateDateColumn } from 'typeorm';
 import { BaseEntity } from '../../../common/base.entity.js';
 import { bigintColumn } from '../../../common/money.js';
@@ -375,8 +376,11 @@ export class Withdrawal extends BaseEntity {
   transferAttempts: number;
 }
 
-/** usdc: Solana USDC to a derived address. stellar: Stellar USDC to the treasury with a personal memo. */
-export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar';
+/**
+ * usdc: Solana USDC to a derived address. stellar: Stellar USDC to the treasury with a personal memo.
+ * A chain id (solana, base, ...): USDC from the person's wallet on that chain, tagged with their memo.
+ */
+export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar' | TopupChainId;
 
 /**
  * Where a member sends money to buy credits: their own Rubies account number (naira by bank
@@ -450,4 +454,25 @@ export class Deposit extends BaseEntity {
   /** Who sent it, as the provider reported it. For support and risk checks. */
   @Column({ type: 'varchar', length: 160, nullable: true })
   sender: string | null;
+}
+
+/**
+ * A wallet top-up from another chain the app reported before the chain had confirmed it. A job
+ * re-checks these, so the credits arrive even if the person closed the app while it confirmed.
+ */
+@Entity('pending_topups')
+@Unique(['chain', 'txId'])
+export class PendingTopup extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  @Column({ type: 'varchar', length: 8 })
+  chain: TopupChainId;
+
+  @Column({ type: 'varchar', length: 100 })
+  txId: string;
+
+  @Column({ type: 'integer', default: 0 })
+  attempts: number;
 }

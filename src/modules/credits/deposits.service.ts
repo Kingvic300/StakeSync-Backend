@@ -10,13 +10,14 @@ import { AppError, notFound, unavailable } from '../../common/errors.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { CreditEntry, Deposit, DepositAccount, type DepositProvider } from '../payments/entities/payment.entities.js';
+import { CreditEntry, Deposit, DepositAccount, PendingTopup, type DepositProvider } from '../payments/entities/payment.entities.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { USDC_DECIMALS } from '../payments/solana/stake-sync.constants.js';
 import { User } from '../users/entities/user.entities.js';
 import { PAYSTACK_ACCOUNT_CHARGE, paystackAccountsEnabled, PaystackService, upstreamStatus } from './paystack.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
+import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
 
 /** Settings key holding where the Stellar deposit scan left off: `{ account, token }` (Horizon paging token). */
 const STELLAR_CURSOR = 'stellar_deposit_cursor';
@@ -66,6 +67,7 @@ export class DepositsService {
   constructor(
     @InjectRepository(DepositAccount) private readonly accounts: Repository<DepositAccount>,
     @InjectRepository(Deposit) private readonly deposits: Repository<Deposit>,
+    @InjectRepository(PendingTopup) private readonly pendingTopups: Repository<PendingTopup>,
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly rubies: RubiesService,
     private readonly paystack: PaystackService,
@@ -98,6 +100,8 @@ export class DepositsService {
       stellar: stellarDepositsEnabled()
         ? { enabled: true, address: stellarDepositAccount(), memo: stellar ? stellar.address.replace(/^memo:/, '') : null }
         : { enabled: false, address: null, memo: null },
+      // Other chains: the person's wallet swaps to USDC and sends it to the company wallet there.
+      wallets: { chains: enabledTopupChains(), tag: stellar ? stellar.address.replace(/^memo:/, '') : null },
     };
   }
 
@@ -366,13 +370,96 @@ export class DepositsService {
   async stellarMemo(userId: string) {
     const account = stellarDepositAccount();
     if (!account) throw unavailable('Stellar deposits are being set up. Please try again later.');
+    return { address: account, memo: await this.memo(userId) };
+  }
+
+  /** This person's memo number, made on first use. It also tags their top-ups on other chains. */
+  private async memo(userId: string) {
     const have = await this.accounts.findOneBy({ userId, provider: 'stellar' });
-    if (have) return { address: account, memo: have.address.replace(/^memo:/, '') };
+    if (have) return have.address.replace(/^memo:/, '');
     await this.eligible(userId);
     const [{ n }] = (await this.data.query(`SELECT nextval('stellar_memo_seq')::bigint AS n`)) as { n: string }[];
     await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'stellar', address: memoKey(String(n)) }).orIgnore().execute();
     const saved = await this.accounts.findOneByOrFail({ userId, provider: 'stellar' });
-    return { address: account, memo: saved.address.replace(/^memo:/, '') };
+    return saved.address.replace(/^memo:/, '');
+  }
+
+  // ---------- USDC from a wallet on another chain, tagged with the person's memo ----------
+
+  /** The chains on and this person's tag. */
+  async walletTopup(userId: string) {
+    const chains = enabledTopupChains();
+    if (!chains.length) throw unavailable('Paying from other chains is being set up. Please try again later.');
+    return { tag: await this.memo(userId), chains };
+  }
+
+  /**
+   * The app sends the transaction id right after the wallet sends it, and again while it confirms.
+   * Credits once the chain shows a USDC transfer to our wallet there, carrying this person's tag.
+   */
+  async confirmWalletTopup(userId: string, chainId: string, txId: string) {
+    const r = await this.settleWalletTopup(userId, chainId, txId);
+    if (r.status === 'pending') {
+      // Remember it, so the job below credits it even if the app is closed before it confirms.
+      await this.pendingTopups.createQueryBuilder().insert().into(PendingTopup).values({ userId, chain: chainId as PendingTopup['chain'], txId: r.id }).orIgnore().execute();
+    } else {
+      await this.pendingTopups.delete({ chain: chainId as PendingTopup['chain'], txId: r.id });
+    }
+    return { status: r.status, credits: r.credits };
+  }
+
+  /** Re-checks reported top-ups the chain hadn't confirmed yet. Gives up after a day. */
+  @Cron(CronExpression.EVERY_MINUTE)
+  async recheckWalletTopups() {
+    if (process.env.SCHEDULED_JOBS === 'false') return;
+    const due = await this.pendingTopups.find({ order: { updatedAt: 'ASC' }, take: 25 });
+    for (const p of due) {
+      try {
+        const r = await this.settleWalletTopup(p.userId, p.chain, p.txId);
+        if (r.status !== 'pending') await this.pendingTopups.delete({ id: p.id });
+        else if (Date.now() - p.createdAt.getTime() > 86_400_000) {
+          this.log.warn(`Top-up ${p.txId} on ${p.chain} still unconfirmed after a day; dropped. The person can report it again.`);
+          await this.pendingTopups.delete({ id: p.id });
+        } else await this.pendingTopups.update({ id: p.id }, { attempts: p.attempts + 1 });
+      } catch (e) {
+        // Not a valid top-up after all (wrong tag, failed, too small): nothing to credit.
+        this.log.warn(`Top-up ${p.txId} on ${p.chain}: ${e instanceof Error ? e.message : String(e)}`);
+        await this.pendingTopups.delete({ id: p.id });
+      }
+    }
+  }
+
+  private async settleWalletTopup(userId: string, chainId: string, txId: string) {
+    const chain = topupChain(chainId);
+    const treasury = chain ? topupTreasury(chain) : null;
+    if (!chain || !treasury) throw new AppError('chain_off', 'That network isn’t available for top-ups.', HttpStatus.BAD_REQUEST);
+    const id = chain.kind === 'evm' ? txId.trim().toLowerCase() : txId.trim();
+    if (chain.kind === 'evm' ? !/^0x[0-9a-f]{64}$/.test(id) : !/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(id)) {
+      throw new AppError('invalid_tx', 'That doesn’t look like a transaction id.', HttpStatus.BAD_REQUEST);
+    }
+    const have = await this.accounts.findOneBy({ userId, provider: 'stellar' });
+    if (!have) throw notFound('top-up tag');
+    const tag = have.address.replace(/^memo:/, '');
+    const done = await this.deposits.findOneBy({ provider: chain.id, externalId: id });
+    if (done) {
+      if (done.userId !== userId) throw new AppError('invalid_tx', 'That top-up belongs to another account.', HttpStatus.BAD_REQUEST);
+      return { status: 'credited' as const, credits: toUsd(done.credits), id };
+    }
+    let check;
+    try {
+      check = chain.kind === 'evm' ? await checkEvmTopup(chain, treasury, id, tag) : await checkSolanaTopup(chain, treasury, id, tag);
+    } catch (e) {
+      this.log.warn(`Top-up check on ${chain.name} failed: ${e instanceof Error ? e.message : String(e)}`);
+      return { status: 'pending' as const, credits: 0, id };
+    }
+    if (check.status === 'pending') return { status: 'pending' as const, credits: 0, id };
+    if (check.status === 'invalid') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
+    if (check.units < USDC) {
+      this.log.warn(`Top-up ${id} on ${chain.name} of ${toUsd(check.units)} USDC is under the 1-credit minimum; refund it manually.`);
+      throw new AppError('below_minimum', 'That’s less than 1 USDC, the smallest top-up. Email us with the transaction id for a refund.', HttpStatus.BAD_REQUEST);
+    }
+    await this.credit(userId, chain.id, id, check.units, check.units, '1', check.from);
+    return { status: 'credited' as const, credits: toUsd(check.units), id };
   }
 
   private stellarBusy = false;
@@ -488,10 +575,11 @@ export class DepositsService {
       return true;
     });
     if (!fresh) return false;
-    const what = provider === 'usdc' || provider === 'stellar' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
+    const chain = topupChain(provider);
+    const what = chain ? `${toUsd(amountMinor).toFixed(2)} USDC on ${chain.name}` : provider === 'usdc' || provider === 'stellar' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
     await this.notifications.notify(userId, {
       kind: 'reward',
-      title: `$${toUsd(credits).toFixed(2)} in credits added`,
+      title: `${toUsd(credits).toLocaleString('en-US', { maximumFractionDigits: 2 })} credits added`,
       body: `We received ${what}. Your bought credits are ready to stake in bought-credit challenges, and you can withdraw them.`,
       href: '/wallet',
       dedupeKey: `deposit:${provider}:${externalId}`,

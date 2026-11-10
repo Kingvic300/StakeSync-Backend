@@ -14,7 +14,7 @@ class PurchaseDto {
 }
 
 class CreditRequestDto {
-  @IsIn(REQUEST_AMOUNTS as unknown as number[], { message: `Ask for $${REQUEST_AMOUNTS.join(', $')}.` })
+  @IsIn(REQUEST_AMOUNTS as unknown as number[], { message: `Ask for ${REQUEST_AMOUNTS.join(', ')} credits.` })
   amount: number;
 
   @IsString()
