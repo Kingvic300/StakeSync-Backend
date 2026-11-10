@@ -173,6 +173,17 @@ const UI_STATE: Record<string, string> = {
   excused: 'unavailable',
 };
 
+/**
+ * How much of the stake is gone so far. Leaving forfeits all of it. Once settled without finishing,
+ * everything not paid back is gone (a group challenge pays nothing back; a 1-on-1 can return part).
+ * Before that, or for a finisher, it's the penalties for misses beyond the free strikes.
+ */
+export function stakeLost(c: Pick<Challenge, 'freeStrikes' | 'penaltiesBps'>, p: Pick<Participant, 'stake' | 'leftAt' | 'settled' | 'completed' | 'claimable' | 'missedCount'>) {
+  if (p.leftAt) return p.stake;
+  if (p.settled && p.completed === false) return p.stake - (p.claimable < p.stake ? p.claimable : p.stake);
+  return penalty(p.stake, p.missedCount, c.freeStrikes, c.penaltiesBps.map((b) => b / 100));
+}
+
 /** A person's progress in one challenge (the app's Participation shape). */
 export function participationView(c: Challenge, p: Participant, verifications: Verification[], now = new Date()) {
   const byPeriod = new Map(verifications.map((v) => [v.period, v]));
@@ -188,9 +199,7 @@ export function participationView(c: Challenge, p: Participant, verifications: V
     if (!ended && (cur === null || i > cur)) return { day: i + 1, state: 'upcoming' };
     return { day: i + 1, state: 'pending', note: v?.detail || undefined };
   });
-  const ladder = c.penaltiesBps.map((b) => b / 100);
-  // Leaving forfeits the whole stake.
-  const currentPenalty = p.leftAt ? p.stake : penalty(p.stake, p.missedCount, c.freeStrikes, ladder);
+  const currentPenalty = stakeLost(c, p);
   return {
     challengeId: c.slug,
     status: p.status,
