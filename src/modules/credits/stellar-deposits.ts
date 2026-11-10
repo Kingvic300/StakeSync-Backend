@@ -68,3 +68,20 @@ export function stellarArrivals(records: HorizonPayment[], account: string): Ste
   }
   return out;
 }
+
+/**
+ * Incoming payments that can't become credits: XLM or any coin other than Circle's USDC. Treasury
+ * holds USDC only, so these are never credited at a price; support sends them back by hand. XLM
+ * meant for credits should come as a path payment that delivers USDC (the app's XLM tab does this).
+ */
+export function stellarUncredited(records: HorizonPayment[], account: string) {
+  const out: { id: string; asset: string; amount: string; memo: string | null; from: string | null }[] = [];
+  for (const r of records) {
+    if (!['payment', 'path_payment_strict_send', 'path_payment_strict_receive'].includes(r.type)) continue;
+    if (r.to !== account || r.transaction_successful === false || r.transaction?.successful === false) continue;
+    if (r.asset_type !== 'native' && r.asset_code === 'USDC' && r.asset_issuer === STELLAR_USDC_ISSUER) continue;
+    const asset = r.asset_type === 'native' ? 'XLM' : `${r.asset_code ?? '?'}:${r.asset_issuer ?? '?'}`;
+    out.push({ id: r.id, asset, amount: r.amount ?? '0', memo: r.transaction?.memo?.trim() || null, from: r.from ?? null });
+  }
+  return out;
+}

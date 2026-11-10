@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { STELLAR_USDC_ISSUER, stellarAmountToUnits, stellarArrivals, type HorizonPayment } from './stellar-deposits.js';
+import { STELLAR_USDC_ISSUER, stellarAmountToUnits, stellarArrivals, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
 
 const ACCOUNT = 'GCBTZNFG23ZGMFRFQFAS3ZZD4C4767GFBHZG7XBAR3OE5PZOECED2YGX';
 const pay = (p: Partial<HorizonPayment>): HorizonPayment => ({
@@ -48,5 +48,20 @@ describe('Stellar USDC deposits', () => {
     const [a] = stellarArrivals([pay({ transaction: { memo_type: 'text', memo: 'hello' } })], ACCOUNT);
     expect(a.memo).toBeNull();
     expect(stellarArrivals([pay({ transaction: { memo_type: 'none' } })], ACCOUNT)[0].memo).toBeNull();
+  });
+
+  it('credits XLM converted to USDC on the way in (a path payment that delivers USDC)', () => {
+    expect(stellarArrivals([pay({ type: 'path_payment_strict_receive' })], ACCOUNT)).toHaveLength(1);
+    expect(stellarUncredited([pay({ type: 'path_payment_strict_receive' })], ACCOUNT)).toEqual([]);
+  });
+
+  it('never credits plain XLM or other coins, and lists them for a manual refund', () => {
+    const xlm = pay({ id: '2', asset_type: 'native', asset_code: undefined, asset_issuer: undefined, amount: '70.0000000' });
+    const fake = pay({ id: '3', asset_issuer: 'GFAKEISSUER' });
+    expect(stellarArrivals([xlm, fake], ACCOUNT)).toEqual([]);
+    expect(stellarUncredited([xlm, fake, pay({})], ACCOUNT)).toEqual([
+      { id: '2', asset: 'XLM', amount: '70.0000000', memo: '100001', from: 'GSENDER' },
+      { id: '3', asset: 'USDC:GFAKEISSUER', amount: '25.0000000', memo: '100001', from: 'GSENDER' },
+    ]);
   });
 });

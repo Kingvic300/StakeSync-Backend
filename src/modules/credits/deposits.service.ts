@@ -16,7 +16,7 @@ import { USDC_DECIMALS } from '../payments/solana/stake-sync.constants.js';
 import { User } from '../users/entities/user.entities.js';
 import { PAYSTACK_ACCOUNT_CHARGE, paystackAccountsEnabled, PaystackService, upstreamStatus } from './paystack.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
-import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, type HorizonPayment } from './stellar-deposits.js';
+import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
 
 /** Settings key holding where the Stellar deposit scan left off: `{ account, token }` (Horizon paging token). */
 const STELLAR_CURSOR = 'stellar_deposit_cursor';
@@ -437,6 +437,12 @@ export class DepositsService {
 
   /** Credits each USDC payment in `records` whose memo belongs to someone, adding it to `credited`. */
   private async creditArrivals(records: HorizonPayment[], account: string, credited: Map<string, bigint>) {
+    for (const u of stellarUncredited(records, account)) {
+      // XLM or another coin, not USDC: the treasury holds USDC only, so it's never credited. Refund by hand.
+      if (this.unmatched.has(u.id)) continue;
+      this.unmatched.add(u.id);
+      this.log.warn(`Stellar payment ${u.id} of ${u.amount} ${u.asset} from ${u.from ?? 'unknown'} (memo ${u.memo ?? 'none'}) isn't USDC, so it wasn't credited; refund it manually.`);
+    }
     const arrivals = stellarArrivals(records, account);
     if (!arrivals.length) return;
     const memos = [...new Set(arrivals.map((a) => a.memo).filter((m): m is string => !!m))];
