@@ -5,7 +5,7 @@ import { Challenge, ChallengeRule, Participant } from '../modules/challenges/ent
 import { ChatMute, FeedItem, Message, Reaction, Report } from '../modules/community/entities/community.entities.js';
 import { Dispute } from '../modules/disputes/entities/dispute.entity.js';
 import { Notification, PushSubscription } from '../modules/notifications/entities/notification.entities.js';
-import { Announcement, OrgMember, Organization } from '../modules/organizations/entities/organization.entities.js';
+import { Announcement, OrgMember, OrgThread, OrgThreadMessage, Organization } from '../modules/organizations/entities/organization.entities.js';
 import {
   ChainEvent,
   CreditEntry,
@@ -38,6 +38,8 @@ export const ENTITIES = [
   Organization,
   OrgMember,
   Announcement,
+  OrgThread,
+  OrgThreadMessage,
   Challenge,
   ChallengeRule,
   Participant,

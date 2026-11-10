@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseFilePipeBuilder, Patch, Post, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseFilePipeBuilder, ParseUUIDPipe, Patch, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsOptional, IsString, IsUrl, Length, MaxLength } from 'class-validator';
 import type { Response } from 'express';
 import { CurrentUser, OptionalAuth, type AuthUser } from '../../common/auth.js';
 import type { OrgKind, OrgPlan, OrgRole } from './entities/organization.entities.js';
+import { OrgMessagesService } from './org-messages.service.js';
 import { OrganizationsService } from './organizations.service.js';
 
 class CreateOrgDto {
@@ -83,6 +84,18 @@ class AnnounceDto {
   pinned?: boolean;
 }
 
+class MessageDto {
+  @IsString()
+  @Length(1, 2000)
+  body: string;
+}
+
+class MessageMemberDto extends MessageDto {
+  @IsString()
+  @Length(1, 40)
+  handle: string;
+}
+
 const image = new ParseFilePipeBuilder()
   .addFileTypeValidator({ fileType: /^image\/(jpeg|png|webp)$/ })
   .addMaxSizeValidator({ maxSize: 5 * 1024 * 1024 })
@@ -90,7 +103,10 @@ const image = new ParseFilePipeBuilder()
 
 @Controller()
 export class OrganizationsController {
-  constructor(private readonly orgs: OrganizationsService) {}
+  constructor(
+    private readonly orgs: OrganizationsService,
+    private readonly messages: OrgMessagesService,
+  ) {}
 
   @OptionalAuth()
   @Get('orgs')
@@ -196,5 +212,45 @@ export class OrganizationsController {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
     res.send(file.body);
+  }
+
+  // Private messages between an organization's team and its members.
+
+  @Get('orgs/:slug/messages')
+  inbox(@CurrentUser() user: AuthUser, @Param('slug') slug: string) {
+    return this.messages.inbox(user.id, slug);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('orgs/:slug/messages')
+  messageMember(@CurrentUser() user: AuthUser, @Param('slug') slug: string, @Body() dto: MessageMemberDto) {
+    return this.messages.writeToMember(user.id, slug, dto.handle, dto.body);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('orgs/:slug/messages/team')
+  messageTeam(@CurrentUser() user: AuthUser, @Param('slug') slug: string, @Body() dto: MessageDto) {
+    return this.messages.writeToTeam(user.id, slug, dto.body);
+  }
+
+  @Get('me/messages')
+  myMessages(@CurrentUser() user: AuthUser) {
+    return this.messages.mine(user.id);
+  }
+
+  @Get('me/messages/unread')
+  unreadMessages(@CurrentUser() user: AuthUser) {
+    return this.messages.unreadCount(user.id);
+  }
+
+  @Get('messages/threads/:id')
+  thread(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('before') before?: string) {
+    return this.messages.read(user.id, id, before);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('messages/threads/:id')
+  reply(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: MessageDto) {
+    return this.messages.reply(user.id, id, dto.body);
   }
 }

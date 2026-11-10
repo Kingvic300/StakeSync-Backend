@@ -85,3 +85,52 @@ export class Announcement extends BaseEntity {
   @Column({ type: 'int', default: 0 })
   reach: number;
 }
+
+/**
+ * A private conversation between an organization's team (owners and admins) and one
+ * member. Any of the team can read and answer it; the member sees it as a chat with the organization.
+ */
+@Entity('org_threads')
+@Unique(['orgId', 'memberId'])
+export class OrgThread extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  orgId: string;
+
+  @Index()
+  @Column('uuid')
+  memberId: string;
+
+  @Column({ type: 'timestamptz' })
+  lastMessageAt: Date;
+
+  @Column({ type: 'varchar', length: 140, default: '' })
+  lastPreview: string;
+
+  /** Whether the latest message came from the team (true) or the member (false). */
+  @Column({ default: true })
+  lastFromTeam: boolean;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  memberReadAt: Date | null;
+
+  /** Shared by the whole team: once any of them opens it, it's read for all. */
+  @Column({ type: 'timestamptz', nullable: true })
+  teamReadAt: Date | null;
+}
+
+@Entity('org_thread_messages')
+@Index(['threadId', 'createdAt'])
+export class OrgThreadMessage extends BaseEntity {
+  @Column('uuid')
+  threadId: string;
+
+  @Column('uuid')
+  authorId: string;
+
+  @Column({ default: true })
+  fromTeam: boolean;
+
+  @Column({ type: 'varchar', length: 2000 })
+  body: string;
+}
