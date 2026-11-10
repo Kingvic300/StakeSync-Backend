@@ -416,9 +416,13 @@ export class OrganizationsService {
       challenge = await this.challenges.findOneBy({ slug: challengeSlug, orgId: o.id });
       if (!challenge) throw notFound('challenge');
     }
-    const audience = challenge
-      ? (await this.participants.findBy({ challengeId: challenge.id, status: 'active' })).map((p) => p.userId)
-      : (await this.members.findBy({ orgId: o.id })).map((m) => m.userId);
+    // Everyone in the organization hears every announcement; a challenge's announcement also reaches
+    // its participants who aren't members.
+    const [orgMembers, challengeParticipants] = await Promise.all([
+      this.members.findBy({ orgId: o.id }),
+      challenge ? this.participants.findBy({ challengeId: challenge.id, status: 'active' }) : [],
+    ]);
+    const audience = [...new Set([...orgMembers.map((m) => m.userId), ...challengeParticipants.map((p) => p.userId)])];
     const a = await this.announcements.save(this.announcements.create({ orgId: o.id, challengeId: challenge?.id ?? null, authorId: userId, body: body.trim(), pinned, reach: audience.length }));
     if (challenge) await this.community.post(challenge.slug, userId, body, undefined, true);
     await this.notifications.notifyMany(
