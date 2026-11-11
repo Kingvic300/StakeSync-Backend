@@ -190,6 +190,8 @@ export class PaymentsService {
       detail: null,
       reference: null,
       currency: 'credits' as const,
+      /** Which kind of credits moved: bought (withdrawable) or welcome (play money). */
+      bucket: r.bucket,
     }));
     const money = rows.map((r) => ({
       id: r.id,

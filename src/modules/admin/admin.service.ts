@@ -485,7 +485,7 @@ export class AdminService {
       ...currencies.map((cur) => {
         const mine = cards.filter((p) => p.currency === cur);
         return {
-          ...stream(`card_${cur.toLowerCase()}`, 'Credit sales by card', cur, `Collected by Paystack for ${mine.length} purchase${mine.length === 1 ? '' : 's'}. Paystack holds the money until it settles to the company bank account.`, sum(mine, (p) => p.paidMinor ?? 0n), sum(mine, (p) => p.paidMinor ?? 0n, true, cardAt), major),
+          ...stream(`card_${cur.toLowerCase()}`, 'Credit sales (card, transfer, USSD)', cur, `Collected by Paystack for ${mine.length} purchase${mine.length === 1 ? '' : 's'}. Paystack holds the money until it settles to the company bank account.`, sum(mine, (p) => p.paidMinor ?? 0n), sum(mine, (p) => p.paidMinor ?? 0n, true, cardAt), major),
           count: mine.length,
         };
       }),
@@ -516,7 +516,7 @@ export class AdminService {
       ...creditChallenges.map((r) => ({ at: r.settledAt ? new Date(r.settledAt).toISOString() : null, kind: 'Credit challenge settled', title: r.title, href: `/challenges?c=${r.slug}`, amount: toUsd(BigInt(r.net) > 0n ? BigInt(r.net) : 0n), unit: 'credits' })),
       ...sponsorFees.map((s) => ({ at: s.updatedAt.toISOString(), kind: 'Sponsor fee released', title: 'Organization sponsorship', href: null, amount: toUsd(s.fee), unit: 'USDC' })),
       ...paidWithdrawals.map((w) => ({ at: w.paidAt?.toISOString() ?? null, kind: 'Withdrawal fee', title: `${w.currency} withdrawal`, href: null, amount: toUsd(w.fee), unit: 'credits' })),
-      ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Card purchase', title: plural(toUsd(p.credits), 'credit'), href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
+      ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Credit purchase', title: plural(toUsd(p.credits), 'credit'), href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
     ]
       .filter((r) => r.amount > 0)
       .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
