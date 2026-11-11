@@ -54,12 +54,8 @@ export class AdminService {
 
   async overview() {
     const active = await this.challenges.findBy({ status: In(['open', 'live', 'settling']) });
-    // Credit stakes aren't money, so they stay out of the staked total.
-    const ids = active.filter((c) => c.currency !== 'credits').map((c) => c.id);
-    const staked = ids.length
-      ? await this.participants.createQueryBuilder('p').select('COALESCE(SUM(p.stake), 0)', 'sum').where("p.challenge_id IN (:...ids) AND p.status = 'active'", { ids }).getRawOne<{ sum: string }>()
-      : { sum: '0' };
-    const pools = active.reduce((s, c) => s + c.sponsorPool, 0n);
+    // Everything runs on credits: sponsor pools count only in running bought-credit challenges.
+    const pools = active.filter((c) => c.currency === 'credits' && c.creditPool === 'bought').reduce((s, c) => s + c.sponsorPool, 0n);
     // Credits locked in running challenges, by kind: unsettled stakes plus sponsor pools.
     const held = async (pool: 'bought' | 'welcome') => {
       const cs = active.filter((c) => c.currency === 'credits' && c.creditPool === pool);
@@ -98,7 +94,6 @@ export class AdminService {
     return {
       activeChallenges: active.length,
       participants,
-      escrow: toUsd(BigInt(staked?.sum ?? '0') + pools),
       sponsorPools: toUsd(pools),
       /** Credits locked in open, live and settling challenges (stakes + sponsor pools). */
       creditsHeld: { bought: toUsd(heldBought), welcome: toUsd(heldWelcome) },
