@@ -371,6 +371,27 @@ run('Welcome credits (e2e)', () => {
     expect(Math.round(((await creditsOf('chidi'))!.balance - before.chidi) * 100) / 100).toBe(11.4);
   });
 
+  it('ends a 1-on-1 at once when someone forfeits, and the other person wins', async () => {
+    // Earlier tests spent most of bola's welcome credits.
+    await app.get(CreditsService).add(people.bola.id, 'grant', 20_000_000n, 'grant:e2e-duel-forfeit');
+    const before = { bola: (await creditsOf('bola'))!.balance, chidi: (await creditsOf('chidi'))!.balance };
+    const slug = (await request(http).post('/api/challenges').set(as('chidi')).send(challenge('Duel Forfeit', { format: 'duel', stakeMode: 'fixed', stake: 10, range: undefined, privacy: 'private' })).expect(201)).body.id as string;
+    const code = (await data.query<{ invite_code: string }[]>('SELECT invite_code FROM challenges WHERE slug = $1', [slug]))[0].invite_code;
+    const rules = async (name: string) => (await request(http).get(`/api/challenges/${slug}`).set(as(name)).expect(200)).body.rulesHash as string;
+    // Fetch the rules first: two supertest requests can't be open at once on the same server.
+    const hashChidi = await rules('chidi');
+    await request(http).post(`/api/challenges/${slug}/join`).set(as('chidi')).send({ acceptedRulesHash: hashChidi, stake: 10 }).expect(201);
+    // A private challenge's rules aren't shown to outsiders; the invitee accepts the same rules.
+    await request(http).post(`/api/challenges/${slug}/join`).set(as('bola')).send({ acceptedRulesHash: hashChidi, stake: 10, code }).expect(201);
+
+    await request(http).post(`/api/challenges/${slug}/leave`).set(as('bola')).expect(200);
+    const [c] = await data.query<{ status: string }[]>('SELECT status FROM challenges WHERE slug = $1', [slug]);
+    expect(c.status).toBe('ended');
+    // bola loses the 10 stake (and the joining fee); chidi gets theirs back plus 10, less the 20% fee.
+    expect(Math.round(((await creditsOf('chidi'))!.balance - before.chidi) * 100) / 100).toBe(-0.2 + 8);
+    expect(Math.round(((await creditsOf('bola'))!.balance - before.bola) * 100) / 100).toBe(-10.2);
+  });
+
   it('keeps a 5% early-leave fee from a stake forfeited after the start, and charges 1% for a freeze', async () => {
     const before = { bola: (await creditsOf('bola'))!.balance, host: (await creditsOf('host'))!.balance };
     const slug = (await request(http).post('/api/challenges').set(as('chidi')).send(challenge('Leave Fee', { freeze: true })).expect(201)).body.id;

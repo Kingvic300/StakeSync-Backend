@@ -23,7 +23,7 @@ const pct = (bps: number) => `${bps / 100}%`;
 export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'feeBps' | 'stakeMode' | 'currency' | 'participantLimit' | 'privacy'> & { creditPool?: Challenge['creditPool'] }) {
   if (isDuel(c)) {
     if (c.stakeMode === 'none') return 'Whoever has more verified days wins. A draw is a draw';
-    return `Whoever has more verified days takes the other person’s stake, and Stake-Sync keeps ${pct(DUEL_FEE_BPS)} of what they won. You can only win as much as you staked. A draw returns both stakes, and leaving early loses`;
+    return `Whoever has more verified days takes the other person’s stake, and Stake-Sync keeps ${pct(DUEL_FEE_BPS)} of what they won. You can only win as much as you staked. A draw returns both stakes. Leaving early forfeits: the 1-on-1 ends at once and the other person wins`;
   }
   if (c.stakeMode === 'none') return 'Sponsor rewards split equally between everyone who completes';
   if (c.currency === 'credits') {

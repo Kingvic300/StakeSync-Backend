@@ -311,6 +311,19 @@ export class ParticipationService {
     const res = await this.participants.update({ id: p.id, status: 'active', settled: false, leftAt: IsNull() }, { status: 'failed', leftAt: now, leaveFee: fee });
     if (!res.affected) throw conflict('cant_leave', 'Your result in this challenge was decided just now, so there’s nothing to leave.');
     const unit = c.currency === 'credits' ? ' in credits' : '';
+    if (isDuel(c)) {
+      // A 1-on-1 can't go on with one person: it ends now, and the other side wins (or the stake comes
+      // back if nobody had accepted yet). Settled before we answer, so the app shows it ended.
+      await this.events.emitAsync(Events.DuelForfeited, { participantId: p.id, challengeId: c.id, userId } satisfies ParticipantEvent);
+      await this.notifications.notify(userId, {
+        kind: 'penalty',
+        title: `You forfeited ${c.title}`,
+        body: p.stake > 0 ? `The 1-on-1 has ended. Your $${toUsd(p.stake).toFixed(2)} stake${unit} goes to the other person, less Stake-Sync’s fee.` : 'The 1-on-1 has ended.',
+        href: `/c/${c.slug}`,
+        dedupeKey: `left:${p.id}`,
+      });
+      return this.progress(userId, slug);
+    }
     const feeNote = fee > 0n ? ` Stake-Sync keeps ${toUsd(fee).toFixed(2)} of it as the ${c.leaveFeeBps / 100}% early-leave fee; the rest is split by the challenge’s rules.` : ' It goes to the challenge’s forfeit pool.';
     await this.notifications.notify(userId, {
       kind: 'penalty',

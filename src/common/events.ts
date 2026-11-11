@@ -13,6 +13,8 @@ export const Events = {
   ChallengeStarted: 'challenge.started',
   ChallengeCancelled: 'challenge.cancelled',
   ChallengeFinalized: 'challenge.finalized',
+  /** Someone left a 1-on-1: it settles at once and the other person wins. */
+  DuelForfeited: 'challenge.duel_forfeited',
   ParticipantJoined: 'participant.joined',
   ParticipantSettled: 'participant.settled',
   PeriodDecided: 'verification.period_decided',

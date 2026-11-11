@@ -78,6 +78,7 @@ ${credits(f)}
 # Fees
 - ${f.joinPct}% joining fee on top of your stake when you join (a 20-credit stake costs 20.40 credits; refunded if the challenge is cancelled).
 - Of the credits people forfeit, Stake-Sync keeps ${f.forfeitPct}% and the finishers split the other ${100 - f.forfeitPct}%. If nobody finishes, the forfeits go to Stake-Sync. So the more consistent you are, the more you take home.
+- Leaving a 1-on-1 forfeits it: it ends at once and the other person wins your stake, less the 20% winner fee (if nobody had accepted yet, your stake comes back).
 - Leaving a group challenge early forfeits your whole stake. If you leave after it started, Stake-Sync keeps ${f.leavePct}% of that stake first and the rest is split as usual; it costs you nothing extra. 1-on-1s have no leave fee.
 - Using your freeze costs ${f.freezePct}% of your stake, taken from your credits (the same kind the challenge uses) when you freeze.
 - Each challenge's rules show its exact fees; challenges created before a fee existed don't charge it.

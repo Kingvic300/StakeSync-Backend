@@ -4,6 +4,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, LessThanOrEqual, Repository, type EntityManager } from 'typeorm';
 import { Events, type ChallengeEvent, type ParticipantEvent } from '../../common/events.js';
+import { toUsd } from '../../common/money.js';
 import { completed, distribute, duelOutcome, forfeit, isDuel, penalty } from '../../common/settlement-math.js';
 import { CreditsService } from '../credits/credits.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -140,6 +141,40 @@ export class LifecycleService {
         this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
       }
       this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
+    }
+  }
+
+  /**
+   * Someone left a 1-on-1. It can't continue with one person, so it settles now with the usual 1-on-1
+   * rules: the one who left loses their stake to the other, less the 20% fee. If nobody had accepted
+   * yet, the stake goes back. Same transaction and row lock as normal settlement, so it runs once.
+   */
+  @OnEvent(Events.DuelForfeited, { async: true, promisify: true, suppressErrors: false })
+  async onDuelForfeited(e: ParticipantEvent) {
+    const settled = await this.challenges.manager.transaction(async (m) => {
+      const c = await m.findOne(Challenge, { where: { id: e.challengeId, status: In(['open', 'live', 'settling']) }, lock: { mode: 'pessimistic_write' } });
+      if (!c || !isDuel(c) || c.onChain) return null;
+      const ps = await m.findBy(Participant, { challengeId: c.id, status: In(['active', 'failed']), settled: false });
+      await this.settleDuel(c, ps, m);
+      return { c, ps };
+    });
+    if (!settled) return;
+    const { c, ps } = settled;
+    for (const p of ps) this.events.emit(Events.ParticipantSettled, { participantId: p.id, challengeId: c.id, userId: p.userId } satisfies ParticipantEvent);
+    this.events.emit(Events.ChallengeFinalized, { challengeId: c.id } satisfies ChallengeEvent);
+    // The other person hears it straight away, with what they won.
+    const other = ps.find((p) => p.userId !== e.userId);
+    if (other) {
+      const after = await this.challenges.manager.findOneBy(Participant, { id: other.id });
+      const leaver = await this.users.findOneBy({ id: e.userId });
+      const won = after ? after.claimable - after.stake : 0n;
+      await this.notifications.notify(other.userId, {
+        kind: 'reward',
+        title: `You won ${c.title}`,
+        body: `${leaver ? `@${leaver.handle}` : 'The other person'} forfeited, so the 1-on-1 has ended.${won > 0n ? ` You get your stake back plus ${toUsd(won).toFixed(2)} credits.` : ' Your stake is back.'}`,
+        href: `/c/${c.slug}`,
+        dedupeKey: `duel-forfeit:${c.id}`,
+      });
     }
   }
 
