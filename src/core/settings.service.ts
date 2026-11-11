@@ -26,6 +26,10 @@ export interface PlatformFees {
   joinBps: number;
   /** On top of what an organization puts in a challenge's pool. Refunded if the challenge is cancelled. */
   orgSponsorBps?: number;
+  /** Credit group challenges: share of a leaver's stake the platform keeps before forfeits are split, when they leave after the start. */
+  leaveBps: number;
+  /** Credit challenges: share of the stake charged from the balance when a freeze is used. */
+  freezeBps: number;
 }
 
 /**
@@ -57,7 +61,7 @@ export interface WithdrawalLimits {
 const DEFAULTS: Record<string, unknown> = {
   penalty_structures: DEFAULT_STRUCTURES,
   /** Platform fees in bps (100 = 1%). Must match the on-chain Config; fixed per challenge at creation. */
-  fees: { forfeitBps: 6000, joinBps: 200, orgSponsorBps: 500 },
+  fees: { forfeitBps: 6000, joinBps: 200, orgSponsorBps: 500, leaveBps: 500, freezeBps: 100 } satisfies PlatformFees,
   banner: null,
   limits: { maxStakeUsd: 500, maxSponsorUsd: 100_000, maxParticipants: 10_000, maxDurationDays: 128 },
   rates: { ngnPerCreditSell: null, ngnPerCreditBuy: null } satisfies CreditRates,
@@ -84,8 +88,9 @@ export class SettingsService {
     this.cache.set(key, { value, at: Date.now() });
   }
 
-  fees() {
-    return this.get<PlatformFees>('fees');
+  /** Saved fees over the defaults, so fees added later (leave, freeze) apply before an admin saves them. */
+  async fees() {
+    return { ...(DEFAULTS.fees as PlatformFees), ...(await this.get<Partial<PlatformFees>>('fees')) };
   }
 
   structures() {

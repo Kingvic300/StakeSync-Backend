@@ -249,7 +249,7 @@ export class ChallengesService {
       forfeitsToFinishers: dto.forfeits ?? true,
       chatEnabled: dto.chat ?? true,
       // Credits follow the same fee model as USDC (joining fee + platform share of forfeits).
-      ...(await this.feesFor()),
+      ...(await this.feesFor(credits && !onChain, dto.format === 'duel')),
       onChain,
       status: onChain ? 'pending_chain' : 'open',
 
@@ -349,9 +349,13 @@ export class ChallengesService {
       .catch((e: unknown) => new Logger('Challenges').warn(`Sponsor pool for ${c.id} paid but not listed: ${e instanceof Error ? e.message : e}`));
   }
 
-  private async feesFor() {
+  /**
+   * Fees fixed on the challenge at creation, so later changes never touch rules people accepted.
+   * The leave and freeze fees are charged in credits only; leaving a 1-on-1 has no leave fee.
+   */
+  private async feesFor(credits: boolean, duel: boolean) {
     const f = await this.settings.fees();
-    return { feeBps: f.forfeitBps, joinFeeBps: f.joinBps };
+    return { feeBps: f.forfeitBps, joinFeeBps: f.joinBps, leaveFeeBps: credits && !duel ? f.leaveBps : 0, freezeFeeBps: credits ? f.freezeBps : 0 };
   }
 
   private async uniqueSlug(title: string) {

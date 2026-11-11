@@ -37,12 +37,14 @@ export function distributionText(c: Pick<Challenge, 'forfeitsToFinishers' | 'fee
 }
 
 /** Every fee, in one sentence, for the rules people accept. */
-export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'stakeMode' | 'currency'>) {
+export function feesText(c: Pick<Challenge, 'feeBps' | 'joinFeeBps' | 'stakeMode' | 'currency'> & Partial<Pick<Challenge, 'leaveFeeBps' | 'freezeFeeBps'>>) {
   if (c.stakeMode === 'none') return 'No Stake-Sync fees.';
   const unit = c.currency === 'credits' ? 'credits' : 'stakes';
   const parts = [
     c.joinFeeBps ? `${pct(c.joinFeeBps)} joining fee on top of your stake (refunded if the challenge is cancelled)` : null,
     c.feeBps ? `Stake-Sync keeps ${pct(c.feeBps)} of forfeited ${unit} and penalties` : null,
+    c.leaveFeeBps ? `If you leave after the start, Stake-Sync keeps ${pct(c.leaveFeeBps)} of your forfeited stake before forfeits are split` : null,
+    c.freezeFeeBps ? `Using your freeze costs ${pct(c.freezeFeeBps)} of your stake, taken from your credits` : null,
   ].filter(Boolean);
   return parts.length ? `${parts.join('. ')}. Your own stake back and sponsor prizes are never charged.` : 'No Stake-Sync fees.';
 }
@@ -94,7 +96,14 @@ export function rulesDocument(c: Challenge, creatorName: string, orgName: string
     },
     freeze: { allowed: c.freezePeriods > 0, periods: c.freezePeriods },
     rewards: { sponsorPledgeUsdc: toUsd(c.sponsorPledge), distribution: distributionText(c), forfeitsToFinishers: c.forfeitsToFinishers },
-    fees: { joinPercent: c.joinFeeBps / 100, platformSharePercent: c.feeBps / 100, summary: feesText(c) },
+    // Leave and freeze fees appear only on challenges created with them, so older rules hash the same.
+    fees: {
+      joinPercent: c.joinFeeBps / 100,
+      platformSharePercent: c.feeBps / 100,
+      leavePercent: c.leaveFeeBps ? c.leaveFeeBps / 100 : undefined,
+      freezePercent: c.freezeFeeBps ? c.freezeFeeBps / 100 : undefined,
+      summary: feesText(c),
+    },
     disputes: { windowSeconds: c.disputeWindowSecs, rule: disputeText(c) },
     eligibility: { verificationLevel: c.verificationLevel },
     protections: [

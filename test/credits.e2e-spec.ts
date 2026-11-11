@@ -13,6 +13,7 @@ import { LifecycleService } from '../src/modules/challenges/lifecycle.service.js
 import { CreditRequestsService } from '../src/modules/credits/credit-requests.service.js';
 import { transferReference, WithdrawalsService } from '../src/modules/credits/withdrawals.service.js';
 import { SettingsService } from '../src/core/settings.service.js';
+import { CreditsService } from '../src/modules/credits/credits.service.js';
 import { Keypair } from '@stellar/stellar-sdk';
 import { StorageService } from '../src/core/storage.service.js';
 
@@ -368,6 +369,45 @@ run('Welcome credits (e2e)', () => {
     // bola gets nothing back (30 stake + 0.60 fee gone). chidi pays the 0.60 fee, gets 30 back plus 40% of bola's 30.
     expect(Math.round(((await creditsOf('bola'))!.balance - before.bola) * 100) / 100).toBe(-30.6);
     expect(Math.round(((await creditsOf('chidi'))!.balance - before.chidi) * 100) / 100).toBe(11.4);
+  });
+
+  it('keeps a 5% early-leave fee from a stake forfeited after the start, and charges 1% for a freeze', async () => {
+    const before = { bola: (await creditsOf('bola'))!.balance, host: (await creditsOf('host'))!.balance };
+    const slug = (await request(http).post('/api/challenges').set(as('chidi')).send(challenge('Leave Fee', { freeze: true })).expect(201)).body.id;
+    const rules = (await request(http).get(`/api/challenges/${slug}`).set(as('bola')).expect(200)).body;
+    expect(rules.fees).toMatchObject({ leavePercent: 5, freezePercent: 1 });
+    // Earlier tests spent most of bola's welcome credits.
+    await app.get(CreditsService).add(people.bola.id, 'grant', 20_000_000n, 'grant:e2e-leave-fee');
+    before.bola += 20;
+    expect((await join('bola', slug, 10)).status).toBe(201);
+    expect((await join('host', slug, 10)).status).toBe(201);
+
+    // Day 2 of 7.
+    const [c] = await data.query<{ id: string }[]>('SELECT id FROM challenges WHERE slug = $1', [slug]);
+    await data.query("UPDATE challenges SET status = 'live', starts_at = now() - interval '1 day', join_by = now() - interval '1 day', ends_at = now() + interval '6 days' WHERE id = $1", [c.id]);
+
+    // A freeze costs 1% of the 10 stake, once.
+    expect((await request(http).post(`/api/challenges/${slug}/freeze`).set(as('host')).send({ day: 3 }).expect(201)).body).toMatchObject({ status: 'frozen', fee: 0.1 });
+    expect((await request(http).post(`/api/challenges/${slug}/freeze`).set(as('host')).send({ day: 3 }).expect(409)).body.code).toBe('freeze_used');
+    expect(Math.round(((await creditsOf('host'))!.balance - before.host) * 100) / 100).toBe(-10.3);
+
+    // Leaving after the start: 5% of the stake is kept before forfeits are split.
+    await request(http).post(`/api/challenges/${slug}/leave`).set(as('bola')).expect(200);
+    const [left] = await data.query<{ leave_fee: string }[]>('SELECT leave_fee FROM participants WHERE challenge_id = $1 AND user_id = $2', [c.id, people.bola.id]);
+    expect(left.leave_fee).toBe('500000');
+
+    await data.query("UPDATE challenges SET status = 'settling', starts_at = now() - interval '8 days', ends_at = now() - interval '1 day', dispute_window_secs = 0 WHERE id = $1", [c.id]);
+    const ps = await data.query<{ id: string; user_id: string }[]>('SELECT id, user_id FROM participants WHERE challenge_id = $1', [c.id]);
+    for (const p of ps) {
+      for (let period = 0; period < 7; period++) {
+        await data.query("INSERT INTO verifications (participant_id, challenge_id, user_id, period, state, provider, decided_at) VALUES ($1, $2, $3, $4, 'verified', 'photo', now())", [p.id, c.id, p.user_id, period]);
+      }
+    }
+    await (app.get(LifecycleService) as unknown as { settleOffChain: () => Promise<void> }).settleOffChain();
+
+    // bola: 10 stake + 0.20 joining fee gone, nothing more. host: 10.20 + 0.10 in, 10 back plus 40% of (10 - 0.50).
+    expect(Math.round(((await creditsOf('bola'))!.balance - before.bola) * 100) / 100).toBe(-10.2);
+    expect(Math.round(((await creditsOf('host'))!.balance - before.host) * 100) / 100).toBe(3.5);
   });
 
   it('takes credit requests, one open at a time and three a month, and pays each approval once', async () => {

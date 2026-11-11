@@ -31,6 +31,7 @@ import { DropLinq1794950000000 } from './1794950000000-DropLinq.js';
 import { OrgMessages1795000000000 } from './1795000000000-OrgMessages.js';
 import { PendingTopups1795100000000 } from './1795100000000-PendingTopups.js';
 import { PaymentSafeguards1795200000000 } from './1795200000000-PaymentSafeguards.js';
+import { LeaveAndFreezeFees1795300000000 } from './1795300000000-LeaveAndFreezeFees.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -65,4 +66,5 @@ export const MIGRATIONS = [
   OrgMessages1795000000000,
   PendingTopups1795100000000,
   PaymentSafeguards1795200000000,
+  LeaveAndFreezeFees1795300000000,
 ];

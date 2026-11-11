@@ -146,7 +146,7 @@ export function challengeView(c: Challenge, creator: Person, org: Organization |
     disputeRules: disputeText(c),
     eligibility: `${process.env.ENFORCE_ACCOUNT_LEVELS === 'true' ? `${c.verificationLevel} account` : 'Anyone with a Stake-Sync account'}${c.privacy === 'org' && org ? `, member of ${org.name}` : ''}${c.privacy === 'private' ? ', invite only' : ''}`,
     freeze: { allowed: c.freezePeriods > 0, days: c.freezePeriods },
-    fees: { joinPercent: c.joinFeeBps / 100, platformSharePercent: c.feeBps / 100, summary: feesText(c) },
+    fees: { joinPercent: c.joinFeeBps / 100, platformSharePercent: c.feeBps / 100, leavePercent: (c.leaveFeeBps ?? 0) / 100, freezePercent: (c.freezeFeeBps ?? 0) / 100, summary: feesText(c) },
     /** What joining costs at the minimum stake, fee included. */
     joinCost: toUsd(c.stakeMin + joinFee(c.stakeMin, c.joinFeeBps)),
     status: publicStatus(c),

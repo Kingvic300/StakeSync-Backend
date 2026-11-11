@@ -26,6 +26,7 @@ export const CREDIT_LABEL: Record<CreditKind, string> = {
   cashout: 'Withdrawal',
   cashout_back: 'Withdrawal returned',
   chargeback: 'Payment reversed',
+  freeze_fee: 'Freeze fee',
 };
 
 /**
@@ -151,6 +152,29 @@ export class CreditsService {
       return balance >= low && after < low ? after : null;
     });
     if (left !== null && left !== undefined) this.events.emit(Events.CreditsLow, { userId, balance: left } satisfies CreditsLowEvent);
+  }
+
+  /**
+   * Takes a fee from one bucket, under the same per-person lock as staking. Refuses (402) if the
+   * bucket can't cover it. Idempotent by `ref`. Pass `manager` to run inside the caller's transaction,
+   * so the fee and whatever it pays for commit together.
+   */
+  async charge(userId: string, amount: bigint, ref: string, challengeId: string | null, kind: CreditKind, bucket: CreditBucket, what: string, manager?: EntityManager) {
+    const run = async (m: EntityManager) => {
+      await m.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`credits:${userId}`]);
+      if (await m.findOneBy(CreditEntry, { ref })) return;
+      const balance = await this.balance(userId, m, bucket);
+      if (balance < amount) {
+        const which = bucket === 'bought' ? 'bought credits' : 'welcome credits';
+        throw new AppError('insufficient_credits', `${what} costs ${credits(amount)} in ${which}. You have ${credits(balance > 0n ? balance : 0n)}.`, HttpStatus.PAYMENT_REQUIRED, {
+          balance: toUsd(balance),
+          fee: toUsd(amount),
+          bucket,
+        });
+      }
+      await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId, kind, amount: -amount, ref, bucket }).execute();
+    };
+    return manager ? run(manager) : this.data.transaction(run);
   }
 
   /**

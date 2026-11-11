@@ -101,6 +101,8 @@ export class AssistantService {
       joinPct: fees.joinBps / 100,
       forfeitPct: fees.forfeitBps / 100,
       orgSponsorPct: (fees.orgSponsorBps ?? 500) / 100,
+      leavePct: fees.leaveBps / 100,
+      freezePct: fees.freezeBps / 100,
       maxStakeUsd: limits.maxStakeUsd,
       maxSponsorUsd: limits.maxSponsorUsd,
       maxDurationDays: limits.maxDurationDays,

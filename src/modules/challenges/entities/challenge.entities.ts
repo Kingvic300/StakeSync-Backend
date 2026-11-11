@@ -306,6 +306,14 @@ export class Challenge extends BaseEntity {
   @Column({ type: 'int', default: 0 })
   joinFeeBps: number;
 
+  /** Credit group challenges: share of a leaver's stake kept by the platform when they leave after the start, in bps. Fixed at creation. */
+  @Column({ type: 'int', default: 0 })
+  leaveFeeBps: number;
+
+  /** Credit challenges: share of the stake charged when a freeze is used, in bps. Fixed at creation. */
+  @Column({ type: 'int', default: 0 })
+  freezeFeeBps: number;
+
   /** When the host ticked "I agree to the rules" at creation. */
   @Column({ type: 'timestamptz', nullable: true })
   creatorAgreedAt: Date | null;
@@ -453,6 +461,10 @@ export class Participant extends BaseEntity {
   /** Set when the person left early. They stay listed, aren't checked again, and forfeit their stake. */
   @Column({ type: 'timestamptz', nullable: true })
   leftAt: Date | null;
+
+  /** The early-leave fee kept from their forfeited stake, locked when they left (credit group challenges). */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
+  leaveFee: bigint;
 
   @Column({ type: 'boolean', nullable: true })
   completed: boolean | null;

@@ -78,3 +78,19 @@ export function duelOutcome(a: DuelSide, b: DuelSide): { winner: 0 | 1 | null; p
   const payL = l.stake - won;
   return { winner, payouts: winner === 0 ? [payW, payL] : [payL, payW], fee };
 }
+
+/**
+ * The early-leave fee: the challenge's leaveFeeBps of the stake, when a member of a credit group
+ * challenge leaves after it started. Kept by the platform out of the forfeited stake before forfeits
+ * are split. Nothing before the start, in a 1-on-1, or in a challenge created without the fee.
+ */
+export function leaveFeeFor(c: { leaveFeeBps: number; currency: string; startsAt: Date; participantLimit: number | null; privacy: string }, stake: bigint, at: Date) {
+  if (!c.leaveFeeBps || c.currency !== 'credits' || isDuel(c) || at < c.startsAt || stake <= 0n) return 0n;
+  return (stake * BigInt(c.leaveFeeBps)) / BPS;
+}
+
+/** The freeze fee: the challenge's freezeFeeBps of the stake, charged from the balance (credit challenges). */
+export function freezeFeeFor(c: { freezeFeeBps: number; currency: string }, stake: bigint) {
+  if (!c.freezeFeeBps || c.currency !== 'credits' || stake <= 0n) return 0n;
+  return (stake * BigInt(c.freezeFeeBps)) / BPS;
+}

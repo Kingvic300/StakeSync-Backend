@@ -119,7 +119,9 @@ export class LifecycleService {
           results.push({ p, done, pen });
           await m.update(Participant, { id: p.id }, { settled: true, completed: done, penalty: pen, status: done ? 'completed' : 'failed' });
         }
-        const d = distribute(c.sponsorPool, forfeited, finishers, c.feeBps, c.forfeitsToFinishers);
+        // Early-leave fees come off the top: the platform keeps them, and only the rest is split.
+        const leaveFees = results.reduce((n, r) => n + (r.p.leftAt ? (r.p.leaveFee < r.p.stake ? r.p.leaveFee : r.p.stake) : 0n), 0n);
+        const d = distribute(c.sponsorPool, forfeited - leaveFees, finishers, c.feeBps, c.forfeitsToFinishers);
         // Nobody finished: a credit sponsor pool goes back to whoever paid it (the organization fee is kept).
         if (c.currency === 'credits' && d.sponsorsReclaim && c.sponsorPool > 0n) await this.credits.refundSponsor(c.id, false, m);
         // Credits pay out straight into the balance; there's nothing to claim. Forfeits nobody wins are gone.

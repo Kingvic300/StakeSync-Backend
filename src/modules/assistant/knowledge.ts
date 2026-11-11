@@ -6,6 +6,8 @@
 export interface KnowledgeFacts {
   joinPct: number;
   forfeitPct: number;
+  leavePct: number;
+  freezePct: number;
   orgSponsorPct: number;
   maxStakeUsd: number;
   maxSponsorUsd: number;
@@ -76,6 +78,9 @@ ${credits(f)}
 # Fees
 - ${f.joinPct}% joining fee on top of your stake when you join (a 20-credit stake costs 20.40 credits; refunded if the challenge is cancelled).
 - Of the credits people forfeit, Stake-Sync keeps ${f.forfeitPct}% and the finishers split the other ${100 - f.forfeitPct}%. If nobody finishes, the forfeits go to Stake-Sync. So the more consistent you are, the more you take home.
+- Leaving a group challenge early forfeits your whole stake. If you leave after it started, Stake-Sync keeps ${f.leavePct}% of that stake first and the rest is split as usual; it costs you nothing extra. 1-on-1s have no leave fee.
+- Using your freeze costs ${f.freezePct}% of your stake, taken from your credits (the same kind the challenge uses) when you freeze.
+- Each challenge's rules show its exact fees; challenges created before a fee existed don't charge it.
 - Organizations sponsoring a reward pool pay a ${f.orgSponsorPct}% fee on top (refunded if the challenge is cancelled).
 - Your own stake coming back and sponsor prizes are never charged. Buying credits with USDC is free; card payments show the naira price before you pay.
 - Stakes are capped at ${f.maxStakeUsd} credits per person for now; sponsor pools at ${f.maxSponsorUsd.toLocaleString('en')} credits. Challenges run up to ${f.maxDurationDays} days.

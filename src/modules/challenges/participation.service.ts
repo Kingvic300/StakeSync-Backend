@@ -10,7 +10,7 @@ import { In, IsNull, Not, Repository } from 'typeorm';
 import { AppError, conflict, notFound } from '../../common/errors.js';
 import { Events, type ParticipantEvent } from '../../common/events.js';
 import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, toUsd } from '../../common/money.js';
-import { joinFee } from '../../common/settlement-math.js';
+import { freezeFeeFor, joinFee, leaveFeeFor } from '../../common/settlement-math.js';
 import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
 import { CreditsService } from '../credits/credits.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -303,14 +303,19 @@ export class ParticipationService {
     if (c.onChain) {
       throw conflict('leave_unavailable', 'Leaving USDC challenges isn’t available yet. Your stake stays in escrow and settles by the challenge’s rules.');
     }
+    // Leaving after the start: the platform keeps the early-leave fee (fixed on the challenge) from the
+    // forfeited stake before forfeits are split. It costs the leaver nothing more than the stake.
+    const now = new Date();
+    const fee = leaveFeeFor(c, p.stake, now);
     // The status check makes two taps (or a settlement running now) safe: only one update wins.
-    const res = await this.participants.update({ id: p.id, status: 'active', settled: false, leftAt: IsNull() }, { status: 'failed', leftAt: new Date() });
+    const res = await this.participants.update({ id: p.id, status: 'active', settled: false, leftAt: IsNull() }, { status: 'failed', leftAt: now, leaveFee: fee });
     if (!res.affected) throw conflict('cant_leave', 'Your result in this challenge was decided just now, so there’s nothing to leave.');
     const unit = c.currency === 'credits' ? ' in credits' : '';
+    const feeNote = fee > 0n ? ` Stake-Sync keeps ${toUsd(fee).toFixed(2)} of it as the ${c.leaveFeeBps / 100}% early-leave fee; the rest is split by the challenge’s rules.` : ' It goes to the challenge’s forfeit pool.';
     await this.notifications.notify(userId, {
       kind: 'penalty',
       title: `You left ${c.title}`,
-      body: p.stake > 0n ? `Your $${toUsd(p.stake).toFixed(2)} stake${unit} is forfeited and goes to the challenge’s forfeit pool.` : 'Your checks have stopped. You can join other challenges any time.',
+      body: p.stake > 0n ? `Your $${toUsd(p.stake).toFixed(2)} stake${unit} is forfeited.${feeNote}` : 'Your checks have stopped. You can join other challenges any time.',
       href: `/c/${c.slug}`,
       dedupeKey: `left:${p.id}`,
     });
@@ -384,8 +389,18 @@ export class ParticipationService {
     if (c.onChain) {
       return { status: 'needs_signature' as const, ...(await this.chain.freezeTx(c.challengePda!, p.wallet!, first)) };
     }
+    const fee = freezeFeeFor(c, p.stake);
+    if (fee > 0n) {
+      // The fee and the freeze commit together: no fee without the freeze, no freeze without the fee.
+      await this.participants.manager.transaction(async (m) => {
+        await this.credits.charge(userId, fee, `freeze_fee:${p.id}`, c.id, 'freeze_fee', c.creditPool, 'A freeze', m);
+        const res = await m.update(Participant, { id: p.id, freezeUsed: false }, { freezeUsed: true, freezeFrom: first });
+        if (!res.affected) throw conflict('freeze_used', 'You’ve already used your freeze in this challenge.');
+      });
+      return { status: 'frozen' as const, from: day, days: c.freezePeriods, fee: toUsd(fee) };
+    }
     await this.applyFreeze(p, first);
-    return { status: 'frozen' as const, from: day, days: c.freezePeriods };
+    return { status: 'frozen' as const, from: day, days: c.freezePeriods, fee: 0 };
   }
 
   async confirmFreeze(userId: string, slug: string, signature: string) {

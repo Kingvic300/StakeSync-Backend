@@ -420,11 +420,13 @@ export class AdminService {
         .addSelect('c.settled_at', 'settledAt')
         .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'join_fee'), 0)`, 'joinFees')
         .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'sponsor_fee'), 0)`, 'sponsorFees')
+        .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'freeze_fee'), 0)`, 'freezeFees')
+        .addSelect(`(SELECT COALESCE(SUM(LEAST(p.leave_fee, p.stake)), 0) FROM participants p WHERE p.challenge_id = c.id AND p.left_at IS NOT NULL)`, 'leaveFees')
         .addSelect(`BOOL_OR(c.participant_limit = 2 AND c.privacy = 'private')`, 'duel')
         .addSelect('COALESCE(-SUM(e.amount), 0)', 'net')
         .where("c.status = 'ended' AND c.currency = 'credits'")
         .groupBy('c.id')
-        .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; joinFees: string; sponsorFees: string; duel: boolean | null; net: string }>(),
+        .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; joinFees: string; sponsorFees: string; freezeFees: string; leaveFees: string; duel: boolean | null; net: string }>(),
       this.purchaseRows.find({ where: { status: 'paid' }, order: { settledAt: 'DESC' } }),
       this.participants
         .createQueryBuilder('p')
@@ -438,8 +440,8 @@ export class AdminService {
       this.withdrawalRows.find({ where: { status: 'paid' }, order: { paidAt: 'DESC' } }).then((rows) => rows.filter((w) => w.fee > 0n)),
     ]);
 
-    type Item = { at: Date | null; join: bigint; kept: bigint; duel: bigint; sponsor: bigint };
-    const usdcChallenges: Item[] = onChain.map((c) => ({ at: c.settledAt, join: c.platformJoinFees ?? 0n, kept: (c.platformRevenue ?? 0n) - (c.platformJoinFees ?? 0n), duel: 0n, sponsor: 0n }));
+    type Item = { at: Date | null; join: bigint; kept: bigint; duel: bigint; sponsor: bigint; leave: bigint; freeze: bigint };
+    const usdcChallenges: Item[] = onChain.map((c) => ({ at: c.settledAt, join: c.platformJoinFees ?? 0n, kept: (c.platformRevenue ?? 0n) - (c.platformJoinFees ?? 0n), duel: 0n, sponsor: 0n, leave: 0n, freeze: 0n }));
     // A credit challenge's net is everything members and sponsors paid in and didn't get back. Split it
     // into joining fees, organization sponsor fees, and the rest: the 20% winner fee on a 1-on-1, or
     // the platform's share of forfeits on a group challenge.
@@ -447,8 +449,10 @@ export class AdminService {
       const net = BigInt(r.net);
       const join = BigInt(r.joinFees);
       const sponsor = BigInt(r.sponsorFees);
-      const rest = net - join - sponsor > 0n ? net - join - sponsor : 0n;
-      return { at: r.settledAt ? new Date(r.settledAt) : null, join, sponsor, kept: r.duel ? 0n : rest, duel: r.duel ? rest : 0n };
+      const freeze = BigInt(r.freezeFees);
+      const leave = BigInt(r.leaveFees);
+      const rest = net - join - sponsor - freeze - leave > 0n ? net - join - sponsor - freeze - leave : 0n;
+      return { at: r.settledAt ? new Date(r.settledAt) : null, join, sponsor, leave, freeze, kept: r.duel ? 0n : rest, duel: r.duel ? rest : 0n };
     });
     const sum = <T>(list: T[], f: (x: T) => bigint, recent = false, at: (x: T) => Date | null = () => null) =>
       list.filter((x) => !recent || (at(x)?.getTime() ?? 0) > since30).reduce((s, x) => s + f(x), 0n);
@@ -475,6 +479,8 @@ export class AdminService {
       stream('credit_forfeit', 'Share of forfeits', 'credits', 'The platform share of credit stakes lost by people who missed, plus forfeits nobody won.', sum(credit, (x) => x.kept), sum(credit, (x) => x.kept, true, itemAt)),
       stream('credit_duel', '1-on-1 winner fee', 'credits', 'The 20% kept from what a 1-on-1 winner takes from the other person (not from their own stake).', sum(credit, (x) => x.duel), sum(credit, (x) => x.duel, true, itemAt)),
       stream('credit_sponsor', 'Sponsor fees', 'credits', 'The fee organizations pay on top of a credit sponsor pool.', sum(credit, (x) => x.sponsor), sum(credit, (x) => x.sponsor, true, itemAt)),
+      stream('credit_leave', 'Early-leave fees', 'credits', 'The share of a leaver’s stake kept before forfeits are split, when they leave a group challenge after it started.', sum(credit, (x) => x.leave), sum(credit, (x) => x.leave, true, itemAt)),
+      stream('credit_freeze', 'Freeze fees', 'credits', 'The fee charged when a member uses their freeze.', sum(credit, (x) => x.freeze), sum(credit, (x) => x.freeze, true, itemAt)),
       stream('withdrawal_fee', 'Withdrawal fees', 'credits', 'The fee kept from each paid withdrawal (1.5%, at least 0.50 credits by default).', sum(paidWithdrawals, (w) => w.fee), sum(paidWithdrawals, (w) => w.fee, true, paidAt)),
       ...currencies.map((cur) => {
         const mine = cards.filter((p) => p.currency === cur);
@@ -499,6 +505,8 @@ export class AdminService {
         creditDuel: toUsd(sum(cr, (x) => x.duel)),
         creditSponsor: toUsd(sum(cr, (x) => x.sponsor)),
         withdrawalFee: toUsd(sum(inM(paidWithdrawals, paidAt), (w) => w.fee)),
+        creditLeave: toUsd(sum(cr, (x) => x.leave)),
+        creditFreeze: toUsd(sum(cr, (x) => x.freeze)),
         card: Object.fromEntries(currencies.map((cur) => [cur, major(sum(inM(cards, cardAt).filter((p) => p.currency === cur), (p) => p.paidMinor ?? 0n))])),
       };
     });

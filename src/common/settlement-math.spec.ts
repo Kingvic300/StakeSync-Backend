@@ -1,4 +1,4 @@
-import { completed, distribute, forfeit, joinFee, ladderBps, penalty } from './settlement-math.js';
+import { completed, distribute, forfeit, freezeFeeFor, joinFee, ladderBps, leaveFeeFor, penalty } from './settlement-math.js';
 
 const USDC = 1_000_000n;
 const LADDER = [5, 10, 15];
@@ -61,5 +61,27 @@ describe('settlement math (parity with the escrow program)', () => {
     expect(ladderBps([5, 10, 15])).toEqual([500, 1000, 1500]);
     expect(ladderBps([10, 15])).toEqual([1000, 1500, 1500]);
     expect(ladderBps([])).toEqual([0, 0, 0]);
+  });
+});
+
+describe('Early-leave and freeze fees', () => {
+  const group = { leaveFeeBps: 500, freezeFeeBps: 100, currency: 'credits', startsAt: new Date('2026-11-10T00:00:00Z'), participantLimit: null, privacy: 'public' };
+  const after = new Date('2026-11-12T00:00:00Z');
+
+  it('keeps 5% of the stake when a member leaves a credit group challenge after the start', () => {
+    expect(leaveFeeFor(group, 20_000_000n, after)).toBe(1_000_000n);
+  });
+
+  it('charges nothing before the start, in a 1-on-1, outside credits, or on challenges created without it', () => {
+    expect(leaveFeeFor(group, 20_000_000n, new Date('2026-11-09T00:00:00Z'))).toBe(0n);
+    expect(leaveFeeFor({ ...group, participantLimit: 2, privacy: 'private' }, 20_000_000n, after)).toBe(0n);
+    expect(leaveFeeFor({ ...group, currency: 'usd' }, 20_000_000n, after)).toBe(0n);
+    expect(leaveFeeFor({ ...group, leaveFeeBps: 0 }, 20_000_000n, after)).toBe(0n);
+  });
+
+  it('charges 1% of the stake for a freeze in credit challenges', () => {
+    expect(freezeFeeFor(group, 20_000_000n)).toBe(200_000n);
+    expect(freezeFeeFor({ ...group, freezeFeeBps: 0 }, 20_000_000n)).toBe(0n);
+    expect(freezeFeeFor(group, 0n)).toBe(0n);
   });
 });
