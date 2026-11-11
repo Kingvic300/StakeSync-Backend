@@ -12,6 +12,7 @@ describe('Hold on bought credits before withdrawal', () => {
     expect(CARD_HOLD_DAYS).toBe(14);
     expect(BANK_HOLD_DAYS).toBe(7);
     expect(holdDays('paystack:ss_1')).toBe(14);
+    expect(holdDays('paystack-transfer:ss_1')).toBe(7); // bank transfer on the checkout page
     expect(holdDays('deposit:paystack:ref')).toBe(7);
     expect(holdDays('deposit:rubies:sess')).toBe(7);
     expect(holdDays('deposit:stellar:op1')).toBe(0);

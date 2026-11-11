@@ -41,7 +41,8 @@ const DAY_MS = 86_400_000;
 /** Days a purchase's credits are held, from its credit entry's ref. */
 export function holdDays(ref: string) {
   if (ref.startsWith('paystack:')) return CARD_HOLD_DAYS;
-  if (ref.startsWith('deposit:paystack:') || ref.startsWith('deposit:rubies:')) return BANK_HOLD_DAYS;
+  // Bank transfers: on the Paystack checkout page, or into a member's own account number.
+  if (ref.startsWith('paystack-transfer:') || ref.startsWith('deposit:paystack:') || ref.startsWith('deposit:rubies:')) return BANK_HOLD_DAYS;
   return 0;
 }
 

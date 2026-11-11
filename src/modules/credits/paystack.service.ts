@@ -36,6 +36,13 @@ export interface ReversalEvent {
   kind: 'disputed' | 'refunded';
 }
 
+/**
+ * The credit entry ref for a checkout purchase. Paid by bank transfer on the checkout page it's
+ * `paystack-transfer:`, held 7 days like other bank transfers; anything else (card, USSD, bank) is
+ * `paystack:`, held 14 days.
+ */
+export const purchaseRef = (reference: string, channel?: string) => (channel === 'bank_transfer' ? `paystack-transfer:${reference}` : `paystack:${reference}`);
+
 /** The transaction reference in any Paystack event: charges carry it directly, refunds and disputes nest it. */
 export function eventReference(data: Record<string, unknown> | undefined): string | null {
   if (!data) return null;
@@ -86,6 +93,8 @@ interface PaystackTx {
   reference: string;
   amount: number;
   currency: string;
+  /** How it was paid on the checkout page: card, bank_transfer, ussd, bank… */
+  channel?: string;
   metadata?: { userId?: string } | string | null;
 }
 
@@ -273,7 +282,7 @@ export class PaystackService {
       // Only one settlement wins; a replayed webhook or a second tab finds it already paid.
       // An expired checkout that was paid late still counts.
       const res = await m.update(Purchase, { id: purchase.id, status: In(['pending', 'expired']) }, { status: 'paid', paidMinor: paid, settledAt: new Date() });
-      if (res.affected) await this.credits.add(purchase.userId, 'purchase', purchase.credits, `paystack:${reference}`, null, m, 'bought');
+      if (res.affected) await this.credits.add(purchase.userId, 'purchase', purchase.credits, purchaseRef(reference, tx.channel), null, m, 'bought');
     });
     return { status: 'success' as const, credits: toUsd(purchase.credits) };
   }
@@ -330,7 +339,9 @@ export class PaystackService {
     if (purchase) {
       if (!['paid', 'disputed', 'refunded'].includes(purchase.status)) return;
       ({ userId, credits } = purchase);
-      creditRef = `paystack:${reference}`;
+      // Whichever way it was paid on the checkout page.
+      const entry = await this.data.getRepository(CreditEntry).findOneBy({ ref: In([purchaseRef(reference, 'card'), purchaseRef(reference, 'bank_transfer')]) });
+      creditRef = entry?.ref ?? purchaseRef(reference, 'card');
     } else {
       const deposit = await this.data.getRepository(Deposit).findOneBy({ provider: 'paystack', externalId: reference });
       if (!deposit) {

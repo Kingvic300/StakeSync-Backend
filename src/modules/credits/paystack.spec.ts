@@ -68,6 +68,12 @@ describe('Paystack settlement against the recorded purchase (audit H4, M1)', () 
     expect(added[0].slice(0, 4)).toEqual(['u1', 'purchase', 10n * USDC, 'paystack:ss_ref123']);
   });
 
+  it('marks a checkout paid by bank transfer, so it is held 7 days instead of 14', async () => {
+    const { s, added } = setup({ ...ok, channel: 'bank_transfer' });
+    await s.settle('ss_ref123');
+    expect(added[0][3]).toBe('paystack-transfer:ss_ref123');
+  });
+
   // The last column: whether the buyer's account is flagged for tampering. Underpaying or switching
   // currency means their checkout was altered; overpaying harms nobody, and an owner mismatch can't
   // say which account did it.
