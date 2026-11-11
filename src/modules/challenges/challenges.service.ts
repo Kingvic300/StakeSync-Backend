@@ -113,6 +113,9 @@ function slugify(title: string) {
 /** Fewest people a challenge needs before it can show as trending. */
 const TRENDING_MIN = 5;
 
+/** Challenges shorter than this many days allow only one free strike and a one-day freeze. */
+const SHORT_CHALLENGE_DAYS = 7;
+
 @Injectable()
 export class ChallengesService {
   constructor(
@@ -199,12 +202,14 @@ export class ChallengesService {
     // Count mode maps onto the escrow as daily periods where only the final result is recorded,
     // and reaching the target is required. Strikes and freezes apply to day-by-day challenges.
     const asked = days ? dto.required! : dto.duration;
-    const freeStrikes = days ? Math.min(preset.freeStrikes, dto.duration - asked) : 0;
+    // Challenges shorter than a week get at most one free strike and a one-day freeze.
+    const short = dto.duration < SHORT_CHALLENGE_DAYS;
+    const freeStrikes = days ? Math.min(short ? 1 : preset.freeStrikes, dto.duration - asked) : 0;
     // With no stake there is no penalty to pay, so a miss past the free strikes puts you out.
     // Raising the required days keeps the program's completion rule in step with that.
     const required = days && dto.stakeMode === 'none' ? dto.duration - freeStrikes : asked;
     const ladder = days ? ladderBps(preset.penalties) : [0, 0, 0];
-    const freezePeriods = days && dto.freeze ? (dto.freezeDays ?? 2) : 0;
+    const freezePeriods = days && dto.freeze ? (short ? 1 : (dto.freezeDays ?? 2)) : 0;
     // Credit stakes never touch the escrow.
     const onChain = !credits && (dto.stakeMode !== 'none' || pledge > 0n);
     if (onChain && !realMoneyEnabled()) throw new AppError('real_money_off', REAL_MONEY_OFF, HttpStatus.FORBIDDEN);
