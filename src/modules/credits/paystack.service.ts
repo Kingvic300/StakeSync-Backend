@@ -165,6 +165,20 @@ export class PaystackService {
     return rate && Number.isFinite(rate) && rate > 0 ? { currency: p.currency, perCredit: rate, minorPerCredit: BigInt(Math.round(rate * 100)) } : p;
   }
 
+  /**
+   * Naira (or other currency) in the Paystack account, in the currency's subunit: what's there to pay
+   * naira withdrawals. Null when Paystack is off or didn't answer.
+   */
+  async balance(): Promise<{ currency: string; minor: bigint }[] | null> {
+    if (!paystackEnabled() || !process.env.PAYSTACK_SECRET_KEY) return null;
+    try {
+      const rows = await this.call<{ currency: string; balance: number }[]>('/balance');
+      return rows.map((r) => ({ currency: r.currency, minor: BigInt(Math.round(r.balance)) }));
+    } catch {
+      return null;
+    }
+  }
+
   /** What the apps show on the Buy credits sheet. */
   async info() {
     if (!paystackEnabled()) return { card: false as const };

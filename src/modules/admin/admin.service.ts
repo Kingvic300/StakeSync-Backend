@@ -12,7 +12,8 @@ import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
 import { Dispute } from '../disputes/entities/dispute.entity.js';
 import { Organization } from '../organizations/entities/organization.entities.js';
-import { CreditEntry, LedgerEntry, Purchase, SponsorContribution, Withdrawal, type CreditBucket } from '../payments/entities/payment.entities.js';
+import { PaystackService } from '../credits/paystack.service.js';
+import { CreditEntry, Deposit, LedgerEntry, Purchase, SponsorContribution, Withdrawal, type CreditBucket } from '../payments/entities/payment.entities.js';
 import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { RiskFlag, RiskSignal } from '../risk/entities/risk.entities.js';
 import { RiskService } from '../risk/risk.service.js';
@@ -43,6 +44,7 @@ export class AdminService {
     @InjectRepository(Purchase) private readonly purchaseRows: Repository<Purchase>,
     @InjectRepository(Withdrawal) private readonly withdrawalRows: Repository<Withdrawal>,
     private readonly chain: EscrowChain,
+    private readonly paystack: PaystackService,
     private readonly risk: RiskService,
     private readonly settings: SettingsService,
     private readonly audit: AuditService,
@@ -288,107 +290,97 @@ export class AdminService {
   // ---------- escrow (read only; nobody can move escrowed funds) ----------
 
   /**
-   * Where the platform's money goes. The program pays joining fees and the platform share of
-   * forfeits straight to the treasury wallet when a challenge settles; nobody here can move it.
+   * The money behind bought credits. Members buy them with naira (Paystack checkout or bank transfer)
+   * or Stellar USDC, and can withdraw them as naira or USDC, so every bought credit is something the
+   * company owes. Shows what's owed, what came in and went out, what's waiting to be paid, the naira
+   * in Paystack (pays naira withdrawals), and the Stellar wallets: the treasury, which receives USDC
+   * and pays USDC withdrawals, and the platform account. View only.
    */
   async treasury() {
     const wallet = this.chain.treasuryAddress;
-    const [config, usdc, native] = await Promise.all([
-      this.chain.fetchConfig().catch(() => null),
+    const platform = this.chain.platformAddress;
+    const naira = ['rubies', 'paystack'];
+    const [usdcBalance, native, platformUsdc, platformNative, paystackBalance, owedRow, active, cards, deposits, withdrawals, purchaseChecks] = await Promise.all([
       wallet ? this.chain.usdcBalance(wallet).catch(() => null) : Promise.resolve(null),
       wallet ? this.chain.nativeBalance(wallet).catch(() => null) : Promise.resolve(null),
-    ]);
-    const settled = await this.challenges.find({ where: { status: 'ended', platformRevenue: Not(IsNull()) }, order: { settledAt: 'DESC' } });
-    const join = (c: Challenge) => c.platformJoinFees ?? 0n;
-    const total = (c: Challenge) => c.platformRevenue ?? 0n;
-    const sum = (list: Challenge[], f: (c: Challenge) => bigint) => list.reduce((s, c) => s + f(c), 0n);
-    const last30 = settled.filter((c) => c.settledAt && c.settledAt.getTime() > Date.now() - 30 * DAY);
-
-    // Joining fees already paid into running challenges: they reach the treasury at settlement,
-    // or go back to people if a challenge is cancelled.
-    const held = await this.participants
-      .createQueryBuilder('p')
-      .innerJoin('p.challenge', 'c')
-      .select('COALESCE(SUM(p.join_fee), 0)', 'sum')
-      .where('c.on_chain = true AND c.status IN (:...open)', { open: ['open', 'live', 'settling'] })
-      .andWhere('p.status = :active', { active: 'active' })
-      .getRawOne<{ sum: string }>();
-
-    const months = Array.from({ length: 12 }, (_, i) => {
-      const d = new Date();
-      d.setUTCDate(1);
-      d.setUTCMonth(d.getUTCMonth() - (11 - i));
-      return { key: d.toISOString().slice(0, 7), label: d.toLocaleString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' }) };
-    });
-    const monthly = months.map((m) => {
-      const inMonth = settled.filter((c) => c.settledAt?.toISOString().slice(0, 7) === m.key);
-      return { month: m.label, joinFees: toUsd(sum(inMonth, join)), forfeitShare: toUsd(sum(inMonth, total) - sum(inMonth, join)) };
-    });
-
-    const explorer = (a: string) => this.chain.explorerAddress(a);
-    const fees = await this.settings.fees();
-    const liquidity = await this.liquidity(explorer);
-    return {
-      liquidity,
-      cluster: this.chain.network,
-      chain: this.chain.kind,
-      // `native` is the chain's own coin (XLM on Stellar, SOL on Solana); `coin` says which.
-      wallet: wallet ? { address: wallet, explorer: explorer(wallet), usdc: usdc === null ? null : toUsd(usdc), native, coin: this.chain.kind === 'stellar' ? 'XLM' : 'SOL' } : null,
-      // The program only pays the treasury it has on record; the API's setting must match it.
-      program: config
-        ? {
-            treasury: config.treasury,
-            matches: wallet ? config.treasury === wallet : false,
-            admin: config.admin,
-            joinPercent: config.joinFeeBps / 100,
-            platformSharePercent: config.feeBps / 100,
-            paused: config.paused,
-          }
-        : null,
-      fees: { joinPercent: fees.joinBps / 100, platformSharePercent: fees.forfeitBps / 100 },
-      totals: {
-        allTime: toUsd(sum(settled, total)),
-        last30: toUsd(sum(last30, total)),
-        joinFees: toUsd(sum(settled, join)),
-        forfeitShare: toUsd(sum(settled, total) - sum(settled, join)),
-        heldInEscrow: toUsd(BigInt(held?.sum ?? '0')),
-        challenges: settled.length,
-      },
-      monthly,
-      recent: settled.slice(0, 50).map((c) => ({
-        id: c.slug,
-        title: c.title,
-        settledAt: c.settledAt?.toISOString() ?? null,
-        total: toUsd(total(c)),
-        joinFees: toUsd(join(c)),
-        forfeitShare: toUsd(total(c) - join(c)),
-        finishers: c.finisherCount ?? 0,
-      })),
-    };
-  }
-
-  /**
-   * What the platform's own hot wallet holds against what it owes. Organization sponsor fees wait
-   * there until each challenge ends (then go to the treasury, or back if it's cancelled), so its USDC
-   * must cover them. Also flags card payments that need a manual check.
-   */
-  private async liquidity(explorer: (a: string) => string) {
-    const platform = this.chain.platformAddress;
-    const [usdc, sol, held, purchases] = await Promise.all([
       platform ? this.chain.usdcBalance(platform).catch(() => null) : Promise.resolve(null),
       platform ? this.chain.nativeBalance(platform).catch(() => null) : Promise.resolve(null),
-      this.sponsorRows.createQueryBuilder('s').select('COALESCE(SUM(s.fee), 0)', 'sum').addSelect('COUNT(*)', 'n').where("s.fee_status = 'held'").getRawOne<{ sum: string; n: string }>(),
+      this.paystack.balance(),
+      // Bought credits in members' balances: the most that could be withdrawn right now.
+      this.creditRows.createQueryBuilder('e').select('COALESCE(SUM(e.amount), 0)', 'sum').where("e.bucket = 'bought'").getRawOne<{ sum: string }>(),
+      this.challenges.findBy({ status: In(['open', 'live', 'settling']), currency: 'credits', creditPool: 'bought' }),
+      this.purchaseRows.find({ where: { status: 'paid' }, order: { settledAt: 'DESC' } }),
+      this.creditRows.manager.getRepository(Deposit).find({ order: { createdAt: 'DESC' } }),
+      this.withdrawalRows.find({ where: { status: In(['requested', 'approved', 'sending', 'paid']) }, order: { createdAt: 'DESC' } }),
       this.purchaseRows.createQueryBuilder('p').select('p.status', 'status').addSelect('COUNT(*)', 'n').where("p.status IN ('pending', 'mismatch')").groupBy('p.status').getRawMany<{ status: string; n: string }>(),
     ]);
-    const owed = BigInt(held?.sum ?? '0');
+    // Bought credits staked in running challenges (and their sponsor pools): owed too, once they settle.
+    const staked = active.length
+      ? await this.participants
+          .createQueryBuilder('p')
+          .select('COALESCE(SUM(p.stake), 0)', 'sum')
+          .where("p.challenge_id IN (:...ids) AND p.status IN ('active', 'completed', 'failed') AND p.settled = false", { ids: active.map((c) => c.id) })
+          .getRawOne<{ sum: string }>()
+      : { sum: '0' };
+    const inBalances = BigInt(owedRow?.sum ?? '0');
+    const inChallenges = BigInt(staked?.sum ?? '0') + active.reduce((s, c) => s + c.sponsorPool, 0n);
+
+    const kobo = (n: bigint) => Number(n) / 100;
+    const isNaira = (d: Deposit) => naira.includes(d.provider);
+    const ngnIn = cards.filter((p) => p.currency === 'NGN');
+    const ngnDeposits = deposits.filter(isNaira);
+    const usdcDeposits = deposits.filter((d) => !isNaira(d));
+    const sumOf = <T>(list: T[], f: (x: T) => bigint) => list.reduce((s, x) => s + f(x), 0n);
+    const paid = withdrawals.filter((w) => w.status === 'paid');
+    const waiting = withdrawals.filter((w) => w.status !== 'paid');
+    const out = (list: Withdrawal[], cur: 'NGN' | 'USDC') => {
+      const mine = list.filter((w) => w.currency === cur);
+      const amount = sumOf(mine, (w) => w.payoutMinor);
+      return { amount: cur === 'NGN' ? kobo(amount) : toUsd(amount), credits: toUsd(sumOf(mine, (w) => w.credits)), count: mine.length };
+    };
+    const usdcWaiting = sumOf(
+      waiting.filter((w) => w.currency === 'USDC'),
+      (w) => w.payoutMinor,
+    );
+    const ngnWaiting = sumOf(
+      waiting.filter((w) => w.currency === 'NGN'),
+      (w) => w.payoutMinor,
+    );
+    const ngnBalance = paystackBalance?.find((b) => b.currency === 'NGN')?.minor ?? null;
+
+    const explorer = (a: string) => this.chain.explorerAddress(a);
+    const recent = [
+      ...cards.map((p) => ({ at: (p.settledAt ?? p.createdAt).toISOString(), kind: 'Credit purchase', detail: 'Paystack checkout', direction: 'in' as const, amount: p.currency === 'NGN' ? kobo(p.paidMinor ?? 0n) : toUsd(p.paidMinor ?? 0n), currency: p.currency, credits: toUsd(p.credits) })),
+      ...deposits.map((d) => ({ at: d.createdAt.toISOString(), kind: 'Deposit', detail: isNaira(d) ? 'Bank transfer' : d.provider === 'stellar' ? 'USDC on Stellar' : `USDC (${d.provider})`, direction: 'in' as const, amount: isNaira(d) ? kobo(d.amountMinor) : toUsd(d.amountMinor), currency: isNaira(d) ? 'NGN' : 'USDC', credits: toUsd(d.credits) })),
+      ...paid.map((w) => ({ at: (w.paidAt ?? w.createdAt).toISOString(), kind: 'Withdrawal paid', detail: w.currency === 'NGN' ? 'Bank transfer' : 'USDC on Stellar', direction: 'out' as const, amount: w.currency === 'NGN' ? kobo(w.payoutMinor) : toUsd(w.payoutMinor), currency: w.currency, credits: toUsd(w.credits) })),
+    ]
+      .sort((x, y) => y.at.localeCompare(x.at))
+      .slice(0, 50);
+
     return {
-      // `sol` is the chain's native coin: SOL on Solana, XLM on Stellar (`native` says which).
-      platformWallet: platform ? { address: platform, explorer: explorer(platform), usdc: usdc === null ? null : toUsd(usdc), sol, native: this.chain.kind === 'stellar' ? 'XLM' : 'SOL' } : null,
-      sponsorFeesHeld: { amount: toUsd(owed), count: Number(held?.n ?? 0) },
-      /** null when the balance couldn't be read. */
-      covered: usdc === null ? null : usdc >= owed,
-      purchasesPending: Number(purchases.find((r) => r.status === 'pending')?.n ?? 0),
-      purchasesNeedingCheck: Number(purchases.find((r) => r.status === 'mismatch')?.n ?? 0),
+      network: this.chain.network,
+      /** Receives Stellar USDC for credits and pays USDC withdrawals. */
+      wallet: wallet ? { address: wallet, explorer: explorer(wallet), usdc: usdcBalance === null ? null : toUsd(usdcBalance), native, coin: this.chain.kind === 'stellar' ? 'XLM' : 'SOL' } : null,
+      /** The platform's own Stellar account: signs automatically and pays network fees. */
+      platformWallet: platform ? { address: platform, explorer: explorer(platform), usdc: platformUsdc === null ? null : toUsd(platformUsdc), native: platformNative, coin: this.chain.kind === 'stellar' ? 'XLM' : 'SOL' } : null,
+      /** Naira in the Paystack account, which pays naira withdrawals. Null when it couldn't be read. */
+      naira: { paystack: ngnBalance === null ? null : Number(ngnBalance) / 100 },
+      owed: { total: toUsd(inBalances + inChallenges), inBalances: toUsd(inBalances), inChallenges: toUsd(inChallenges) },
+      received: {
+        ngn: { amount: kobo(sumOf(ngnIn, (p) => p.paidMinor ?? 0n) + sumOf(ngnDeposits, (d) => d.amountMinor)), credits: toUsd(sumOf(ngnIn, (p) => p.credits) + sumOf(ngnDeposits, (d) => d.credits)), count: ngnIn.length + ngnDeposits.length },
+        usdc: { amount: toUsd(sumOf(usdcDeposits, (d) => d.amountMinor)), credits: toUsd(sumOf(usdcDeposits, (d) => d.credits)), count: usdcDeposits.length },
+      },
+      withdrawn: { ngn: out(paid, 'NGN'), usdc: out(paid, 'USDC') },
+      waiting: { ngn: out(waiting, 'NGN'), usdc: out(waiting, 'USDC') },
+      checks: {
+        purchasesPending: Number(purchaseChecks.find((r) => r.status === 'pending')?.n ?? 0),
+        purchasesNeedingCheck: Number(purchaseChecks.find((r) => r.status === 'mismatch')?.n ?? 0),
+        /** Whether the treasury's USDC covers the USDC withdrawals waiting; null if it couldn't be read. */
+        usdcCoversWaiting: usdcBalance === null ? null : usdcBalance >= usdcWaiting,
+        /** Whether Paystack's naira covers the naira withdrawals waiting; null if it couldn't be read. */
+        ngnCoversWaiting: ngnBalance === null ? null : ngnBalance >= ngnWaiting,
+      },
+      recent,
     };
   }
 
