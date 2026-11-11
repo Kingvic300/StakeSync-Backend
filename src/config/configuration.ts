@@ -56,6 +56,8 @@ export default () => ({
     jwtSecret: process.env.JWT_SECRET || 'dev-only-change-me',
     accessTtlSecs: num(process.env.ACCESS_TTL_SECS, 15 * 60),
     refreshTtlDays: num(process.env.REFRESH_TTL_DAYS, 30),
+    /** Admin sign-ins last this long after the last use (each refresh extends it). */
+    adminSessionDays: num(process.env.ADMIN_SESSION_DAYS, 30),
   },
   /** EC P-256 private key (PEM) for embedded-wallet sign-in tokens; see docs/embedded-wallets.md. */
   walletAuth: { privateKey: process.env.WALLET_AUTH_PRIVATE_KEY },

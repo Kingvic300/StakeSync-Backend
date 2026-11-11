@@ -22,7 +22,7 @@ What protects Stake-Sync, and what you still have to do when deploying.
 | Stolen refresh token | Tokens rotate on every refresh; reusing an old one ends the session and is logged |
 | Signed-out or suspended people with a live token | Every request checks the session and account (cached 15 seconds) |
 | Forged or tampered tokens | HS256 only (`alg: none` and algorithm swaps rejected), issuer checked |
-| Admin account takeover | Separate admin sign-in, two-step verification required (`ADMIN_REQUIRE_2FA`), each code works once, 1-day admin sessions, optional `ADMIN_IP_ALLOWLIST` |
+| Admin account takeover | Separate admin sign-in, two-step verification required (`ADMIN_REQUIRE_2FA`), each code works once, admin sessions end after 30 days without use (`ADMIN_SESSION_DAYS`), and any session can be ended from the account’s session list or with “sign out everywhere”, optional `ADMIN_IP_ALLOWLIST` |
 | Abused admin power | Roles with least privilege, four-eyes approval for high-impact actions, append-only audit log |
 | Wallet signature replay | Messages name the site, carry a single-use nonce and expire in 10 minutes |
 | Open redirect after OAuth | Only same-site paths are accepted |

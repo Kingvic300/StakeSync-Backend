@@ -413,7 +413,7 @@ export class AuthService {
 
     await this.alertNewDevice(user, ctx, admin);
     const refresh = randomToken(48);
-    const ttlDays = admin ? 1 : this.config.get<number>('auth.refreshTtlDays')!;
+    const ttlDays = admin ? this.adminSessionDays() : this.config.get<number>('auth.refreshTtlDays')!;
     const session = await this.sessions.save(
       this.sessions.create({
         userId: user.id,
@@ -459,9 +459,15 @@ export class AuthService {
     const next = randomToken(48);
     session.previousHash = session.refreshHash;
     session.refreshHash = sha256Hex(next);
+    // Admin sign-ins slide: they end after ADMIN_SESSION_DAYS without use, not a fixed time after sign-in.
+    if (session.admin) session.expiresAt = new Date(Date.now() + this.adminSessionDays() * 86_400_000);
     await this.sessions.save(session);
     await this.users.update({ id: user.id }, { lastActiveAt: new Date() });
     return { ...(await this.tokensFor(user, session)), refreshToken: next };
+  }
+
+  private adminSessionDays() {
+    return this.config.get<number>('auth.adminSessionDays') ?? 30;
   }
 
   async logout(sessionId: string) {
