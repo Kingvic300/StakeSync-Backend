@@ -9,10 +9,17 @@ import { SettingsService } from '../../core/settings.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { CreditsService, WELCOME_CREDITS } from '../credits/credits.service.js';
 import { creditPrice, paystackEnabled } from '../credits/paystack.service.js';
-import { knowledge } from './knowledge.js';
+import { knowledgeFor } from './knowledge.js';
 
 /** Messages of the conversation sent back to the model; older ones are dropped. */
-const HISTORY = 12;
+const HISTORY = 6;
+/** Earlier assistant replies are cut to this many characters; the newest messages are kept whole. */
+const OLD_REPLY_CHARS = 500;
+
+/** Questions that need the open public challenges. */
+const ABOUT_CHALLENGES = /challenge|join|explore|open|available|recommend|suggest|which one|what can i|find|browse|running|upcoming|starting/i;
+/** Questions about the person's own account. */
+const ABOUT_ME = /\b(my|me|i|i'm|im|i've|mine|balance|credits?|strikes?|stakes?|left|won|lost|progress|today|withdraw\w*|status|paid|payout)\b/i;
 
 /**
  * Per person (signed in) or per address (signed out): one question at a time, and at most
@@ -58,7 +65,7 @@ export class AssistantService {
     const list = await this.challenges.find({
       where: { privacy: 'public', status: In(['open', 'live']), moderationHold: IsNull() },
       order: { startsAt: 'ASC' },
-      take: 15,
+      take: 8,
     });
     return list.map((c) => ({
       title: c.title,
@@ -76,7 +83,7 @@ export class AssistantService {
   private async account(userId: string) {
     const [balance, mine] = await Promise.all([
       this.credits.balance(userId),
-      this.participants.find({ where: { userId, status: In(['active', 'completed', 'failed', 'refunded']) }, relations: { challenge: true }, order: { createdAt: 'DESC' }, take: 20 }),
+      this.participants.find({ where: { userId, status: In(['active', 'completed', 'failed', 'refunded']) }, relations: { challenge: true }, order: { createdAt: 'DESC' }, take: 10 }),
     ]);
     const locked = mine.filter((p) => p.challenge!.currency === 'credits' && p.status === 'active' && !p.settled).reduce((s, p) => s + p.stake, 0n);
     return {
@@ -151,16 +158,24 @@ export class AssistantService {
   }
 
   async reply(messages: { role: 'user' | 'assistant'; content: string }[], page?: string, userId?: string) {
+    // Only what this question needs goes to the model: Groq's per-minute token budget is small.
+    const recent = messages.filter((m) => m.role === 'user').slice(-3).map((m) => m.content).join('\n');
+    const wantsChallenges = ABOUT_CHALLENGES.test(recent);
+    const wantsAccount = Boolean(userId) && ABOUT_ME.test(recent);
     const [fees, limits, open, me] = await Promise.all([
       this.settings.fees(),
       this.settings.limits(),
-      this.publicChallenges(),
-      userId ? this.account(userId) : Promise.resolve(null),
+      wantsChallenges ? this.publicChallenges() : Promise.resolve(null),
+      wantsAccount ? this.account(userId!) : Promise.resolve(null),
     ]);
-    const data = `# Live data\nOpen public challenges: ${JSON.stringify(open)}\n${me ? `The signed-in person's account: ${JSON.stringify(me)}` : 'The person is not signed in.'}`;
+    const data = [
+      '# Live data',
+      open ? `Open public challenges: ${JSON.stringify(open)}` : 'Open public challenges: not loaded for this question; point them to [Explore](/explore).',
+      me ? `The signed-in person's account: ${JSON.stringify(me)}` : userId ? 'They are signed in; their account data is loaded when they ask about their own balance or challenges.' : 'The person is not signed in.',
+    ].join('\n');
     // In the reader, any question about the content is almost certainly about today's quiz.
     const reading = page?.startsWith('/read/') ? 'They are in the book reader for a reading challenge right now. Treat any question about the book, a topic in it, or anything that looks like a test question as off limits under the quiz rule.\n' : '';
-    const system = `${RULES}\n${page ? `The person is on the page ${page}.\n` : ''}${reading}\n${data}\n${knowledge({
+    const system = `${RULES}\n${page ? `The person is on the page ${page}.\n` : ''}${reading}\n${data}\n${knowledgeFor({
       joinPct: fees.joinBps / 100,
       forfeitPct: fees.forfeitBps / 100,
       orgSponsorPct: (fees.orgSponsorBps ?? 500) / 100,
@@ -173,9 +188,14 @@ export class AssistantService {
       realMoney: realMoneyEnabled(),
       cardTopUp: paystackEnabled() ? creditPrice().currency : null,
       appUrl: this.config.get<string>('appUrl') ?? '',
-    })}`;
-    const history: ChatMessage[] = messages.slice(-HISTORY).map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
-    const answer = await groqChat([{ role: 'system', content: system }, ...history], { maxTokens: 600, temperature: 0.2 });
+    }, recent, page)}`;
+    const last = messages.slice(-HISTORY);
+    const history: ChatMessage[] = last.map((m, i) => ({
+      role: m.role,
+      // Older answers only give context; the latest two messages are kept whole.
+      content: m.role === 'assistant' && i < last.length - 2 ? m.content.slice(0, OLD_REPLY_CHARS) : m.content.slice(0, 2000),
+    }));
+    const answer = await groqChat([{ role: 'system', content: system }, ...history], { maxTokens: 500, temperature: 0.2 });
     return { answer };
   }
 }

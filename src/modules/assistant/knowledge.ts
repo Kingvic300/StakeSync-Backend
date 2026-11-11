@@ -160,3 +160,52 @@ In-app inbox (bell), push notifications, optional email, and calendar reminders.
 # Account levels and fair play
 Free and low-value challenges need email and one connected account; higher stakes and bought-credit challenges need a checked account (phone and an established provider account); high-value sponsored competitions may need identity checks. Stake-Sync looks for multi-account farming, identical proofs and repeated funding patterns; a person reviews anything suspicious before money is affected.
 `;
+
+/**
+ * Sections sent with every question, and the rest by topic. The whole knowledge is about 5,000
+ * tokens and Groq's free tier allows 8,000 a minute for the whole app, so each question carries only
+ * what it's likely to need: the core (money, what Stake-Sync is, every page, fees) plus the sections
+ * whose words appear in the question, the recent conversation or the page.
+ */
+const ALWAYS = ['Money:', 'Stake-Sync: what it is', 'Every page', 'Fees'];
+const TOPICS: [string, RegExp][] = [
+  ['Getting started', /\b(start|sign ?up|new here|begin|how (does|do)|what is|welcome|first)\b/i],
+  ['Stakes, sponsor pools and settlement', /stake|sponsor|pool|settle|payout|paid out|win|won|reward|forfeit|split|prize/i],
+  ['Joining a challenge', /\b(join|enter|accept)|rules hash|full\b/i],
+  ['Strikes, penalties and freezes', /strike|penalt|miss|freez|frozen|skip|leav|late|grace/i],
+  ['How verification works', /verif|proof|check|photo|github|leetcode|duolingo|chess|wakatime|step|strava|fitness|read|quiz|book|count|track|codeforces|youtube|steam|todoist|twitch|commit|provider|down|outage/i],
+  ['Connecting accounts', /connect|link|github|leetcode|duolingo|chess|wakatime|codeforces|youtube|steam|todoist|twitch|google|provider|authori[sz]e/i],
+  ['Creating a challenge', /creat|host|publish|make a challenge|set up a challenge|new challenge|1-on-1|duel|private|invite/i],
+  ['Disputes', /disput|appeal|wrong|unfair|mistake|contest|moderat/i],
+  ['Reputation', /reputation|score|badge|achievement|rank|leaderboard|profile/i],
+  ['Organizations', /\borg|organi[sz]ation|team|company|club|school|announcement|members-only/i],
+  ['Notifications', /notif|remind|email|push|bell|calendar|mute|alert/i],
+  ['Account levels and fair play', /level|identity|kyc|phone|fair|farm|multi|ban|flag|restrict|suspend/i],
+];
+/** Pages that imply a topic even when the question doesn't name it. */
+const PAGE_TOPICS: [RegExp, string[]][] = [
+  [/^\/create/, ['Creating a challenge']],
+  [/^\/c\//, ['Joining a challenge', 'Strikes, penalties and freezes', 'Stakes, sponsor pools and settlement']],
+  [/^\/(connect|settings)/, ['Connecting accounts', 'Notifications']],
+  [/^\/(orgs?|o)\//, ['Organizations']],
+  [/^\/read\//, ['How verification works']],
+  [/^\/dashboard/, ['Strikes, penalties and freezes', 'Stakes, sponsor pools and settlement']],
+];
+/** When nothing matches, the questions people ask most. */
+const FALLBACK = ['Getting started', 'Joining a challenge', 'Strikes, penalties and freezes'];
+
+export function knowledgeFor(f: KnowledgeFacts, text: string, page?: string) {
+  const sections = knowledge(f)
+    .split(/\n(?=# )/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const title = (s: string) => s.slice(2, s.indexOf('\n') === -1 ? undefined : s.indexOf('\n'));
+  const wanted = new Set<string>();
+  for (const [name, re] of TOPICS) if (re.test(text)) wanted.add(name);
+  for (const [re, names] of PAGE_TOPICS) if (page && re.test(page)) names.forEach((n) => wanted.add(n));
+  if (!wanted.size) FALLBACK.forEach((n) => wanted.add(n));
+  const keep = (s: string) => ALWAYS.some((a) => title(s).startsWith(a)) || [...wanted].some((w) => title(s).startsWith(w));
+  const kept = sections.filter(keep);
+  const left = sections.filter((s) => !keep(s)).map(title);
+  return `${kept.join('\n\n')}${left.length ? `\n\n(Also covered, not loaded for this question: ${left.join('; ')}. If they ask about one of these and you lack the details, say so briefly and suggest asking again with more detail or emailing stakesync2@gmail.com.)` : ''}`;
+}
