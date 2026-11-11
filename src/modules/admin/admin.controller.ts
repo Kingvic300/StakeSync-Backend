@@ -185,6 +185,19 @@ class LogQueryDto {
   limit?: number;
 }
 
+class HideMessageDto extends ReasonDto {
+  @IsBoolean()
+  hide: boolean;
+}
+
+class FlaggedWordsDto extends ReasonDto {
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  words: string[];
+}
+
 class LimitsDto extends ReasonDto {
   @IsObject()
   limits: Record<string, number>;
@@ -368,6 +381,48 @@ export class AdminController {
   @HttpCode(204)
   resolveReport(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReportActionDto) {
     return this.community.resolveReport(user.id, id, dto.action, dto.reason);
+  }
+
+  /** The chat around a reported message, as it was when reported. */
+  @Admin('moderate_reports')
+  @Get('reports/:id/thread')
+  reportThread(@Param('id', ParseUUIDPipe) id: string) {
+    return this.community.reportThread(id);
+  }
+
+  // ---------- challenge chats ----------
+
+  @Admin('moderate_reports')
+  @Get('chats')
+  chats() {
+    return this.community.adminChats();
+  }
+
+  @Admin('moderate_reports')
+  @Get('chats/:challengeId')
+  chat(@Param('challengeId', ParseUUIDPipe) challengeId: string, @Query('before') before?: string) {
+    return this.community.adminChat(challengeId, before && !Number.isNaN(Date.parse(before)) ? before : undefined);
+  }
+
+  @Admin('moderate_reports')
+  @Post('chats/messages/:id/hide')
+  @HttpCode(204)
+  hideMessage(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HideMessageDto) {
+    return this.community.adminHide(user.id, id, dto.hide, dto.reason);
+  }
+
+  // ---------- flagged words ----------
+
+  @Admin('moderate_reports')
+  @Get('flagged-words')
+  async flaggedWords() {
+    return { words: await this.community.flaggedWords() };
+  }
+
+  @Admin('moderate_reports')
+  @Put('flagged-words')
+  async setFlaggedWords(@CurrentUser() user: AuthUser, @Body() dto: FlaggedWordsDto) {
+    return { words: await this.community.setFlaggedWords(user.id, dto.words, dto.reason) };
   }
 
   // ---------- challenges and organizations ----------

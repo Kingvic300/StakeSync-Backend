@@ -6,13 +6,23 @@ import { AppError, conflict, forbidden, notFound } from '../../common/errors.js'
 import { Events, type MessageEvent, type ReportedEvent } from '../../common/events.js';
 import { openImage } from '../../common/images.js';
 import { AuditService } from '../../core/audit.service.js';
+import { LogsService } from '../../core/logs/logs.service.js';
+import { SettingsService } from '../../core/settings.service.js';
 import { StorageService } from '../../core/storage.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { person } from '../challenges/views.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User } from '../users/entities/user.entities.js';
-import { ChatMute, FeedItem, Message, Reaction, Report } from './entities/community.entities.js';
+import { ChatMute, FeedItem, Message, Reaction, Report, type ReportThread } from './entities/community.entities.js';
+import { cleanWordList, findFlagged } from './flagged-words.js';
+
+/** Settings key for the admin's list of words not allowed in chats. */
+export const FLAGGED_WORDS = 'flagged_words';
+/** The most messages a report's chat snapshot keeps (the newest). */
+const THREAD_MAX = 3000;
+/** Blocked attempts by one person in a day that send them to the admin Reports queue. */
+const BLOCKED_REPORT_AT = 3;
 
 const EMOJI = new Set(['🔥', '❤️', '👏', '💪', '😂', '🎉', '👀', '🙏', '💯', '🚀']);
 /** Reports from this many people hide a message until a moderator looks. */
@@ -34,7 +44,137 @@ export class CommunityService {
     private readonly audit: AuditService,
     private readonly storage: StorageService,
     private readonly events: EventEmitter2,
+    private readonly settings: SettingsService,
+    private readonly logs: LogsService,
   ) {}
+
+  // ---------- flagged words ----------
+
+  async flaggedWords() {
+    return (await this.settings.get<string[] | undefined>(FLAGGED_WORDS)) ?? [];
+  }
+
+  async setFlaggedWords(adminId: string, words: string[], reason: string) {
+    const list = cleanWordList(words);
+    await this.settings.set(FLAGGED_WORDS, list, adminId);
+    await this.audit.log(adminId, 'Changed flagged chat words', 'Flagged words', reason, { count: list.length });
+    return list;
+  }
+
+  private blocked = new Map<string, number[]>();
+
+  /**
+   * Refuses a message containing a flagged word. Someone who keeps trying (3 blocked messages in a
+   * day) is sent to the admin Reports queue with what they tried to post.
+   */
+  private async checkWords(userId: string, challengeId: string, body: string) {
+    if (!body.trim()) return;
+    const hit = findFlagged(body, await this.flaggedWords());
+    if (!hit) return;
+    const now = Date.now();
+    const recent = [...(this.blocked.get(userId) ?? []).filter((t) => now - t < 86_400_000), now];
+    this.blocked.set(userId, recent);
+    this.logs.security('chat_flagged_word', 'Chat message refused for a flagged word', { userId }, { challengeId, word: hit }, 'warn');
+    if (recent.length >= BLOCKED_REPORT_AT) {
+      await this.reports
+        .createQueryBuilder()
+        .insert()
+        .values({ kind: 'account', targetId: userId, subjectUserId: userId, challengeId, reporterId: userId, reason: 'Flagged words', detail: `Tried ${recent.length} times in a day to post flagged words. Latest: ${body.slice(0, 800)}` })
+        .orIgnore()
+        .execute();
+    }
+    throw new AppError('message_blocked', 'That message has words that aren’t allowed in Stake-Sync chats. Please rephrase it.', HttpStatus.UNPROCESSABLE_ENTITY);
+  }
+
+  /** The whole chat of a challenge as it is now, newest kept if it's very long. */
+  private async thread(challengeId: string): Promise<ReportThread> {
+    const total = await this.messages.countBy({ challengeId });
+    const rows = await this.messages.find({ where: { challengeId }, order: { createdAt: 'DESC' }, take: THREAD_MAX });
+    rows.reverse();
+    const authors = rows.length ? await this.users.findBy({ id: In([...new Set(rows.map((m) => m.authorId))]) }) : [];
+    const byId = new Map(authors.map((u) => [u.id, u]));
+    return {
+      challengeId,
+      truncated: total > rows.length,
+      messages: rows.map((m) => {
+        const u = byId.get(m.authorId);
+        return { id: m.id, at: m.createdAt.toISOString(), author: u ? { name: u.name, handle: u.handle } : null, body: m.kind === 'joined' ? '(joined the challenge)' : m.body, image: Boolean(m.image), hidden: Boolean(m.hiddenAt) };
+      }),
+    };
+  }
+
+  /** A report's chat snapshot, for the admin. */
+  async reportThread(reportId: string) {
+    const r = await this.reports.findOneBy({ id: reportId });
+    if (!r) throw notFound('report');
+    // Every reporter of the same message got a snapshot; the first one with it is enough.
+    const withContext = r.context ? r : await this.reports.findOne({ where: { kind: r.kind, targetId: r.targetId }, order: { createdAt: 'ASC' } });
+    if (withContext?.context) return { reportedMessageId: r.kind === 'message' ? r.targetId : null, ...withContext.context };
+    if (r.challengeId) return { reportedMessageId: null, ...(await this.thread(r.challengeId)) };
+    return null;
+  }
+
+  // ---------- admin: read any challenge chat ----------
+
+  /** Challenges with chat messages, most recently active first, with open report counts. */
+  async adminChats() {
+    const rows = (await this.messages.query(
+      `SELECT m.challenge_id AS "challengeId", count(*)::int AS "messages", max(m.created_at) AS "lastAt",
+              (SELECT count(*)::int FROM reports r WHERE r.challenge_id = m.challenge_id AND r.status = 'open') AS "openReports"
+         FROM messages m WHERE m.kind = 'text' GROUP BY m.challenge_id ORDER BY max(m.created_at) DESC LIMIT 300`,
+    )) as { challengeId: string; messages: number; lastAt: Date; openReports: number }[];
+    const cs = rows.length ? await this.challenges.findBy({ id: In(rows.map((r) => r.challengeId)) }) : [];
+    const byId = new Map(cs.map((c) => [c.id, c]));
+    return rows.flatMap((r) => {
+      const c = byId.get(r.challengeId);
+      return c ? [{ challengeId: c.id, slug: c.slug, title: c.title, status: c.status, privacy: c.privacy, participants: c.participantCount, messages: r.messages, lastAt: new Date(r.lastAt).toISOString(), openReports: r.openReports }] : [];
+    });
+  }
+
+  /** One challenge's chat for an admin, 200 messages at a time, older with `before`. */
+  async adminChat(challengeId: string, before?: string) {
+    const c = await this.challenges.findOneBy({ id: challengeId });
+    if (!c) throw notFound('challenge');
+    const rows = await this.messages.find({
+      where: { challengeId, ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
+      order: { createdAt: 'DESC' },
+      take: 200,
+    });
+    rows.reverse();
+    const authors = rows.length ? await this.users.findBy({ id: In([...new Set(rows.map((m) => m.authorId))]) }) : [];
+    const byId = new Map(authors.map((u) => [u.id, u]));
+    const reported = rows.length ? await this.reports.find({ where: { kind: 'message', targetId: In(rows.map((m) => m.id)) } }) : [];
+    const reportCount = new Map<string, number>();
+    for (const r of reported) reportCount.set(r.targetId, (reportCount.get(r.targetId) ?? 0) + 1);
+    return {
+      challenge: { id: c.id, slug: c.slug, title: c.title, status: c.status, privacy: c.privacy },
+      messages: rows.map((m) => {
+        const u = byId.get(m.authorId);
+        return {
+          id: m.id,
+          at: m.createdAt.toISOString(),
+          kind: m.kind,
+          author: u ? { ...person(u), id: u.id } : null,
+          body: m.body,
+          image: Boolean(m.image),
+          announcement: m.announcement,
+          hidden: m.hiddenAt ? { at: m.hiddenAt.toISOString(), reason: m.hiddenReason } : null,
+          reports: reportCount.get(m.id) ?? 0,
+        };
+      }),
+      more: rows.length === 200,
+    };
+  }
+
+  /** An admin hides (or shows again) a message from any chat. */
+  async adminHide(adminId: string, messageId: string, hide: boolean, reason: string) {
+    const m = await this.messages.findOneBy({ id: messageId });
+    if (!m) throw notFound('message');
+    await this.messages.update({ id: m.id }, hide ? { hiddenAt: new Date(), hiddenById: adminId, hiddenReason: reason } : { hiddenAt: null, hiddenById: null, hiddenReason: null });
+    await this.audit.log(adminId, hide ? 'Hid chat message' : 'Restored chat message', `Message ${m.id}`, reason, { challengeId: m.challengeId });
+    // Hidden messages drop out of open chats at once; a restored one shows on the next load.
+    if (hide) this.events.emit('community.live', { room: `challenge:${m.challengeId}`, event: 'message_removed', payload: { id: m.id } });
+  }
 
   /** Chat is for the people in the challenge and its hosts. */
   async access(slug: string, userId: string) {
@@ -152,6 +292,7 @@ export class CommunityService {
       throw forbidden(mute.until ? `You can post again after ${mute.until.toUTCString().slice(0, 22)}.` : 'You can’t post in this chat. Contact support if you think this is a mistake.');
     }
     if (announcement && !moderator) throw forbidden('Only hosts and moderators can post announcements.');
+    await this.checkWords(userId, c.id, body);
     let replyAuthor: string | undefined;
     if (replyToId) {
       const parent = await this.messages.findOneBy({ id: replyToId, challengeId: c.id });
@@ -185,6 +326,7 @@ export class CommunityService {
     const m = await this.messages.findOneBy({ id, authorId: userId, hiddenAt: IsNull() });
     if (!m) throw notFound('message');
     if (Date.now() - m.createdAt.getTime() > 15 * 60_000) throw conflict('edit_window', 'Messages can be edited for 15 minutes after posting.');
+    await this.checkWords(userId, m.challengeId, body);
     m.body = body.trim();
     m.editedAt = new Date();
     await this.messages.save(m);
@@ -260,10 +402,12 @@ export class CommunityService {
       dto.targetId = c.id;
     }
     if (subjectUserId === reporterId) throw new AppError('self_report', 'You can’t report yourself.');
+    // A reported message goes to admin with the whole chat around it, as it is right now.
+    const context = dto.kind === 'message' && challengeId ? await this.thread(challengeId) : null;
     const saved = await this.reports
       .createQueryBuilder()
       .insert()
-      .values({ kind: dto.kind, targetId: dto.targetId, subjectUserId, challengeId, reporterId, reason: dto.reason, detail: dto.detail ?? '' })
+      .values({ kind: dto.kind, targetId: dto.targetId, subjectUserId, challengeId, reporterId, reason: dto.reason, detail: dto.detail ?? '', context })
       .orIgnore()
       .execute();
     if (dto.kind === 'message') {

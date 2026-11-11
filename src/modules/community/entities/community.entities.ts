@@ -95,6 +95,20 @@ export class Report extends BaseEntity {
 
   @Column({ type: 'varchar', nullable: true })
   resolution: string | null;
+
+  /**
+   * Message reports: the whole challenge chat as it was when reported, so moderators see the context
+   * even if messages are later edited or deleted.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  context: ReportThread | null;
+}
+
+export interface ReportThread {
+  challengeId: string;
+  messages: { id: string; at: string; author: { name: string; handle: string } | null; body: string; image: boolean; hidden: boolean }[];
+  /** True when the chat was longer than the snapshot keeps (the newest part is kept). */
+  truncated: boolean;
 }
 
 /** "Samuel completed Day 17", "Hailey moved into the top 10" (PRD §12). */

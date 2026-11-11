@@ -32,6 +32,7 @@ import { OrgMessages1795000000000 } from './1795000000000-OrgMessages.js';
 import { PendingTopups1795100000000 } from './1795100000000-PendingTopups.js';
 import { PaymentSafeguards1795200000000 } from './1795200000000-PaymentSafeguards.js';
 import { LeaveAndFreezeFees1795300000000 } from './1795300000000-LeaveAndFreezeFees.js';
+import { ReportThreads1795400000000 } from './1795400000000-ReportThreads.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -67,4 +68,5 @@ export const MIGRATIONS = [
   PendingTopups1795100000000,
   PaymentSafeguards1795200000000,
   LeaveAndFreezeFees1795300000000,
+  ReportThreads1795400000000,
 ];
