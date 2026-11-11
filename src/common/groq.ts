@@ -32,6 +32,76 @@ interface Options {
   maxTokens?: number;
   temperature?: number;
   timeoutMs?: number;
+  /** How long to wait in line for Groq's per-minute token budget before giving up as busy. Default 20 s. */
+  waitMs?: number;
+}
+
+/** Shown when the shared Groq budget is used up for now. `retryAfter` is in seconds. */
+export const BUSY_MESSAGE = 'Your request is processing. Hold on a bit and it will go through.';
+export const busy = (retryAfterSecs: number) => new AppError('ai_busy', BUSY_MESSAGE, 429, { retryAfter: Math.max(1, Math.ceil(retryAfterSecs)) });
+
+// ---------- the shared per-minute token budget ----------
+// Groq limits tokens per minute for the whole account (8,000 on the free tier), not per person. Every
+// call reserves its estimated tokens here first, and waits in line while the last minute is full, so
+// requests queue up instead of failing with 429.
+
+/** Tokens per minute the account may use: GROQ_TPM, else the free tier's 8,000. */
+const tpm = () => {
+  const n = Number(process.env.GROQ_TPM);
+  return Number.isFinite(n) && n > 0 ? n : 8000;
+};
+const MINUTE = 60_000;
+let spent: { at: number; tokens: number }[] = [];
+/** Groq said to wait until then (its own 429). */
+let blockedUntil = 0;
+
+/** Rough token count: about 3.5 characters a token, plus the answer's allowance. */
+export const estimateTokens = (messages: ChatMessage[], maxTokens: number) => Math.ceil(messages.reduce((n, m) => n + m.content.length, 0) / 3.5) + maxTokens;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** When `tokens` more would fit in the budget, from `now`. */
+function freeAt(tokens: number, now: number) {
+  spent = spent.filter((s) => now - s.at < MINUTE);
+  const want = Math.min(tokens, tpm());
+  let used = spent.reduce((n, s) => n + s.tokens, 0);
+  let at = Math.max(now, blockedUntil);
+  // Oldest first: each one leaving the window frees its tokens.
+  for (const s of spent) {
+    if (used + want <= tpm()) break;
+    used -= s.tokens;
+    at = Math.max(at, s.at + MINUTE);
+  }
+  return used + want <= tpm() ? at : Infinity;
+}
+
+/** Waits for room and books it. Throws `ai_busy` if that would take longer than `waitMs`. */
+export async function reserve(tokens: number, waitMs: number) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const now = Date.now();
+    const at = freeAt(tokens, now);
+    if (at <= now) {
+      spent.push({ at: now, tokens: Math.min(tokens, tpm()) });
+      return;
+    }
+    if (at > deadline) throw busy((Math.min(at, now + MINUTE) - now) / 1000);
+    await sleep(Math.min(at - now, 1000) + 25);
+  }
+}
+
+/** Seconds Groq asked us to wait, from the Retry-After header or "try again in 10.28s". */
+export function retryAfterSecs(header: string | null, message: string) {
+  const h = Number(header);
+  if (Number.isFinite(h) && h > 0) return h;
+  const m = /try again in (?:(\d+)m)?([\d.]+)s/i.exec(message);
+  return m ? Number(m[1] ?? 0) * 60 + Number(m[2]) : 10;
+}
+
+/** Test hook: empties the budget. */
+export function resetGroqBudget() {
+  spent = [];
+  blockedUntil = 0;
 }
 
 /** The model in use: GROQ_MODEL, or one picked from what Groq offers once the configured one fails. */
@@ -67,9 +137,12 @@ export function dedash(text: string) {
 }
 
 /** One chat completion. Throws a safe AppError when Groq isn't set up or doesn't answer; the reason is logged. */
-export async function groqChat(messages: ChatMessage[], opts: Options = {}, retried = false): Promise<string> {
+export async function groqChat(messages: ChatMessage[], opts: Options = {}, retried = false, waitedFor429 = false): Promise<string> {
   const key = process.env.GROQ_API_KEY?.trim();
   if (!key) throw new AppError('ai_off', 'The assistant isn’t switched on yet. Please try again later.', 503);
+  const started = Date.now();
+  const waitMs = opts.waitMs ?? 20_000;
+  await reserve(estimateTokens(messages, opts.maxTokens ?? 700), waitMs);
   const using = current();
   let res: Response;
   try {
@@ -103,6 +176,16 @@ export async function groqChat(messages: ChatMessage[], opts: Options = {}, retr
       /* not JSON */
     }
     const retiredModel = res.status === 404 || /model_(not_found|decommissioned)|does not exist|decommissioned/i.test(`${code} ${msg}`);
+    if (res.status === 429) {
+      // Over the account's per-minute budget anyway (another server, or our estimate ran low).
+      // Pause everyone until Groq says, and wait once ourselves if that still fits our wait.
+      const secs = retryAfterSecs(res.headers.get('retry-after'), msg);
+      blockedUntil = Math.max(blockedUntil, Date.now() + secs * 1000);
+      log.warn(`Groq 429 (model ${using}): waiting ${secs}s`);
+      const left = waitMs - (Date.now() - started);
+      if (!waitedFor429 && secs * 1000 <= left) return groqChat(messages, { ...opts, waitMs: left }, retried, true);
+      throw busy(secs);
+    }
     // A retired model is switched below, so it's a warning, not an error.
     if (retiredModel && !retried) log.warn(`Groq ${res.status}${code ? ` ${code}` : ''} (model ${using}): ${msg}`);
     else log.error(`Groq ${res.status}${code ? ` ${code}` : ''} (model ${using}): ${msg}`);
@@ -115,7 +198,7 @@ export async function groqChat(messages: ChatMessage[], opts: Options = {}, retr
         return groqChat(messages, opts, true);
       }
     }
-    if (res.status === 429 || res.status === 413) throw new AppError('ai_busy', 'The assistant is busy right now. Please try again in a minute.', 503);
+    if (res.status === 413) throw busy(30);
     throw unavailable();
   }
 

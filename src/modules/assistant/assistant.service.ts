@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
-import { groqChat, groqEnabled, type ChatMessage } from '../../common/groq.js';
+import { AppError } from '../../common/errors.js';
+import { BUSY_MESSAGE, groqChat, groqEnabled, type ChatMessage } from '../../common/groq.js';
 import { realMoneyEnabled, toUsd } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
@@ -12,6 +13,24 @@ import { knowledge } from './knowledge.js';
 
 /** Messages of the conversation sent back to the model; older ones are dropped. */
 const HISTORY = 12;
+
+/**
+ * Per person (signed in) or per address (signed out): one question at a time, and at most
+ * ASSISTANT_PER_10_MIN questions in any 10 minutes (default 10). Over it, the reply says the request
+ * is processing and when to try again, instead of spending the shared Groq budget.
+ */
+const WINDOW_MS = 10 * 60_000;
+const perWindow = () => {
+  const n = Number(process.env.ASSISTANT_PER_10_MIN);
+  return Number.isFinite(n) && n > 0 ? n : 10;
+};
+
+export interface AssistantReply {
+  answer: string;
+  /** Set when the question wasn't answered yet: ask again after `retryAfter` seconds. */
+  busy?: boolean;
+  retryAfter?: number;
+}
 
 const RULES = `You are the Stake-Sync assistant, the help bot inside the Stake-Sync app.
 Answer questions about Stake-Sync using only the knowledge below. Give the exact steps and screen names. Whenever you mention a page, make it a markdown link with a short name, like [Wallet](/wallet) or [Explore](/explore); never write a bare path or put a path in backticks. There is no /challenges page: people browse and join challenges on [Explore](/explore), and see their own on [My challenges](/dashboard).
@@ -85,6 +104,50 @@ export class AssistantService {
 
   status() {
     return { enabled: groqEnabled() };
+  }
+
+  private asked = new Map<string, number[]>();
+  private inFlight = new Set<string>();
+
+  /** Seconds until `who` may ask again, or 0. Records the question when they may. */
+  private take(who: string) {
+    const now = Date.now();
+    if (this.inFlight.has(who)) return 5;
+    const recent = (this.asked.get(who) ?? []).filter((t) => now - t < WINDOW_MS);
+    if (recent.length >= perWindow()) {
+      this.asked.set(who, recent);
+      return Math.ceil((recent[0] + WINDOW_MS - now) / 1000);
+    }
+    recent.push(now);
+    this.asked.set(who, recent);
+    // Forget people who went quiet, so the map doesn't grow forever.
+    if (this.asked.size > 5000) for (const [k, v] of this.asked) if (!v.some((t) => now - t < WINDOW_MS)) this.asked.delete(k);
+    return 0;
+  }
+
+  /**
+   * Answers one question for `who` (user id, or IP when signed out). Over the person's limit, or when
+   * the shared Groq budget is full for longer than a short wait, it says the request is processing
+   * rather than failing.
+   */
+  async ask(who: string, messages: { role: 'user' | 'assistant'; content: string }[], page?: string, userId?: string): Promise<AssistantReply> {
+    const wait = this.take(who);
+    if (wait) return { answer: BUSY_MESSAGE, busy: true, retryAfter: wait };
+    this.inFlight.add(who);
+    try {
+      return await this.reply(messages, page, userId);
+    } catch (e) {
+      if (e instanceof AppError && e.code === 'ai_busy') {
+        // Not answered, so it doesn't count against them.
+        const list = this.asked.get(who);
+        list?.pop();
+        const retryAfter = Number((e.details as { retryAfter?: number } | undefined)?.retryAfter ?? 10);
+        return { answer: BUSY_MESSAGE, busy: true, retryAfter };
+      }
+      throw e;
+    } finally {
+      this.inFlight.delete(who);
+    }
   }
 
   async reply(messages: { role: 'user' | 'assistant'; content: string }[], page?: string, userId?: string) {

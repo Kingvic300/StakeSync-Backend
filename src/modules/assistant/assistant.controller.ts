@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsOptional, IsString, Length, Matches, ValidateNested } from 'class-validator';
@@ -47,9 +48,10 @@ export class AssistantController {
   @Throttle({ default: { limit: 40, ttl: 3600_000 }, burst: { limit: 5, ttl: 10_000 } })
   @Post('chat')
   @HttpCode(200)
-  chat(@Body() dto: ChatDto, @CurrentUser() user?: AuthUser) {
+  chat(@Req() req: Request, @Body() dto: ChatDto, @CurrentUser() user?: AuthUser) {
     const last = dto.messages[dto.messages.length - 1];
     if (last.role !== 'user') return { answer: '' };
-    return this.assistant.reply(dto.messages, dto.page, user?.id);
+    // Limits follow the person when signed in, else their address.
+    return this.assistant.ask(user ? `u:${user.id}` : `ip:${req.ip ?? 'unknown'}`, dto.messages, dto.page, user?.id);
   }
 }

@@ -39,7 +39,8 @@ export async function writeQuiz(pages: string[], count: number, label: string): 
       },
       { role: 'user', content: `Write ${count} questions on this reading (${label}).\n\n<passage>\n${text}\n</passage>` },
     ],
-    { json: true, maxTokens: 300 * count, temperature: 0.4, timeoutMs: 60_000 },
+    // A host is waiting on this, so it queues longer for the shared Groq budget than the assistant does.
+    { json: true, maxTokens: 300 * count, temperature: 0.4, timeoutMs: 60_000, waitMs: 45_000 },
   );
   let parsed: unknown;
   try {
