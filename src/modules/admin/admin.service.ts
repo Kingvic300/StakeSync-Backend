@@ -12,7 +12,7 @@ import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
 import { Dispute } from '../disputes/entities/dispute.entity.js';
 import { Organization } from '../organizations/entities/organization.entities.js';
-import { CreditEntry, LedgerEntry, Purchase, SponsorContribution, Withdrawal } from '../payments/entities/payment.entities.js';
+import { CreditEntry, LedgerEntry, Purchase, SponsorContribution, Withdrawal, type CreditBucket } from '../payments/entities/payment.entities.js';
 import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { RiskFlag, RiskSignal } from '../risk/entities/risk.entities.js';
 import { RiskService } from '../risk/risk.service.js';
@@ -393,10 +393,11 @@ export class AdminService {
   }
 
   /**
-   * Every way Stake-Sync earns, by stream. Challenges run on credits only, so earnings are credits:
-   * joining fees (counted at join, dropped if the challenge is cancelled), forfeits and other fees
-   * credit challenges keep, and withdrawal fees. Card sales: what Paystack collected for credits, in
-   * its own currency. Currencies are never added together.
+   * Every way Stake-Sync earns, by stream. Challenges run on credits only, split by kind: bought
+   * credits (paid for, so real income) and welcome credits (free play money). Each has joining fees
+   * (counted at join, dropped if the challenge is cancelled) and the forfeits and fees its challenges
+   * keep; withdrawal fees are bought credits. Card sales: what Paystack collected for credits, in its
+   * own currency. Units are never added together.
    */
   async revenue() {
     const since30 = Date.now() - 30 * DAY;
@@ -416,6 +417,7 @@ export class AdminService {
         .addSelect('c.slug', 'slug')
         .addSelect('c.title', 'title')
         .addSelect('c.settled_at', 'settledAt')
+        .addSelect('c.credit_pool', 'pool')
         .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'join_fee'), 0)`, 'joinFees')
         .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'sponsor_fee'), 0)`, 'sponsorFees')
         .addSelect(`COALESCE(-SUM(e.amount) FILTER (WHERE e.kind = 'freeze_fee'), 0)`, 'freezeFees')
@@ -424,7 +426,7 @@ export class AdminService {
         .addSelect('COALESCE(-SUM(e.amount), 0)', 'net')
         .where("c.status = 'ended' AND c.currency = 'credits'")
         .groupBy('c.id')
-        .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; joinFees: string; sponsorFees: string; freezeFees: string; leaveFees: string; duel: boolean | null; net: string }>(),
+        .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; pool: CreditBucket | null; joinFees: string; sponsorFees: string; freezeFees: string; leaveFees: string; duel: boolean | null; net: string }>(),
       this.purchaseRows.find({ where: { status: 'paid' }, order: { settledAt: 'DESC' } }),
       // Only paid withdrawals earn their fee: a rejected, cancelled or reversed one returns it.
       this.withdrawalRows.find({ where: { status: 'paid' }, order: { paidAt: 'DESC' } }).then((rows) => rows.filter((w) => w.fee > 0n)),
@@ -437,16 +439,17 @@ export class AdminService {
         .addSelect('-e.amount', 'fee')
         .addSelect('c.title', 'title')
         .addSelect('c.slug', 'slug')
+        .addSelect('c.credit_pool', 'pool')
         .where("e.kind = 'join_fee' AND c.currency = 'credits' AND c.status <> 'cancelled'")
         .orderBy('e.created_at', 'DESC')
-        .getRawMany<{ at: Date; fee: string; title: string; slug: string }>(),
+        .getRawMany<{ at: Date; fee: string; title: string; slug: string; pool: CreditBucket | null }>(),
     ]);
 
-    type Item = { at: Date | null; join: bigint; kept: bigint; duel: bigint; sponsor: bigint; leave: bigint; freeze: bigint };
+    type Item = { at: Date | null; pool: CreditBucket; join: bigint; kept: bigint; duel: bigint; sponsor: bigint; leave: bigint; freeze: bigint };
     // A credit challenge's net is everything members and sponsors paid in and didn't get back. Split it
     // into joining fees, organization sponsor fees, and the rest: the 20% winner fee on a 1-on-1, or
     // the platform's share of forfeits on a group challenge.
-    const joinFees = creditJoins.map((r) => ({ at: new Date(r.at), fee: BigInt(r.fee), title: r.title, slug: r.slug }));
+    const joinFees = creditJoins.map((r) => ({ at: new Date(r.at), pool: r.pool ?? 'welcome', fee: BigInt(r.fee), title: r.title, slug: r.slug }));
     const credit: Item[] = creditChallenges.map((r) => {
       const net = BigInt(r.net);
       const join = BigInt(r.joinFees);
@@ -454,61 +457,76 @@ export class AdminService {
       const freeze = BigInt(r.freezeFees);
       const leave = BigInt(r.leaveFees);
       const rest = net - join - sponsor - freeze - leave > 0n ? net - join - sponsor - freeze - leave : 0n;
-      return { at: r.settledAt ? new Date(r.settledAt) : null, join, sponsor, leave, freeze, kept: r.duel ? 0n : rest, duel: r.duel ? rest : 0n };
+      return { at: r.settledAt ? new Date(r.settledAt) : null, pool: r.pool ?? 'welcome', join, sponsor, leave, freeze, kept: r.duel ? 0n : rest, duel: r.duel ? rest : 0n };
     });
     const sum = <T>(list: T[], f: (x: T) => bigint, recent = false, at: (x: T) => Date | null = () => null) =>
       list.filter((x) => !recent || (at(x)?.getTime() ?? 0) > since30).reduce((s, x) => s + f(x), 0n);
     const itemAt = (x: Item) => x.at;
+    const joinAt = (j: (typeof joinFees)[number]) => j.at;
     const cardAt = (p: Purchase) => p.settledAt;
     const paidAt = (w: Withdrawal) => w.paidAt;
     const major = (minor: bigint) => Number(minor) / 100;
 
+    // Each stream: the rows it counts, when each row happened, and what it earned. The monthly series
+    // and the all-time and 30-day totals all come from the same definition.
+    type Def = { key: string; label: string; unit: string; note: string; rows: { at: Date | null; amount: bigint }[]; money?: (n: bigint) => number; count?: number };
+    const asRows = <T>(list: T[], at: (x: T) => Date | null, f: (x: T) => bigint) => list.map((x) => ({ at: at(x), amount: f(x) }));
+    // Bought credits were paid for, so what they keep is real income. Welcome credits are free play
+    // money: what welcome challenges keep is tracked apart and never mixed in.
+    const pools: { unit: CreditBucket; what: string }[] = [
+      { unit: 'bought', what: 'bought-credit' },
+      { unit: 'welcome', what: 'welcome-credit' },
+    ];
     const currencies = [...new Set(cards.map((p) => p.currency))];
-    const stream = (key: string, label: string, unit: string, note: string, all: bigint, last30: bigint, money: (n: bigint) => number = toUsd) => ({
-      key,
-      label,
-      unit,
-      note,
-      allTime: money(all),
-      last30: money(last30),
-    });
-    const streams = [
-      stream('credit_join', 'Joining fees', 'credits', 'The 2% fee on top of every credit stake, counted when someone joins. Refunded, and taken off here, if the challenge is cancelled.', sum(joinFees, (j) => j.fee), sum(joinFees, (j) => j.fee, true, (j) => j.at)),
-      stream('credit_forfeit', 'Share of forfeits', 'credits', 'The platform share of credit stakes lost by people who missed, plus forfeits nobody won.', sum(credit, (x) => x.kept), sum(credit, (x) => x.kept, true, itemAt)),
-      stream('credit_duel', '1-on-1 winner fee', 'credits', 'The 20% kept from what a 1-on-1 winner takes from the other person (not from their own stake).', sum(credit, (x) => x.duel), sum(credit, (x) => x.duel, true, itemAt)),
-      stream('credit_sponsor', 'Sponsor fees', 'credits', 'The fee organizations pay on top of a credit sponsor pool.', sum(credit, (x) => x.sponsor), sum(credit, (x) => x.sponsor, true, itemAt)),
-      stream('credit_leave', 'Early-leave fees', 'credits', 'The share of a leaver’s stake kept before forfeits are split, when they leave a group challenge after it started.', sum(credit, (x) => x.leave), sum(credit, (x) => x.leave, true, itemAt)),
-      stream('credit_freeze', 'Freeze fees', 'credits', 'The fee charged when a member uses their freeze.', sum(credit, (x) => x.freeze), sum(credit, (x) => x.freeze, true, itemAt)),
-      stream('withdrawal_fee', 'Withdrawal fees', 'credits', 'The fee kept from each paid withdrawal (1.5%, at least 0.50 credits by default).', sum(paidWithdrawals, (w) => w.fee), sum(paidWithdrawals, (w) => w.fee, true, paidAt)),
+    const defs: Def[] = [
+      ...pools.flatMap(({ unit, what }) => {
+        const cr = credit.filter((x) => x.pool === unit);
+        const jf = joinFees.filter((j) => j.pool === unit);
+        return [
+          { key: `${unit}_join`, label: 'Joining fees', unit, note: `The 2% fee on top of every ${what} stake, counted when someone joins. Taken off again if the challenge is cancelled.`, rows: asRows(jf, joinAt, (j) => j.fee) },
+          { key: `${unit}_forfeit`, label: 'Share of forfeits', unit, note: `The platform share of ${what} stakes lost by people who missed, plus forfeits nobody won.`, rows: asRows(cr, itemAt, (x) => x.kept) },
+          { key: `${unit}_duel`, label: '1-on-1 winner fee', unit, note: 'The 20% kept from what a 1-on-1 winner takes from the other person (not from their own stake).', rows: asRows(cr, itemAt, (x) => x.duel) },
+          { key: `${unit}_sponsor`, label: 'Sponsor fees', unit, note: 'The fee organizations pay on top of a credit sponsor pool.', rows: asRows(cr, itemAt, (x) => x.sponsor) },
+          { key: `${unit}_leave`, label: 'Early-leave fees', unit, note: 'The share of a leaver’s stake kept before forfeits are split, when they leave a group challenge after it started.', rows: asRows(cr, itemAt, (x) => x.leave) },
+          { key: `${unit}_freeze`, label: 'Freeze fees', unit, note: 'The fee charged when a member uses their freeze.', rows: asRows(cr, itemAt, (x) => x.freeze) },
+        ];
+      }),
+      // Only bought credits can be withdrawn, so withdrawal fees are always bought credits.
+      { key: 'bought_withdrawal', label: 'Withdrawal fees', unit: 'bought', note: 'The fee kept from each paid withdrawal (1.5%, at least 0.50 credits by default).', rows: asRows(paidWithdrawals, paidAt, (w) => w.fee) },
       ...currencies.map((cur) => {
         const mine = cards.filter((p) => p.currency === cur);
         return {
-          ...stream(`card_${cur.toLowerCase()}`, 'Credit sales (card, transfer, USSD)', cur, `Collected by Paystack for ${mine.length} purchase${mine.length === 1 ? '' : 's'}. Paystack holds the money until it settles to the company bank account.`, sum(mine, (p) => p.paidMinor ?? 0n), sum(mine, (p) => p.paidMinor ?? 0n, true, cardAt), major),
+          key: `card_${cur.toLowerCase()}`,
+          label: 'Credit sales (card, transfer, USSD)',
+          unit: cur,
+          note: `Collected by Paystack for ${mine.length} purchase${mine.length === 1 ? '' : 's'}. Paystack holds the money until it settles to the company bank account.`,
+          rows: asRows(mine, cardAt, (p) => p.paidMinor ?? 0n),
+          money: major,
           count: mine.length,
         };
       }),
     ];
-
-    const monthly = months.map((m) => {
-      const inM = <T>(list: T[], at: (x: T) => Date | null) => list.filter((x) => monthOf(at(x)) === m.key);
-      const cr = inM(credit, itemAt);
+    const streams = defs.map((d) => {
+      const money = d.money ?? toUsd;
       return {
-        month: m.label,
-        creditJoin: toUsd(sum(inM(joinFees, (j) => j.at), (j) => j.fee)),
-        creditForfeit: toUsd(sum(cr, (x) => x.kept)),
-        creditDuel: toUsd(sum(cr, (x) => x.duel)),
-        creditSponsor: toUsd(sum(cr, (x) => x.sponsor)),
-        withdrawalFee: toUsd(sum(inM(paidWithdrawals, paidAt), (w) => w.fee)),
-        creditLeave: toUsd(sum(cr, (x) => x.leave)),
-        creditFreeze: toUsd(sum(cr, (x) => x.freeze)),
-        card: Object.fromEntries(currencies.map((cur) => [cur, major(sum(inM(cards, cardAt).filter((p) => p.currency === cur), (p) => p.paidMinor ?? 0n))])),
+        key: d.key,
+        label: d.label,
+        unit: d.unit,
+        note: d.note,
+        allTime: money(sum(d.rows, (r) => r.amount)),
+        last30: money(sum(d.rows, (r) => r.amount, true, (r) => r.at)),
+        ...(d.count !== undefined ? { count: d.count } : {}),
       };
     });
+    const monthly = months.map((m) => ({
+      month: m.label,
+      values: Object.fromEntries(defs.map((d) => [d.key, (d.money ?? toUsd)(sum(d.rows.filter((r) => monthOf(r.at) === m.key), (r) => r.amount))])),
+    }));
 
     const recent = [
-      ...creditChallenges.map((r) => ({ at: r.settledAt ? new Date(r.settledAt).toISOString() : null, kind: 'Credit challenge settled', title: r.title, href: `/challenges?c=${r.slug}`, amount: toUsd(BigInt(r.net) - BigInt(r.joinFees) > 0n ? BigInt(r.net) - BigInt(r.joinFees) : 0n), unit: 'credits' })),
-      ...joinFees.slice(0, 60).map((j) => ({ at: j.at.toISOString(), kind: 'Joining fee', title: j.title, href: `/challenges?c=${j.slug}`, amount: toUsd(j.fee), unit: 'credits' })),
-      ...paidWithdrawals.map((w) => ({ at: w.paidAt?.toISOString() ?? null, kind: 'Withdrawal fee', title: `${w.currency} withdrawal`, href: null, amount: toUsd(w.fee), unit: 'credits' })),
+      ...creditChallenges.map((r) => ({ at: r.settledAt ? new Date(r.settledAt).toISOString() : null, kind: 'Challenge settled', title: r.title, href: `/challenges?c=${r.slug}`, amount: toUsd(BigInt(r.net) - BigInt(r.joinFees) > 0n ? BigInt(r.net) - BigInt(r.joinFees) : 0n), unit: r.pool ?? 'welcome' })),
+      ...joinFees.slice(0, 60).map((j) => ({ at: j.at.toISOString(), kind: 'Joining fee', title: j.title, href: `/challenges?c=${j.slug}`, amount: toUsd(j.fee), unit: j.pool })),
+      ...paidWithdrawals.map((w) => ({ at: w.paidAt?.toISOString() ?? null, kind: 'Withdrawal fee', title: `${w.currency} withdrawal`, href: null, amount: toUsd(w.fee), unit: 'bought' })),
       ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Credit purchase', title: plural(toUsd(p.credits), 'credit'), href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
     ]
       .filter((r) => r.amount > 0)
@@ -517,10 +535,7 @@ export class AdminService {
 
     const total = (unit: string, key: 'allTime' | 'last30') => streams.filter((x) => x.unit === unit).reduce((n, x) => n + x[key], 0);
     return {
-      totals: [
-        { unit: 'credits', allTime: total('credits', 'allTime'), last30: total('credits', 'last30') },
-        ...currencies.map((cur) => ({ unit: cur, allTime: total(cur, 'allTime'), last30: total(cur, 'last30') })),
-      ],
+      totals: ['bought', 'welcome', ...currencies].map((unit) => ({ unit, allTime: total(unit, 'allTime'), last30: total(unit, 'last30') })),
       streams,
       monthly,
       currencies,
