@@ -14,7 +14,9 @@ import { CreditEntry, Deposit, DepositAccount, PendingTopup, type DepositProvide
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { USDC_DECIMALS } from '../payments/solana/stake-sync.constants.js';
 import { User } from '../users/entities/user.entities.js';
+import { arrivalPrice, buyRateProblem, FxService } from './fx.service.js';
 import { PAYSTACK_ACCOUNT_CHARGE, paystackAccountsEnabled, PaystackService, upstreamStatus } from './paystack.service.js';
+import { RefundCasesService } from './refund-cases.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
@@ -75,7 +77,24 @@ export class DepositsService {
     private readonly settings: SettingsService,
     private readonly notifications: NotificationsService,
     private readonly data: DataSource,
+    private readonly fx: FxService,
+    private readonly cases: RefundCasesService,
   ) {}
+
+  /** Naira buying is open: a buy price is set and it isn't behind the market. Alerts admins when it is. */
+  private async nairaBuyOpen(price: number | null) {
+    if (!price) return false;
+    const market = await this.fx.market();
+    const problem = buyRateProblem(price, market);
+    if (problem) this.fx.alert('buy', problem, price, market);
+    return !problem;
+  }
+
+  /** Naira per credit for a bank transfer that already arrived: the buy price, or the market floor if that's higher. */
+  private async arrivalNgnPrice(price: number) {
+    const market = (await this.fx.market()) ?? (await this.fx.last())?.rate ?? null;
+    return arrivalPrice(price, market);
+  }
 
   /** Naira per credit when buying. Set in admin settings, else CREDIT_PRICE (when Paystack charges NGN). */
   async ngnBuyPrice() {
@@ -89,11 +108,12 @@ export class DepositsService {
   async overview(userId: string) {
     const [mine, price] = await Promise.all([this.accounts.findBy({ userId }), this.ngnBuyPrice()]);
     const provider = this.bankProvider();
+    const open = provider ? await this.nairaBuyOpen(price) : false;
     const bank = mine.find((a) => a.provider === provider);
     const usdc = mine.find((a) => a.provider === 'usdc');
     const stellar = mine.find((a) => a.provider === 'stellar');
     return {
-      bank: provider && price
+      bank: provider && price && open
         ? { enabled: true, pricePerCredit: price, account: bank ? { accountNumber: bank.address, bankName: bank.bankName, accountName: bank.accountName } : null }
         : { enabled: false, pricePerCredit: price, account: null },
       usdc: usdcDepositsEnabled() ? { enabled: true, address: usdc?.address ?? null } : { enabled: false, address: null },
@@ -122,6 +142,7 @@ export class DepositsService {
   async bankAccount(userId: string) {
     const provider = this.bankProvider();
     if (!provider || !(await this.ngnBuyPrice())) throw unavailable('Bank transfers are being set up. Please try again later.');
+    if (!(await this.nairaBuyOpen(await this.ngnBuyPrice()))) throw unavailable('Buying credits with naira is paused while we update the exchange rate. Please try again later.');
     const have = await this.accounts.findOneBy({ userId, provider });
     if (have) return { accountNumber: have.address, bankName: have.bankName, accountName: have.accountName };
     const user = await this.eligible(userId);
@@ -175,19 +196,23 @@ export class DepositsService {
     if (tx.reference !== reference || tx.status !== 'success' || tx.channel !== 'dedicated_nuban' || tx.currency?.toUpperCase() !== 'NGN') return;
     const code = tx.customer?.customer_code;
     const account = code ? await this.accounts.findOneBy({ provider: 'paystack', externalRef: code }) : null;
+    const kobo = BigInt(tx.amount);
+    const a = tx.authorization ?? {};
+    const sender = [a.sender_name, a.sender_bank, a.sender_bank_account_number && `••••${a.sender_bank_account_number.slice(-4)}`].filter(Boolean).join(', ').slice(0, 160) || null;
+    const naira = (Number(kobo) / 100).toFixed(2);
     if (!account) {
       this.log.warn(`Paystack transfer ${reference} for customer ${code ?? 'none'} matches no member`);
+      await this.cases.open({ provider: 'paystack', externalId: reference, amount: naira, asset: 'NGN', sender, reason: `Bank transfer to an account number that matches no member (customer ${code ?? 'none'}).` });
       return;
     }
-    const kobo = BigInt(tx.amount);
     const price = await this.ngnBuyPrice();
     if (!price || kobo <= 0n) {
       this.log.error(`Paystack deposit ${reference} of ${kobo} kobo for ${account.userId} has no buy price set. Credit it by hand.`);
+      await this.cases.open({ provider: 'paystack', externalId: reference, userId: account.userId, amount: naira, asset: 'NGN', sender, reason: 'Bank transfer arrived while no naira buy price was set. Credit it by hand or refund it.' });
       return;
     }
-    const a = tx.authorization ?? {};
-    const sender = [a.sender_name, a.sender_bank, a.sender_bank_account_number && `••••${a.sender_bank_account_number.slice(-4)}`].filter(Boolean).join(', ').slice(0, 160) || null;
-    await this.credit(account.userId, 'paystack', reference, kobo, (kobo * USDC) / BigInt(Math.round(price * 100)), price.toFixed(2), sender);
+    const rate = await this.arrivalNgnPrice(price);
+    await this.credit(account.userId, 'paystack', reference, kobo, (kobo * USDC) / BigInt(Math.round(rate * 100)), rate.toFixed(2), sender);
   }
 
   private fetchCharge(reference: string) {
@@ -220,15 +245,16 @@ export class DepositsService {
       return { ok: true };
     }
     const price = await this.ngnBuyPrice();
+    const sender = [cb.originatorname, cb.bankname, cb.originatoraccountnumber && `••••${cb.originatoraccountnumber.slice(-4)}`].filter(Boolean).join(', ').slice(0, 160) || null;
     if (!price) {
       // Money arrived but there's no price to turn it into credits. Never guess: flag it for an admin.
       this.log.error(`Rubies deposit ${sessionId} of ${kobo} kobo for ${account.userId} has no buy price set. Credit it by hand.`);
+      await this.cases.open({ provider: 'rubies', externalId: sessionId, userId: account.userId, amount: (Number(kobo) / 100).toFixed(2), asset: 'NGN', sender, reason: 'Bank transfer arrived while no naira buy price was set. Credit it by hand or refund it.' });
       return { ok: true };
     }
-    const koboPerCredit = BigInt(Math.round(price * 100));
-    const credits = (kobo * USDC) / koboPerCredit;
-    const sender = [cb.originatorname, cb.bankname, cb.originatoraccountnumber && `••••${cb.originatoraccountnumber.slice(-4)}`].filter(Boolean).join(', ').slice(0, 160) || null;
-    await this.credit(account.userId, 'rubies', sessionId, kobo, credits, price.toFixed(2), sender);
+    const rate = await this.arrivalNgnPrice(price);
+    const credits = (kobo * USDC) / BigInt(Math.round(rate * 100));
+    await this.credit(account.userId, 'rubies', sessionId, kobo, credits, rate.toFixed(2), sender);
     return { ok: true };
   }
 
@@ -236,9 +262,9 @@ export class DepositsService {
 
   async usdcAddress(userId: string) {
     if (!usdcDepositsEnabled()) throw unavailable('USDC deposits are being set up. Please try again later.');
+    await this.eligible(userId);
     const have = await this.accounts.findOneBy({ userId, provider: 'usdc' });
     if (have) return { address: have.address };
-    await this.eligible(userId);
     const [{ n }] = (await this.data.query(`SELECT nextval('deposit_derivation_seq')::int AS n`)) as { n: number }[];
     const owner = depositKeypair(process.env.DEPOSIT_SEED!, n).publicKey;
     const token = this.solana.ata(owner);
@@ -370,6 +396,7 @@ export class DepositsService {
   async stellarMemo(userId: string) {
     const account = stellarDepositAccount();
     if (!account) throw unavailable('Stellar deposits are being set up. Please try again later.');
+    await this.eligible(userId);
     return { address: account, memo: await this.memo(userId) };
   }
 
@@ -390,6 +417,7 @@ export class DepositsService {
   async walletTopup(userId: string) {
     const chains = enabledTopupChains();
     if (!chains.length) throw unavailable('Paying from other chains is being set up. Please try again later.');
+    await this.eligible(userId);
     return { tag: await this.memo(userId), chains };
   }
 
@@ -456,6 +484,7 @@ export class DepositsService {
     if (check.status === 'invalid') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
     if (check.units < USDC) {
       this.log.warn(`Top-up ${id} on ${chain.name} of ${toUsd(check.units)} USDC is under the 1-credit minimum; refund it manually.`);
+      await this.cases.open({ provider: chain.id, externalId: id, userId, amount: toUsd(check.units).toFixed(6), asset: 'USDC', sender: check.from, memo: tag, reason: `Under the 1-credit minimum on ${chain.name}; not credited.` });
       throw new AppError('below_minimum', 'That’s less than 1 USDC, the smallest top-up. Email us with the transaction id for a refund.', HttpStatus.BAD_REQUEST);
     }
     await this.credit(userId, chain.id, id, check.units, check.units, '1', check.from);
@@ -463,7 +492,6 @@ export class DepositsService {
   }
 
   private stellarBusy = false;
-  private unmatched = new Set<string>();
 
   /**
    * Reads new payments into the deposit account from Horizon, from where the last scan stopped, and
@@ -524,24 +552,38 @@ export class DepositsService {
 
   /** Credits each USDC payment in `records` whose memo belongs to someone, adding it to `credited`. */
   private async creditArrivals(records: HorizonPayment[], account: string, credited: Map<string, bigint>) {
-    for (const u of stellarUncredited(records, account)) {
-      // XLM or another coin, not USDC: the treasury holds USDC only, so it's never credited. Refund by hand.
-      if (this.unmatched.has(u.id)) continue;
-      this.unmatched.add(u.id);
-      this.log.warn(`Stellar payment ${u.id} of ${u.amount} ${u.asset} from ${u.from ?? 'unknown'} (memo ${u.memo ?? 'none'}) isn't USDC, so it wasn't credited; refund it manually.`);
-    }
+    const uncredited = stellarUncredited(records, account);
     const arrivals = stellarArrivals(records, account);
-    if (!arrivals.length) return;
-    const memos = [...new Set(arrivals.map((a) => a.memo).filter((m): m is string => !!m))];
+    if (!arrivals.length && !uncredited.length) return;
+    const memos = [...new Set([...arrivals, ...uncredited].map((a) => a.memo).filter((m): m is string => !!m))];
     const owners = memos.length ? await this.accounts.find({ where: memos.map((m) => ({ provider: 'stellar' as const, address: memoKey(m) })) }) : [];
+    const ownerOf = (memo: string | null) => (memo ? owners.find((o) => o.address === memoKey(memo)) : undefined);
+    for (const u of uncredited) {
+      // XLM or another coin, not USDC: the treasury holds USDC only, so it's never credited. Queued for a refund.
+      await this.cases.open({
+        provider: 'stellar',
+        externalId: u.id,
+        userId: ownerOf(u.memo)?.userId ?? null,
+        amount: u.amount,
+        asset: u.asset.split(':')[0],
+        sender: u.from,
+        memo: u.memo,
+        reason: `Not USDC (${u.asset}), so it wasn't credited.`,
+      });
+    }
     for (const a of arrivals) {
-      const owner = a.memo ? owners.find((o) => o.address === memoKey(a.memo!)) : undefined;
+      const owner = ownerOf(a.memo);
       if (!owner) {
-        // No memo, or one that isn't anyone's: the money is in the treasury; support refunds it by hand.
-        if (!this.unmatched.has(a.id)) {
-          this.unmatched.add(a.id);
-          this.log.warn(`Stellar deposit ${a.id} of ${toUsd(a.amount)} USDC from ${a.from ?? 'unknown'} has ${a.memo ? `unknown memo ${a.memo}` : 'no memo'}; refund it manually.`);
-        }
+        // No memo, or one that isn't anyone's: the money is in the treasury. Queued for a refund.
+        await this.cases.open({
+          provider: 'stellar',
+          externalId: a.id,
+          amount: toUsd(a.amount).toFixed(6),
+          asset: 'USDC',
+          sender: a.from,
+          memo: a.memo,
+          reason: a.memo ? `Unknown memo ${a.memo}; matches no member.` : 'No memo, so it matches no member.',
+        });
         continue;
       }
       if (await this.credit(owner.userId, 'stellar', a.id, a.amount, a.amount, '1', a.from)) credited.set(owner.userId, (credited.get(owner.userId) ?? 0n) + a.amount);

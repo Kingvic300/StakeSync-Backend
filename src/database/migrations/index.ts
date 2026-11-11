@@ -30,6 +30,7 @@ import { StellarPayouts1794800000000 } from './1794800000000-StellarPayouts.js';
 import { DropLinq1794950000000 } from './1794950000000-DropLinq.js';
 import { OrgMessages1795000000000 } from './1795000000000-OrgMessages.js';
 import { PendingTopups1795100000000 } from './1795100000000-PendingTopups.js';
+import { PaymentSafeguards1795200000000 } from './1795200000000-PaymentSafeguards.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -63,4 +64,5 @@ export const MIGRATIONS = [
   DropLinq1794950000000,
   OrgMessages1795000000000,
   PendingTopups1795100000000,
+  PaymentSafeguards1795200000000,
 ];

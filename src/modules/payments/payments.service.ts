@@ -85,7 +85,7 @@ export class PaymentsService {
       this.ledger.createQueryBuilder('l').select('COALESCE(SUM(l.amount), 0)', 'sum').where("l.user_id = :userId AND l.kind = 'reward_claimed'", { userId }).getRawOne<{ sum: string }>(),
       this.credits.balance(userId),
     ]);
-    const buckets = await this.credits.balances(userId);
+    const [buckets, funds] = await Promise.all([this.credits.balances(userId), this.credits.withdrawable(userId)]);
     // Credit stakes have their own balance and never count as money.
     const parts = all.filter((p) => p.challenge!.currency !== 'credits');
     // Credit winnings: what a settled finisher got beyond their own stake (less any penalty), by bucket.
@@ -150,7 +150,10 @@ export class PaymentsService {
         bought: toUsd(buckets.bought),
         welcome: toUsd(buckets.welcome),
         locked: toUsd(creditsLocked),
-        cashable: toUsd(buckets.bought > 0n ? buckets.bought : 0n),
+        /** Bought credits that can be withdrawn now; recent card and bank purchases wait out their hold first. */
+        cashable: toUsd(funds.cashable),
+        held: toUsd(funds.held),
+        heldUntil: funds.heldUntil?.toISOString() ?? null,
         /** Lifetime winnings in each bucket. Bought winnings can be withdrawn; welcome winnings can't. */
         rewardsBought: toUsd(rewardsBought),
         rewardsWelcome: toUsd(rewardsWelcome),

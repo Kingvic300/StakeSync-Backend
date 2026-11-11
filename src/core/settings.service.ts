@@ -48,6 +48,10 @@ export interface WithdrawalLimits {
   dualApprovalUsd: number;
   /** New payout details wait this long before money can go to them. */
   cooldownHours: number;
+  /** Withdrawal fee in bps of the credits withdrawn (150 = 1.5%), taken from the amount. */
+  feeBps: number;
+  /** The smallest withdrawal fee, in credits (dollars). */
+  feeMinUsd: number;
 }
 
 const DEFAULTS: Record<string, unknown> = {
@@ -57,7 +61,7 @@ const DEFAULTS: Record<string, unknown> = {
   banner: null,
   limits: { maxStakeUsd: 500, maxSponsorUsd: 100_000, maxParticipants: 10_000, maxDurationDays: 128 },
   rates: { ngnPerCreditSell: null, ngnPerCreditBuy: null } satisfies CreditRates,
-  withdrawal_limits: { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 200, cooldownHours: 24 } satisfies WithdrawalLimits,
+  withdrawal_limits: { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 200, cooldownHours: 24, feeBps: 150, feeMinUsd: 0.5 } satisfies WithdrawalLimits,
 };
 
 @Injectable()
@@ -92,8 +96,9 @@ export class SettingsService {
     return this.get<CreditRates>('rates');
   }
 
-  withdrawalLimits() {
-    return this.get<WithdrawalLimits>('withdrawal_limits');
+  /** Saved limits over the defaults, so fields added later (the fee) apply before an admin saves them. */
+  async withdrawalLimits() {
+    return { ...(DEFAULTS.withdrawal_limits as WithdrawalLimits), ...(await this.get<Partial<WithdrawalLimits>>('withdrawal_limits')) };
   }
 
   limits() {

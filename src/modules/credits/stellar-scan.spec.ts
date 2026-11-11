@@ -45,8 +45,10 @@ function setup(pages: HorizonPayment[][], cursor?: { account: string; token: str
     urls.push(String(url));
     return Response.json({ _embedded: { records: pages[i++] ?? [] } });
   });
-  const s = new DepositsService(accounts as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, settings as never, notifications as never, data as never);
-  return { s, store, urls, credited };
+  const cases = { open: vi.fn(async () => undefined) };
+  const fx = { market: vi.fn(async () => null), last: vi.fn(async () => null), alert: vi.fn() };
+  const s = new DepositsService(accounts as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, settings as never, notifications as never, data as never, fx as never, cases as never);
+  return { s, store, urls, credited, cases };
 }
 
 describe('Stellar deposit scan', () => {
@@ -73,6 +75,15 @@ describe('Stellar deposit scan', () => {
     expect(credited.size).toBe(201);
     expect(got.get('u1')).toBe(201_000_000n);
     expect(store.get('stellar_deposit_cursor')).toEqual({ account: ACCOUNT, token: 'pt500' });
+  });
+
+  it('queues payments it cannot credit for a refund instead of only logging them', async () => {
+    const xlm: HorizonPayment = { ...pay(4), id: 'op4', asset_type: 'native', asset_code: undefined, asset_issuer: undefined, amount: '12.5000000' };
+    const { s, cases, credited } = setup([[pay(5, '999999'), xlm, pay(3)]]);
+    await s.pollStellar();
+    expect(credited.size).toBe(1);
+    expect(cases.open).toHaveBeenCalledWith(expect.objectContaining({ provider: 'stellar', externalId: 'op5', asset: 'USDC', reason: expect.stringContaining('Unknown memo 999999') }));
+    expect(cases.open).toHaveBeenCalledWith(expect.objectContaining({ provider: 'stellar', externalId: 'op4', asset: 'XLM', amount: '12.5000000', userId: 'u1' }));
   });
 
   it('keeps the cursor where it was when Horizon fails', async () => {

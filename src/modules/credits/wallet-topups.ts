@@ -45,6 +45,8 @@ export const TOPUP_CHAINS: TopupChain[] = [
 
 const envKey = (id: TopupChainId) => id.toUpperCase();
 
+const SUPPORT_EMAIL = 'stakesync2@gmail.com';
+
 /** The company USDC wallet for a chain, from TOPUP_TREASURY_<CHAIN>. Null (chain off) if unset or malformed. */
 export function topupTreasury(chain: TopupChain): string | null {
   const v = (process.env[`TOPUP_TREASURY_${envKey(chain.id)}`] ?? '').trim();
@@ -127,9 +129,12 @@ export async function checkEvmTopup(chain: TopupChain, treasury: string, hash: s
   const url = topupRpc(chain);
   const tx = await rpc<EvmTx | null>(url, 'eth_getTransactionByHash', [hash]);
   if (!tx) return { status: 'pending', reason: 'not_seen' };
-  if ((tx.to ?? '').toLowerCase() !== chain.usdc) return { status: 'invalid', reason: `That transaction isn’t a USDC transfer on ${chain.name}.` };
+  // Smart-contract wallets (Coinbase Smart Wallet, Safe, other account-abstraction wallets) send through
+  // their own contract, so the tagged transfer isn't visible here. The app asks for a regular wallet.
+  const smartWallet = ` If you sent it from a smart wallet (Coinbase Smart Wallet, Safe), we can’t match it automatically: email ${SUPPORT_EMAIL} with the transaction id for a refund, and use a regular wallet such as MetaMask, Trust or Rabby next time.`;
+  if ((tx.to ?? '').toLowerCase() !== chain.usdc) return { status: 'invalid', reason: `That transaction isn’t a direct USDC transfer on ${chain.name}.${smartWallet}` };
   const call = parseTaggedTransfer(tx.input);
-  if (!call || call.to !== treasury) return { status: 'invalid', reason: 'That transaction isn’t a Stake-Sync top-up.' };
+  if (!call || call.to !== treasury) return { status: 'invalid', reason: `That transaction isn’t a Stake-Sync top-up.${smartWallet}` };
   if (call.tag !== tag) return { status: 'invalid', reason: 'That top-up belongs to another account.' };
   if (!tx.blockNumber) return { status: 'pending', reason: 'unconfirmed' };
   const receipt = await rpc<EvmReceipt | null>(url, 'eth_getTransactionReceipt', [hash]);

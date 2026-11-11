@@ -14,8 +14,9 @@ import { person } from '../challenges/views.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { CreditEntry, PayoutAccount, Withdrawal, type PayoutCurrency, type WithdrawalStatus } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
-import { CreditsService } from './credits.service.js';
-import { PAYSTACK_TRANSFER, paystackEnabled, PaystackService, paystackTransfersEnabled, upstreamStatus } from './paystack.service.js';
+import { BANK_HOLD_DAYS, CARD_HOLD_DAYS, CreditsService } from './credits.service.js';
+import { FxService, sellRateProblem } from './fx.service.js';
+import { PAYSTACK_REVERSAL, PAYSTACK_TRANSFER, paystackEnabled, PaystackService, paystackTransfersEnabled, type ReversalEvent, upstreamStatus } from './paystack.service.js';
 import { RubiesService, rubiesEnabled } from './rubies.service.js';
 import { plural } from '../../common/plural.js';
 
@@ -63,6 +64,17 @@ export function payoutFor(credits: bigint, currency: PayoutCurrency, ngnPerCredi
   return { rate: ngnPerCredit.toFixed(2), payoutMinor: (credits * koboPerCredit) / USDC };
 }
 
+/**
+ * The withdrawal fee in credit units: `feeBps` of the amount, at least `feeMinUsd`, never more than
+ * the amount itself. It's taken from what's withdrawn; the rest is paid out.
+ */
+export function withdrawalFee(credits: bigint, feeBps: number, feeMinUsd: number) {
+  const pct = (credits * BigInt(Math.max(0, Math.round(feeBps)))) / 10_000n;
+  const min = toUnits(Math.max(0, feeMinUsd));
+  const fee = pct > min ? pct : min;
+  return fee > credits ? credits : fee;
+}
+
 /** A wallet address: valid base58, and on the curve (program-derived addresses can't hold a wallet's USDC). */
 export function isSolanaAddress(a: string) {
   try {
@@ -97,21 +109,27 @@ export class WithdrawalsService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly data: DataSource,
+    private readonly fx: FxService,
   ) {}
 
   // ---------- members ----------
 
   /** Everything the withdraw sheet needs. */
   async overview(userId: string) {
-    const [cashable, rates, limits, accounts, recent] = await Promise.all([
-      this.credits.cashable(userId),
+    const [funds, rates, limits, accounts, recent] = await Promise.all([
+      this.credits.withdrawable(userId),
       this.settings.rates(),
       this.settings.withdrawalLimits(),
       this.accounts.find({ where: { userId, removedAt: IsNull() }, order: { createdAt: 'ASC' } }),
       this.withdrawals.find({ where: { userId }, order: { createdAt: 'DESC' }, take: 20 }),
     ]);
     return {
-      cashable: toUsd(cashable),
+      cashable: toUsd(funds.cashable),
+      /** Bought credits still waiting out the hold after a card or bank payment, and when the last of them frees up. */
+      held: toUsd(funds.held),
+      heldUntil: funds.heldUntil?.toISOString() ?? null,
+      hold: { cardDays: CARD_HOLD_DAYS, bankDays: BANK_HOLD_DAYS },
+      fee: { bps: limits.feeBps, minUsd: limits.feeMinUsd },
       rates: { NGN: rates.ngnPerCreditSell, USDC: 1 },
       /** Payout types open right now. */
       currencies: usdcPayoutsEnabled() ? ['NGN', 'USDC'] : ['NGN'],
@@ -180,9 +198,18 @@ export class WithdrawalsService {
     const credits = toUnits(amountUsd);
     if (credits < toUnits(limits.minUsd)) throw new AppError('below_minimum', `The smallest withdrawal is $${limits.minUsd}.`);
     if (account.currency === 'USDC' && !usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
-    const payout = payoutFor(credits, account.currency, rates.ngnPerCreditSell);
+    if (account.currency === 'NGN' && rates.ngnPerCreditSell) {
+      const market = await this.fx.market();
+      const problem = sellRateProblem(rates.ngnPerCreditSell, market);
+      if (problem) {
+        this.fx.alert('sell', problem, rates.ngnPerCreditSell, market);
+        throw new AppError('rates_paused', 'Naira withdrawals are paused while we update the exchange rate. Try USDC, or try again later.', HttpStatus.SERVICE_UNAVAILABLE);
+      }
+    }
+    const fee = withdrawalFee(credits, limits.feeBps, limits.feeMinUsd);
+    const payout = payoutFor(credits - fee, account.currency, rates.ngnPerCreditSell);
     if (!payout) throw new AppError('rates_unset', 'Naira withdrawals are being set up. Try USDC, or try again later.', HttpStatus.SERVICE_UNAVAILABLE);
-    if (payout.payoutMinor <= 0n) throw new AppError('below_minimum', 'That amount is too small to send.');
+    if (payout.payoutMinor <= 0n) throw new AppError('below_minimum', 'That amount is too small to send after the fee.');
     const approvalsNeeded = credits >= toUnits(limits.dualApprovalUsd) ? 2 : 1;
 
     const w = await this.data.transaction(async (m) => {
@@ -192,7 +219,7 @@ export class WithdrawalsService {
       const r = await m
         .createQueryBuilder(Withdrawal, 'w')
         .select('COALESCE(SUM(w.credits), 0)', 'sum')
-        .where('w.user_id = :userId AND w.created_at > :since AND w.status NOT IN (:...gone)', { userId, since, gone: ['rejected', 'cancelled'] })
+        .where('w.user_id = :userId AND w.created_at > :since AND w.status NOT IN (:...gone)', { userId, since, gone: ['rejected', 'cancelled', 'reversed'] })
         .getRawOne<{ sum: string }>();
       const today = BigInt(r?.sum ?? '0');
       const max = toUnits(limits.dailyMaxUsd);
@@ -200,10 +227,16 @@ export class WithdrawalsService {
         const left = max > today ? max - today : 0n;
         throw new AppError('daily_limit', `You can withdraw up to $${limits.dailyMaxUsd} a day. You have $${toUsd(left).toFixed(2)} left today.`);
       }
-      const cashable = await this.credits.cashable(userId, m);
-      if (cashable < credits) {
-        throw new AppError('insufficient_credits', `You can withdraw $${toUsd(cashable).toFixed(2)}. Only bought credits and what you win with them can be withdrawn.`, HttpStatus.PAYMENT_REQUIRED, {
-          cashable: toUsd(cashable),
+      const funds = await this.credits.withdrawable(userId, m);
+      if (funds.cashable < credits) {
+        const hold =
+          funds.held > 0n && funds.heldUntil
+            ? ` $${toUsd(funds.held).toFixed(2)} you bought recently is on hold until ${funds.heldUntil.toUTCString().slice(0, 16)}: card payments wait ${CARD_HOLD_DAYS} days and bank transfers ${BANK_HOLD_DAYS}.`
+            : '';
+        throw new AppError('insufficient_credits', `You can withdraw $${toUsd(funds.cashable).toFixed(2)}. Only bought credits and what you win with them can be withdrawn.${hold}`, HttpStatus.PAYMENT_REQUIRED, {
+          cashable: toUsd(funds.cashable),
+          held: toUsd(funds.held),
+          heldUntil: funds.heldUntil?.toISOString() ?? null,
         });
       }
       const row = await m.save(
@@ -213,6 +246,7 @@ export class WithdrawalsService {
           currency: account.currency,
           credits,
           rate: payout.rate,
+          fee,
           payoutMinor: payout.payoutMinor,
           destination: { bankCode: account.bankCode, bankName: account.bankName, accountNumber: account.accountNumber, accountName: account.accountName, address: account.address, memo: account.memo },
           approvalsNeeded,
@@ -310,7 +344,7 @@ export class WithdrawalsService {
 
   /** Reads a transfer back from Paystack and settles the withdrawal it belongs to. Safe to repeat. */
   async checkTransfer(reference: string) {
-    const w = await this.withdrawals.findOneBy({ payoutRef: reference, currency: 'NGN', status: 'sending' });
+    const w = await this.withdrawals.findOneBy({ payoutRef: reference, currency: 'NGN', status: In(['sending', 'paid']) });
     if (!w) return;
     let t: { status: string; reference: string; amount: number };
     try {
@@ -321,6 +355,11 @@ export class WithdrawalsService {
       else throw e;
     }
     if (t.reference !== reference) return;
+    if (w.status === 'paid') {
+      // Already paid: only a reversal changes anything. The bank sent the money back to our Paystack balance.
+      if (t.status === 'reversed') await this.reversed(w, reference);
+      return;
+    }
     if (t.status === 'success') {
       if (BigInt(t.amount) !== w.payoutMinor) this.log.error(`transfer ${reference}: sent ${t.amount} kobo, expected ${w.payoutMinor}`);
       const res = await this.withdrawals.update({ id: w.id, status: 'sending' }, { status: 'paid', paidAt: new Date() });
@@ -340,10 +379,43 @@ export class WithdrawalsService {
     }
   }
 
+  /**
+   * A transfer Paystack had reported as paid came back (a closed or wrong account, say). The money is in
+   * our Paystack balance again, so the credits go back to the person, in one transaction.
+   */
+  private async reversed(w: Withdrawal, reference: string) {
+    const done = await this.data.transaction(async (m) => {
+      const res = await m.update(Withdrawal, { id: w.id, status: 'paid' }, { status: 'reversed', note: 'The bank sent the transfer back.' });
+      if (!res.affected) return false;
+      await m.createQueryBuilder().insert().into(CreditEntry).values({ userId: w.userId, challengeId: null, kind: 'cashout_back', bucket: 'bought', amount: w.credits, ref: `cashout_back:${w.id}` }).orIgnore().execute();
+      return true;
+    });
+    if (!done) return;
+    await this.audit.log(null, 'Paystack transfer reversed', w.userId, `${this.amountText(w)} to ${this.destinationText(w)} came back after it was paid; credits returned`, { withdrawalId: w.id, reference });
+    await this.notifications.notify(w.userId, {
+      kind: 'problem',
+      title: 'Your withdrawal came back',
+      body: `The bank returned the ${this.amountText(w)} sent to ${this.destinationText(w)}. The $${toUsd(w.credits).toFixed(2)} in credits is back in your balance. Check the account details, then withdraw again.`,
+      href: '/wallet',
+      dedupeKey: `withdrawal-reversed:${w.id}`,
+    });
+  }
+
+  /** A payment was charged back or refunded: cancel the person's withdrawals nobody has started sending. */
+  @OnEvent(PAYSTACK_REVERSAL, { suppressErrors: false })
+  async onReversal({ userId, reference }: ReversalEvent) {
+    const open = await this.withdrawals.find({ where: { userId, status: In(['requested', 'approved']) } });
+    for (const w of open) {
+      await this.close(w.id, 'cancelled', null, `Cancelled: payment ${reference} was reversed`).catch((e: unknown) =>
+        this.log.warn(`cancel ${w.id} after reversal: ${e instanceof Error ? e.message : String(e)}`),
+      );
+    }
+  }
+
   /** Catches transfers whose webhook never came. */
   @Cron(CronExpression.EVERY_10_MINUTES)
   async reconcileTransfers() {
-    if (!paystackTransfersEnabled()) return;
+    if (!paystackTransfersEnabled() || process.env.SCHEDULED_JOBS === 'false') return;
     const stuck = await this.withdrawals.find({ where: { status: 'sending', currency: 'NGN', updatedAt: LessThan(new Date(Date.now() - 5 * 60_000)) }, take: 50 });
     for (const w of stuck) {
       await this.checkTransfer(w.payoutRef!).catch((e) => this.log.warn(`reconcile ${w.payoutRef}: ${e instanceof Error ? e.message : String(e)}`));
@@ -366,6 +438,8 @@ export class WithdrawalsService {
         return {
           ...this.memberView(w),
           userId: w.userId,
+          /** The admin sees every note (why it was cancelled or reversed), not only rejections. */
+          note: w.note,
           /** Full details, so the admin can send the money. */
           destination: w.destination,
           user: u ? { ...person(u), email: u.email, status: u.status } : null,
@@ -488,6 +562,7 @@ export class WithdrawalsService {
       status: w.status,
       currency: w.currency,
       credits: toUsd(w.credits),
+      fee: toUsd(w.fee ?? 0n),
       rate: Number(w.rate),
       amount: this.amountText(w),
       to: this.destinationText(w),

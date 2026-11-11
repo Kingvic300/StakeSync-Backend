@@ -4,15 +4,18 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { DataSource, LessThan, Repository } from 'typeorm';
+import { DataSource, In, LessThan, Repository } from 'typeorm';
 import { AppError, errMsg, notFound, unavailable } from '../../common/errors.js';
 import { Events, type TamperingEvent } from '../../common/events.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { LogsService } from '../../core/logs/logs.service.js';
 import { SettingsService } from '../../core/settings.service.js';
-import { Purchase } from '../payments/entities/payment.entities.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
+import { CreditEntry, Deposit, Purchase } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { CreditsService } from './credits.service.js';
+import { buyRateProblem, FxService } from './fx.service.js';
+import { RefundCasesService } from './refund-cases.service.js';
 
 /** Pending checkouts older than this are given up on by the reconciliation sweep. */
 const EXPIRE_AFTER_MS = 48 * 3600_000;
@@ -25,6 +28,21 @@ export const MAX_PURCHASE = 500;
 /** Webhook events handed to the deposits and withdrawals services (each reads the details back from Paystack). */
 export const PAYSTACK_ACCOUNT_CHARGE = 'paystack.account_charge';
 export const PAYSTACK_TRANSFER = 'paystack.transfer';
+/** A card or bank payment was charged back or refunded and its credits taken back: open withdrawals are cancelled. */
+export const PAYSTACK_REVERSAL = 'paystack.reversal';
+export interface ReversalEvent {
+  userId: string;
+  reference: string;
+  kind: 'disputed' | 'refunded';
+}
+
+/** The transaction reference in any Paystack event: charges carry it directly, refunds and disputes nest it. */
+export function eventReference(data: Record<string, unknown> | undefined): string | null {
+  if (!data) return null;
+  const tx = data.transaction as { reference?: unknown } | undefined;
+  const ref = data.reference ?? data.transaction_reference ?? tx?.reference;
+  return typeof ref === 'string' && ref ? ref : null;
+}
 
 /**
  * Per-member account numbers (Dedicated Virtual Accounts) and automatic payouts (Transfers) need a
@@ -95,6 +113,9 @@ export class PaystackService {
     @InjectRepository(Purchase) private readonly purchases: Repository<Purchase>,
     @Optional() private readonly events?: EventEmitter2,
     @Optional() private readonly settings?: SettingsService,
+    @Optional() private readonly fx?: FxService,
+    @Optional() private readonly cases?: RefundCasesService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   private secret() {
@@ -150,7 +171,16 @@ export class PaystackService {
     const user = await this.users.findOneBy({ id: userId });
     if (!user) throw notFound('account');
     if (!user.email || !user.emailVerifiedAt) throw new AppError('email_required', 'Confirm your email first. Paystack sends your receipt there.', HttpStatus.FORBIDDEN);
-    const { currency, minorPerCredit } = await this.price();
+    if (user.status !== 'active') throw new AppError('account_restricted', 'Your account is under review, so buying credits is paused.', HttpStatus.FORBIDDEN);
+    const { currency, perCredit, minorPerCredit } = await this.price();
+    if (currency === 'NGN' && this.fx) {
+      const market = await this.fx.market();
+      const problem = buyRateProblem(perCredit, market);
+      if (problem) {
+        this.fx.alert('buy', problem, perCredit, market);
+        throw unavailable('Buying credits with naira is paused while we update the exchange rate. Please try again later.');
+      }
+    }
     const reference = `ss_${randomUUID().replace(/-/g, '')}`;
     const amountMinor = minorPerCredit * BigInt(credits);
     // Recorded before the checkout exists, so settlement compares against what we asked for.
@@ -188,6 +218,7 @@ export class PaystackService {
     if (!purchase || (userId && purchase.userId !== userId)) throw notFound('payment');
     if (purchase.status === 'paid') return { status: 'success' as const, credits: toUsd(purchase.credits) };
     if (purchase.status === 'mismatch') throw mismatch();
+    if (purchase.status === 'disputed' || purchase.status === 'refunded') return { status: 'failed' as const };
 
     const tx = await this.call<PaystackTx>(`/transaction/verify/${encodeURIComponent(reference)}`);
     let meta: { userId?: string } = {};
@@ -214,9 +245,17 @@ export class PaystackService {
     ].filter(Boolean);
     if (problems.length) {
       const detail = `Paid ${paid} ${tx.currency}, expected ${purchase.amountMinor} ${purchase.currency}; mismatch on ${problems.join(', ')}`;
-      await this.purchases.update({ id: purchase.id, status: 'pending' }, { status: 'mismatch', paidMinor: paid, detail: detail.slice(0, 300) });
+      await this.purchases.update({ id: purchase.id, status: In(['pending', 'expired']) }, { status: 'mismatch', paidMinor: paid, detail: detail.slice(0, 300) });
       this.logs.security('payment_mismatch', `Paystack payment ${reference} doesn't match its purchase: not credited`, {}, { reference, userId: purchase.userId, problems }, 'error');
       this.log.error(`payment ${reference}: ${detail}`);
+      await this.cases?.open({
+        provider: 'paystack',
+        externalId: reference,
+        userId: purchase.userId,
+        amount: (Number(paid) / 100).toFixed(2),
+        asset: (tx.currency || purchase.currency).toUpperCase(),
+        reason: `Card payment doesn't match its checkout (${problems.join(', ')}); not credited.`,
+      });
       // The buyer paid less or in another currency: their checkout was altered. An owner mismatch can't
       // say which account did it (it may be the victim's purchase), and overpaying harms nobody: both
       // are left to the manual check.
@@ -232,7 +271,8 @@ export class PaystackService {
 
     await this.data.transaction(async (m) => {
       // Only one settlement wins; a replayed webhook or a second tab finds it already paid.
-      const res = await m.update(Purchase, { id: purchase.id, status: 'pending' }, { status: 'paid', paidMinor: paid, settledAt: new Date() });
+      // An expired checkout that was paid late still counts.
+      const res = await m.update(Purchase, { id: purchase.id, status: In(['pending', 'expired']) }, { status: 'paid', paidMinor: paid, settledAt: new Date() });
       if (res.affected) await this.credits.add(purchase.userId, 'purchase', purchase.credits, `paystack:${reference}`, null, m, 'bought');
     });
     return { status: 'success' as const, credits: toUsd(purchase.credits) };
@@ -248,16 +288,20 @@ export class PaystackService {
       this.logs.security('paystack_bad_signature', 'Paystack webhook with an invalid signature', {}, {}, 'error');
       throw new AppError('bad_signature', 'Invalid signature.', HttpStatus.UNAUTHORIZED);
     }
-    let event: { event?: string; data?: { reference?: string; channel?: string } };
+    let event: { event?: string; data?: Record<string, unknown> & { channel?: string } };
     try {
       event = JSON.parse(raw.toString('utf8')) as typeof event;
     } catch {
       return { received: true };
     }
-    const reference = event.data?.reference;
+    const reference = eventReference(event.data);
     if (!reference) return { received: true };
     try {
-      if (event.event === 'charge.success') {
+      if (event.event === 'charge.dispute.create') {
+        await this.reverse(reference, 'disputed');
+      } else if (event.event === 'refund.processed') {
+        await this.reverse(reference, 'refunded');
+      } else if (event.event === 'charge.success') {
         // A card checkout we started, or a bank transfer into someone's own account number.
         if (await this.purchases.findOneBy({ reference })) await this.settle(reference);
         else if (event.data?.channel === 'dedicated_nuban') await this.events?.emitAsync(PAYSTACK_ACCOUNT_CHARGE, { reference });
@@ -273,27 +317,88 @@ export class PaystackService {
   }
 
   /**
+   * A card payment (or a bank transfer into a member's account number) was charged back or refunded.
+   * Takes the credits it bought back out of the bought bucket (the balance may go below zero), then
+   * cancels the person's open withdrawals and pauses the account. Idempotent: the chargeback entry's
+   * ref is unique, so a repeated event does nothing.
+   */
+  async reverse(reference: string, kind: 'disputed' | 'refunded') {
+    const purchase = await this.purchases.findOneBy({ reference });
+    let userId: string;
+    let credits: bigint;
+    let creditRef: string;
+    if (purchase) {
+      if (!['paid', 'disputed', 'refunded'].includes(purchase.status)) return;
+      ({ userId, credits } = purchase);
+      creditRef = `paystack:${reference}`;
+    } else {
+      const deposit = await this.data.getRepository(Deposit).findOneBy({ provider: 'paystack', externalId: reference });
+      if (!deposit) {
+        this.log.warn(`${kind} for unknown reference ${reference}: nothing to take back`);
+        return;
+      }
+      ({ userId, credits } = deposit);
+      creditRef = `deposit:paystack:${reference}`;
+    }
+    const fresh = await this.data.transaction(async (m) => {
+      await m.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`credits:${userId}`]);
+      if (purchase) await m.update(Purchase, { id: purchase.id, status: 'paid' }, { status: kind, detail: `Paystack: ${kind === 'disputed' ? 'charged back' : 'refunded'}` });
+      const res = await m
+        .createQueryBuilder()
+        .insert()
+        .into(CreditEntry)
+        .values({ userId, challengeId: null, kind: 'chargeback', bucket: 'bought', amount: -credits, ref: `chargeback:${creditRef}` })
+        .orIgnore()
+        .execute();
+      return Boolean(res.identifiers.length && res.identifiers[0]);
+    });
+    if (!fresh) return;
+    const what = kind === 'disputed' ? 'charged back' : 'refunded';
+    this.logs.security('payment_reversed', `Paystack payment ${reference} was ${what}: ${toUsd(credits)} credits taken back`, {}, { reference, userId, kind }, 'error');
+    await this.events?.emitAsync(PAYSTACK_REVERSAL, { userId, reference, kind } satisfies ReversalEvent);
+    await this.notifications?.notify(userId, {
+      kind: 'problem',
+      title: `${toUsd(credits).toLocaleString('en-US', { maximumFractionDigits: 2 })} credits taken back`,
+      body: `A payment you made for credits was ${what}, so the credits it bought were removed and any open withdrawals were cancelled. If this is a mistake, appeal and a person will review it.`,
+      href: '/wallet',
+      dedupeKey: `reversal:${reference}`,
+      email: true,
+    });
+    this.events?.emit(Events.AccountTampering, {
+      userId,
+      event: 'payment_reversed',
+      reason: `a payment for credits was ${what}`,
+    } satisfies TamperingEvent);
+  }
+
+  /**
    * Reconciliation: re-checks checkouts still pending with Paystack, so a missed or failed webhook
    * never leaves a paid purchase without its credits. Gives up on ones open for 48 hours.
    */
   @Cron(CronExpression.EVERY_10_MINUTES)
   async reconcile() {
-    if (!paystackEnabled() || this.sweeping) return;
+    if (!paystackEnabled() || this.sweeping || process.env.SCHEDULED_JOBS === 'false') return;
     this.sweeping = true;
     try {
       const due = await this.purchases.find({ where: { status: 'pending', createdAt: LessThan(new Date(Date.now() - 2 * 60_000)) }, order: { createdAt: 'ASC' }, take: 50 });
       for (const p of due) {
+        const old = Date.now() - p.createdAt.getTime() > EXPIRE_AFTER_MS;
         try {
           const r = await this.settle(p.reference);
-          if (r.status !== 'success' && Date.now() - p.createdAt.getTime() > EXPIRE_AFTER_MS) {
-            await this.purchases.update({ id: p.id, status: 'pending' }, { status: 'expired', detail: 'Not paid within 48 hours.' });
-          }
+          if (r.status !== 'success' && old) await this.expire(p.id);
         } catch (e) {
           this.log.warn(`reconcile ${p.reference}: ${errMsg(e)}`);
+          // Still failing after 48 hours: stop retrying, so it can't crowd out newer checkouts. A late
+          // charge.success webhook still settles it (settle reads any status but paid/mismatch).
+          if (old) await this.expire(p.id);
         }
       }
     } finally {
       this.sweeping = false;
     }
+  }
+
+  private expire(id: string) {
+    return this.purchases.update({ id, status: 'pending' }, { status: 'expired', detail: 'Not paid within 48 hours.' });
   }
 }

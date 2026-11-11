@@ -62,7 +62,7 @@ export class LedgerEntry extends BaseEntity {
   externalRef: string | null;
 }
 
-export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'sponsored' | 'sponsor_fee' | 'payout' | 'refund' | 'grant' | 'cashout' | 'cashout_back';
+export type CreditKind = 'welcome' | 'purchase' | 'staked' | 'join_fee' | 'sponsored' | 'sponsor_fee' | 'payout' | 'refund' | 'grant' | 'cashout' | 'cashout_back' | 'chargeback';
 
 /**
  * Credits come in two buckets that never mix. 'bought' credits were paid for (NGN or USDC); they,
@@ -99,7 +99,8 @@ export class CreditEntry extends BaseEntity {
   ref: string;
 }
 
-export type PurchaseStatus = 'pending' | 'paid' | 'failed' | 'mismatch' | 'expired';
+/** disputed: the cardholder opened a chargeback. refunded: the payment was refunded. Both take the credits back. */
+export type PurchaseStatus = 'pending' | 'paid' | 'failed' | 'mismatch' | 'expired' | 'disputed' | 'refunded';
 
 /**
  * A card top-up started through Paystack. Written before the checkout opens, with the price locked
@@ -308,7 +309,8 @@ export class PayoutAccount extends BaseEntity {
   removedAt: Date | null;
 }
 
-export type WithdrawalStatus = 'requested' | 'approved' | 'sending' | 'paid' | 'rejected' | 'cancelled';
+/** reversed: Paystack reported a paid transfer as reversed; the money came back and so did the credits. */
+export type WithdrawalStatus = 'requested' | 'approved' | 'sending' | 'paid' | 'rejected' | 'cancelled' | 'reversed';
 
 /**
  * A request to cash out bought credits. The credits leave the balance (a 'cashout' entry) the
@@ -337,6 +339,10 @@ export class Withdrawal extends BaseEntity {
   /** Naira per credit for NGN; 1 for USDC. */
   @Column({ type: 'numeric', precision: 14, scale: 2 })
   rate: string;
+
+  /** Withdrawal fee kept by the platform, in 6-decimal credit units. Part of `credits`; the rest is paid out. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn, default: 0 })
+  fee: bigint;
 
   /** What gets sent: kobo for NGN, USDC base units for USDC. */
   @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
@@ -475,4 +481,67 @@ export class PendingTopup extends BaseEntity {
 
   @Column({ type: 'integer', default: 0 })
   attempts: number;
+}
+
+export type RefundCaseStatus = 'open' | 'resolved';
+export type RefundResolution = 'refunded' | 'credited' | 'dismissed';
+
+/**
+ * Money that reached a company account but couldn't be turned into credits automatically: a coin
+ * other than USDC, a missing or unknown memo, less than the 1-credit minimum, a bank transfer with no
+ * buy price set, or one that matches no member. An admin refunds it, credits it by hand, or dismisses
+ * it. One case per provider transaction.
+ */
+@Entity('refund_cases')
+@Unique(['provider', 'externalId'])
+export class RefundCase extends BaseEntity {
+  @Column({ type: 'varchar', length: 8 })
+  provider: string;
+
+  @Column({ type: 'varchar', length: 140 })
+  externalId: string;
+
+  /** The member it probably belongs to, when we know. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  userId: string | null;
+
+  /** In the asset's major units, as received (e.g. "12.5", "5000.00"). */
+  @Column({ type: 'varchar', length: 40 })
+  amount: string;
+
+  /** USDC, XLM, NGN, or the asset code that arrived. */
+  @Column({ type: 'varchar', length: 16 })
+  asset: string;
+
+  /** Who sent it (address or bank details), for the refund. */
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  sender: string | null;
+
+  /** Memo or tag it carried, if any. */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  memo: string | null;
+
+  @Column({ type: 'varchar', length: 300 })
+  reason: string;
+
+  @Index()
+  @Column({ type: 'varchar', length: 10, default: 'open' })
+  status: RefundCaseStatus;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  resolution: RefundResolution | null;
+
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  note: string | null;
+
+  /** Refund transaction hash or bank reference. */
+  @Column({ type: 'varchar', length: 140, nullable: true })
+  reference: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  resolvedById: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  resolvedAt: Date | null;
 }

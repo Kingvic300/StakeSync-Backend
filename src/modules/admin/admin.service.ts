@@ -12,7 +12,7 @@ import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
 import { Dispute } from '../disputes/entities/dispute.entity.js';
 import { Organization } from '../organizations/entities/organization.entities.js';
-import { CreditEntry, LedgerEntry, Purchase, SponsorContribution } from '../payments/entities/payment.entities.js';
+import { CreditEntry, LedgerEntry, Purchase, SponsorContribution, Withdrawal } from '../payments/entities/payment.entities.js';
 import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { RiskFlag, RiskSignal } from '../risk/entities/risk.entities.js';
 import { RiskService } from '../risk/risk.service.js';
@@ -41,6 +41,7 @@ export class AdminService {
     @InjectRepository(SponsorContribution) private readonly sponsorRows: Repository<SponsorContribution>,
     @InjectRepository(CreditEntry) private readonly creditRows: Repository<CreditEntry>,
     @InjectRepository(Purchase) private readonly purchaseRows: Repository<Purchase>,
+    @InjectRepository(Withdrawal) private readonly withdrawalRows: Repository<Withdrawal>,
     private readonly chain: EscrowChain,
     private readonly risk: RiskService,
     private readonly settings: SettingsService,
@@ -407,7 +408,7 @@ export class AdminService {
     });
     const monthOf = (d: Date | null | undefined) => d?.toISOString().slice(0, 7) ?? '';
 
-    const [onChain, sponsorFees, creditChallenges, cards, heldInEscrow, sponsorHeld] = await Promise.all([
+    const [onChain, sponsorFees, creditChallenges, cards, heldInEscrow, sponsorHeld, paidWithdrawals] = await Promise.all([
       this.challenges.find({ where: { status: 'ended', platformRevenue: Not(IsNull()) }, order: { settledAt: 'DESC' } }),
       this.sponsorRows.find({ where: { feeStatus: 'paid' }, order: { updatedAt: 'DESC' } }),
       this.creditRows
@@ -433,6 +434,8 @@ export class AdminService {
         .andWhere("p.status = 'active'")
         .getRawOne<{ sum: string }>(),
       this.sponsorRows.createQueryBuilder('s').select('COALESCE(SUM(s.fee), 0)', 'sum').where("s.fee_status = 'held'").getRawOne<{ sum: string }>(),
+      // Only paid withdrawals earn their fee: a rejected, cancelled or reversed one returns it.
+      this.withdrawalRows.find({ where: { status: 'paid' }, order: { paidAt: 'DESC' } }).then((rows) => rows.filter((w) => w.fee > 0n)),
     ]);
 
     type Item = { at: Date | null; join: bigint; kept: bigint; duel: bigint; sponsor: bigint };
@@ -452,6 +455,7 @@ export class AdminService {
     const itemAt = (x: Item) => x.at;
     const feeAt = (s: SponsorContribution) => s.updatedAt;
     const cardAt = (p: Purchase) => p.settledAt;
+    const paidAt = (w: Withdrawal) => w.paidAt;
     const major = (minor: bigint) => Number(minor) / 100;
 
     const currencies = [...new Set(cards.map((p) => p.currency))];
@@ -471,6 +475,7 @@ export class AdminService {
       stream('credit_forfeit', 'Share of forfeits', 'credits', 'The platform share of credit stakes lost by people who missed, plus forfeits nobody won.', sum(credit, (x) => x.kept), sum(credit, (x) => x.kept, true, itemAt)),
       stream('credit_duel', '1-on-1 winner fee', 'credits', 'The 20% kept from what a 1-on-1 winner takes from the other person (not from their own stake).', sum(credit, (x) => x.duel), sum(credit, (x) => x.duel, true, itemAt)),
       stream('credit_sponsor', 'Sponsor fees', 'credits', 'The fee organizations pay on top of a credit sponsor pool.', sum(credit, (x) => x.sponsor), sum(credit, (x) => x.sponsor, true, itemAt)),
+      stream('withdrawal_fee', 'Withdrawal fees', 'credits', 'The fee kept from each paid withdrawal (1.5%, at least 0.50 credits by default).', sum(paidWithdrawals, (w) => w.fee), sum(paidWithdrawals, (w) => w.fee, true, paidAt)),
       ...currencies.map((cur) => {
         const mine = cards.filter((p) => p.currency === cur);
         return {
@@ -493,6 +498,7 @@ export class AdminService {
         creditForfeit: toUsd(sum(cr, (x) => x.kept)),
         creditDuel: toUsd(sum(cr, (x) => x.duel)),
         creditSponsor: toUsd(sum(cr, (x) => x.sponsor)),
+        withdrawalFee: toUsd(sum(inM(paidWithdrawals, paidAt), (w) => w.fee)),
         card: Object.fromEntries(currencies.map((cur) => [cur, major(sum(inM(cards, cardAt).filter((p) => p.currency === cur), (p) => p.paidMinor ?? 0n))])),
       };
     });
@@ -501,6 +507,7 @@ export class AdminService {
       ...onChain.map((c) => ({ at: c.settledAt?.toISOString() ?? null, kind: 'Challenge settled', title: c.title, href: `/challenges?c=${c.slug}`, amount: toUsd(c.platformRevenue ?? 0n), unit: 'USDC' })),
       ...creditChallenges.map((r) => ({ at: r.settledAt ? new Date(r.settledAt).toISOString() : null, kind: 'Credit challenge settled', title: r.title, href: `/challenges?c=${r.slug}`, amount: toUsd(BigInt(r.net) > 0n ? BigInt(r.net) : 0n), unit: 'credits' })),
       ...sponsorFees.map((s) => ({ at: s.updatedAt.toISOString(), kind: 'Sponsor fee released', title: 'Organization sponsorship', href: null, amount: toUsd(s.fee), unit: 'USDC' })),
+      ...paidWithdrawals.map((w) => ({ at: w.paidAt?.toISOString() ?? null, kind: 'Withdrawal fee', title: `${w.currency} withdrawal`, href: null, amount: toUsd(w.fee), unit: 'credits' })),
       ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Card purchase', title: plural(toUsd(p.credits), 'credit'), href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
     ]
       .filter((r) => r.amount > 0)

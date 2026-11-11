@@ -6,7 +6,9 @@ import { AppError } from '../../common/errors.js';
 import { AuditService } from '../../core/audit.service.js';
 import { SettingsService } from '../../core/settings.service.js';
 import type { PayoutCurrency, WithdrawalStatus } from '../payments/entities/payment.entities.js';
+import { buyRateProblem, FX_MARGIN, FxService, sellRateProblem } from './fx.service.js';
 import { paystackTransfersEnabled } from './paystack.service.js';
+import { RefundCasesService } from './refund-cases.service.js';
 import { WithdrawalsService } from './withdrawals.service.js';
 
 class PayoutAccountDto {
@@ -110,6 +112,20 @@ class WithdrawalLimitsDto {
   @Max(168)
   cooldownHours?: number;
 
+  /** Withdrawal fee in bps (150 = 1.5%). */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000)
+  feeBps?: number;
+
+  /** Smallest withdrawal fee, in credits. */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(50)
+  feeMinUsd?: number;
+
   @IsString()
   @Length(3, 1000, { message: 'Add a short reason. It goes in the audit log.' })
   reason: string;
@@ -150,7 +166,7 @@ export class WithdrawalsController {
   }
 }
 
-const STATUSES = ['open', 'all', 'requested', 'approved', 'sending', 'paid', 'rejected', 'cancelled'] as const;
+const STATUSES = ['open', 'all', 'requested', 'approved', 'sending', 'paid', 'rejected', 'cancelled', 'reversed'] as const;
 
 /** The admin payout queue, plus the rate and limits it runs on. Money moves by hand outside the app. */
 @Controller('admin/withdrawals')
@@ -159,6 +175,7 @@ export class AdminWithdrawalsController {
     private readonly withdrawals: WithdrawalsService,
     private readonly settings: SettingsService,
     private readonly audit: AuditService,
+    private readonly fx: FxService,
   ) {}
 
   @Admin('view_finance')
@@ -171,7 +188,22 @@ export class AdminWithdrawalsController {
   @Admin('view_finance')
   @Get('settings')
   async config() {
-    return { rates: await this.settings.rates(), limits: await this.settings.withdrawalLimits(), paystackTransfers: paystackTransfersEnabled() };
+    const [rates, limits, market, last] = await Promise.all([this.settings.rates(), this.settings.withdrawalLimits(), this.fx.market(), this.fx.last()]);
+    return {
+      rates,
+      limits,
+      paystackTransfers: paystackTransfersEnabled(),
+      /** Market USD/NGN, and how far the rates may stray from it before naira buying or payouts pause. */
+      fx: {
+        market,
+        lastRate: last?.rate ?? null,
+        fetchedAt: last?.fetchedAt ?? null,
+        stale: market === null,
+        marginPct: FX_MARGIN * 100,
+        buyProblem: rates.ngnPerCreditBuy ? buyRateProblem(rates.ngnPerCreditBuy, market) : null,
+        sellProblem: rates.ngnPerCreditSell ? sellRateProblem(rates.ngnPerCreditSell, market) : null,
+      },
+    };
   }
 
   @Admin('manage_payouts')
@@ -185,6 +217,19 @@ export class AdminWithdrawalsController {
     const buy = next.ngnPerCreditBuy || envBuy;
     if (buy && next.ngnPerCreditSell > buy) {
       throw new AppError('invalid_rate', 'The payout rate can’t be higher than what a credit costs to buy.');
+    }
+    // Against the market, when the feed has a fresh rate. With it down, the rates save, and naira
+    // buying and payouts stay paused until it's back.
+    const market = await this.fx.market();
+    if (market !== null) {
+      const floor = Math.ceil(market * (1 - FX_MARGIN));
+      const ceiling = Math.floor(market * (1 + FX_MARGIN));
+      if (next.ngnPerCreditBuy && buyRateProblem(next.ngnPerCreditBuy, market)) {
+        throw new AppError('invalid_rate', `The buy rate is more than ${FX_MARGIN * 100}% below the market rate (₦${market.toFixed(2)} per dollar). Set it to at least ₦${floor}.`);
+      }
+      if (sellRateProblem(next.ngnPerCreditSell, market)) {
+        throw new AppError('invalid_rate', `The payout rate is more than ${FX_MARGIN * 100}% above the market rate (₦${market.toFixed(2)} per dollar). Set it to at most ₦${ceiling}.`);
+      }
     }
     await this.settings.set('rates', next, user.id);
     await this.audit.log(user.id, 'Changed credit rates', 'Credit rates', dto.reason, next);
@@ -225,5 +270,45 @@ export class AdminWithdrawalsController {
   @HttpCode(204)
   reject(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RejectDto) {
     return this.withdrawals.reject(user.id, id, dto.note);
+  }
+}
+
+class ResolveRefundCaseDto {
+  @IsIn(['refunded', 'credited', 'dismissed'])
+  resolution: 'refunded' | 'credited' | 'dismissed';
+
+  @IsString()
+  @Length(3, 300, { message: 'Add a short note. It goes in the audit log.' })
+  note: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(140)
+  reference?: string;
+
+  /** Credited: how many bought credits the deposit becomes. */
+  @ValidateIf((d: ResolveRefundCaseDto) => d.resolution === 'credited')
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(100_000)
+  credits?: number;
+}
+
+/** Money that arrived but couldn't be credited automatically, waiting for an admin. */
+@Controller('admin/refund-cases')
+export class AdminRefundCasesController {
+  constructor(private readonly cases: RefundCasesService) {}
+
+  @Admin('view_finance')
+  @Get()
+  list(@Query('status') status?: string) {
+    return this.cases.list(status === 'resolved' || status === 'all' ? status : 'open');
+  }
+
+  @Admin('manage_payouts')
+  @Post(':id')
+  @HttpCode(204)
+  resolve(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ResolveRefundCaseDto) {
+    return this.cases.resolve(user.id, id, dto.resolution, dto.note, dto.reference, dto.credits);
   }
 }

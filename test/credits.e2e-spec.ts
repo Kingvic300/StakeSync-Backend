@@ -13,7 +13,7 @@ import { LifecycleService } from '../src/modules/challenges/lifecycle.service.js
 import { CreditRequestsService } from '../src/modules/credits/credit-requests.service.js';
 import { transferReference, WithdrawalsService } from '../src/modules/credits/withdrawals.service.js';
 import { SettingsService } from '../src/core/settings.service.js';
-import { Keypair } from '@solana/web3.js';
+import { Keypair } from '@stellar/stellar-sdk';
 import { StorageService } from '../src/core/storage.service.js';
 
 // Needs a throwaway Postgres: DATABASE_URL=postgresql://... npm run test:e2e
@@ -94,6 +94,9 @@ run('Welcome credits (e2e)', () => {
     await app.init();
     http = app.getHttpServer();
     data = app.get(DataSource);
+    // A fresh market rate, so naira buying and payouts aren't paused and nothing calls the live FX feed.
+    // ₦1,550 per dollar: the ₦1,600 buy rate and ₦1,500 payout rate below are both within 3%.
+    await app.get(SettingsService).set('fx_usd_ngn', { rate: 1550, fetchedAt: new Date(Date.now() + 365 * 86_400_000).toISOString(), sourceUpdatedAt: null });
     for (const name of ['host', 'bola', 'chidi']) await signup(name);
   });
 
@@ -299,6 +302,10 @@ run('Welcome credits (e2e)', () => {
       expect((await creditsOf('host'))!.balance).toBe(before);
       await request(http).post(`/api/credits/purchase/${bad.reference}/verify`).set(as('host')).expect(409);
       expect((await data.query<{ status: string }[]>('SELECT status FROM purchases WHERE reference = $1', [bad.reference]))[0].status).toBe('mismatch');
+      // Underpaying flagged the buyer: a restricted account can't start another checkout until a reviewer reinstates it.
+      await vi.waitFor(async () => expect((await data.query<{ status: string }[]>('SELECT status FROM users WHERE id = $1', [people.host.id]))[0].status).toBe('restricted'));
+      expect((await request(http).post('/api/credits/purchase').set(as('host')).send({ credits: 10 }).expect(403)).body.code).toBe('account_restricted');
+      await data.query("UPDATE users SET status = 'active', status_reason = NULL WHERE id = $1", [people.host.id]);
 
       // An honest checkout credits exactly what was bought, once.
       tamper = false;
@@ -312,8 +319,9 @@ run('Welcome credits (e2e)', () => {
       await request(http).post('/api/credits/paystack/webhook').set('x-paystack-signature', h2.sig).set('Content-Type', 'application/json').send(h2.raw).expect(200);
       await request(http).post(`/api/credits/purchase/${good.reference}/verify`).set(as('bola')).expect(404);
       expect((await creditsOf('host'))!.balance).toBe(before + 10);
-      // Only what was bought can be cashed out.
-      expect((await creditsOf('host'))!.cashable).toBe(10);
+      // Only what was bought can be cashed out, and a card purchase waits 14 days first.
+      expect((await creditsOf('host'))!.cashable).toBe(0);
+      expect((await request(http).get('/api/withdrawals').set(as('host')).expect(200)).body).toMatchObject({ cashable: 0, held: 10 });
 
       const history = (await request(http).get('/api/payments/history').set(as('host')).expect(200)).body;
       expect(history[0]).toMatchObject({ kind: 'Credits bought', amount: 10, currency: 'credits' });
@@ -460,7 +468,8 @@ run('Welcome credits (e2e)', () => {
     const cashable = async (name: string) => (await creditsOf(name))!.cashable;
 
     // USDC payouts are off unless switched on.
-    const address = Keypair.generate().publicKey.toBase58();
+    // USDC payouts go to Stellar addresses.
+    const address = Keypair.random().publicKey();
     expect((await request(http).post('/api/withdrawals/accounts').set(as('chidi')).send({ currency: 'USDC', address }).expect(403)).body.code).toBe('usdc_off');
     process.env.USDC_PAYOUTS_ENABLED = 'true';
 
@@ -477,7 +486,8 @@ run('Welcome credits (e2e)', () => {
 
     // Asking takes the credits at once; cancelling puts them back.
     const first = (await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 10 }).expect(201)).body;
-    expect(first).toMatchObject({ status: 'requested', currency: 'USDC', credits: 10, amount: '10.00 USDC' });
+    // The 1.5% fee (at least 0.50) comes out of what's sent.
+    expect(first).toMatchObject({ status: 'requested', currency: 'USDC', credits: 10, fee: 0.5, amount: '9.50 USDC' });
     expect(await cashable('chidi')).toBe(47.6);
     await request(http).post(`/api/withdrawals/${first.id}/cancel`).set(as('chidi')).expect(204);
     expect(await cashable('chidi')).toBe(57.6);
@@ -498,7 +508,7 @@ run('Welcome credits (e2e)', () => {
     expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: bank.id, amount: 10 }).expect(503)).body.code).toBe('rates_unset');
     await settings.set('rates', { ngnPerCreditSell: 1500 });
     const naira = (await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: bank.id, amount: 10 }).expect(201)).body;
-    expect(naira).toMatchObject({ currency: 'NGN', rate: 1500, amount: '₦15,000.00', to: 'Rubies MFB ••••6789' });
+    expect(naira).toMatchObject({ currency: 'NGN', rate: 1500, fee: 0.5, amount: '₦14,250.00', to: 'Rubies MFB ••••6789' });
     await settings.set('rates', { ngnPerCreditSell: 1400 });
     expect((await request(http).get('/api/withdrawals').set(as('chidi')).expect(200)).body.withdrawals[0]).toMatchObject({ id: naira.id, rate: 1500 });
     await svc.approve(people.host.id, naira.id);
@@ -662,7 +672,7 @@ run('Welcome credits (e2e)', () => {
       // Can't be rejected while money may be moving.
       await expect(svc.reject(people.host.id, w.id, 'Changed my mind')).rejects.toMatchObject({ code: 'already_decided' });
       const first = transferReference(w.id, 1);
-      expect(transfers.get(first)).toEqual({ status: 'pending', amount: 1_500_000 });
+      expect(transfers.get(first)).toEqual({ status: 'pending', amount: 1_425_000 });
       transfers.get(first)!.status = 'failed';
       await hook('transfer.failed', { reference: first }).then((r) => expect(r.status).toBe(200));
       expect((await svc.list('approved')).find((x) => x.id === w.id)).toMatchObject({ status: 'approved', reference: null });
@@ -671,8 +681,24 @@ run('Welcome credits (e2e)', () => {
       const second = transferReference(w.id, 2);
       transfers.get(second)!.status = 'success';
       await hook('transfer.success', { reference: second }).then((r) => expect(r.status).toBe(200));
-      expect((await svc.list('paid')).find((x) => x.id === w.id)).toMatchObject({ status: 'paid', reference: second, amount: '₦15,000.00' });
-      expect((await creditsOf('chidi'))!.cashable).toBe(before.cashable + 20 - 10);
+      expect((await svc.list('paid')).find((x) => x.id === w.id)).toMatchObject({ status: 'paid', reference: second, amount: '₦14,250.00' });
+      // The 20 bought by bank transfer wait 7 days before they can be withdrawn.
+      expect((await creditsOf('chidi'))!.cashable).toBe(before.cashable - 10);
+
+      // The bank sends a paid transfer back: the withdrawal is reversed and the credits return, fee included.
+      transfers.get(second)!.status = 'reversed';
+      await hook('transfer.reversed', { reference: second }).then((r) => expect(r.status).toBe(200));
+      expect((await svc.list('reversed')).find((x) => x.id === w.id)).toMatchObject({ status: 'reversed' });
+      expect((await creditsOf('chidi'))!.cashable).toBe(before.cashable);
+
+      // The transfer in is charged back: its 20 credits are taken back once, open withdrawals are
+      // cancelled and the account is paused.
+      const open = await svc.request(people.chidi.id, bank.id, 5);
+      await hook('charge.dispute.create', { id: 1, transaction: { reference: 'DVA-1' } }).then((r) => expect(r.status).toBe(200));
+      await hook('charge.dispute.create', { id: 1, transaction: { reference: 'DVA-1' } }).then((r) => expect(r.status).toBe(200));
+      expect((await creditsOf('chidi'))!.bought).toBe(before.bought);
+      expect((await svc.list('cancelled')).find((x) => x.id === open.id)).toBeTruthy();
+      await vi.waitFor(async () => expect((await data.query<{ status: string }[]>('SELECT status FROM users WHERE id = $1', [people.chidi.id]))[0].status).toBe('restricted'));
     } finally {
       spy.mockRestore();
       Object.assign(process.env, { PAYSTACK_DVA_ENABLED: 'false', PAYSTACK_TRANSFERS_ENABLED: 'false' });

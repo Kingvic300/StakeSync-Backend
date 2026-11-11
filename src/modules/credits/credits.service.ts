@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, type EntityManager, In, LessThan, Repository } from 'typeorm';
+import { DataSource, type EntityManager, In, LessThan, MoreThan, Repository } from 'typeorm';
 import { AppError } from '../../common/errors.js';
 import { Events, type CreditsLowEvent, type UserEvent } from '../../common/events.js';
 import { toUnits, toUsd } from '../../common/money.js';
@@ -25,7 +25,41 @@ export const CREDIT_LABEL: Record<CreditKind, string> = {
   grant: 'Credits granted',
   cashout: 'Withdrawal',
   cashout_back: 'Withdrawal returned',
+  chargeback: 'Payment reversed',
 };
+
+/**
+ * Bought credits wait before they can be withdrawn, in case the payment is pulled back: card
+ * payments can be charged back for weeks, bank transfers recalled for days. Crypto can't be reversed,
+ * so it has no hold. Held credits can still be staked; only withdrawing waits.
+ */
+export const CARD_HOLD_DAYS = 14;
+export const BANK_HOLD_DAYS = 7;
+const DAY_MS = 86_400_000;
+
+/** Days a purchase's credits are held, from its credit entry's ref. */
+export function holdDays(ref: string) {
+  if (ref.startsWith('paystack:')) return CARD_HOLD_DAYS;
+  if (ref.startsWith('deposit:paystack:') || ref.startsWith('deposit:rubies:')) return BANK_HOLD_DAYS;
+  return 0;
+}
+
+/**
+ * How much of `rows` (purchase entries) is still on hold at `now`, and when the last of it frees up.
+ * A purchase already taken back (`reversed` holds its ref) isn't held twice.
+ */
+export function heldCredits(rows: { ref: string; amount: bigint; createdAt: Date }[], reversed: Set<string>, now = Date.now()) {
+  let held = 0n;
+  let until: Date | null = null;
+  for (const r of rows) {
+    if (r.amount <= 0n || reversed.has(r.ref)) continue;
+    const release = r.createdAt.getTime() + holdDays(r.ref) * DAY_MS;
+    if (release <= now) continue;
+    held += r.amount;
+    if (!until || release > until.getTime()) until = new Date(release);
+  }
+  return { held, until };
+}
 
 /**
  * Credits, in two buckets that never mix (see CreditBucket). Welcome credits are play money: they
@@ -171,8 +205,23 @@ export class CreditsService {
    * challenges. Withdrawals already asked for have left it. Welcome credits never count.
    */
   async cashable(userId: string, manager: EntityManager = this.entries.manager) {
+    return (await this.withdrawable(userId, manager)).cashable;
+  }
+
+  /** Bought balance, the part of it still on hold, and what can be withdrawn now. */
+  async withdrawable(userId: string, manager: EntityManager = this.entries.manager) {
     const bought = await this.balance(userId, manager, 'bought');
-    return bought > 0n ? bought : 0n;
+    const { held, until } = await this.holds(userId, manager);
+    const free = bought - held;
+    return { bought, held: held < bought ? held : bought > 0n ? bought : 0n, heldUntil: held > 0n ? until : null, cashable: free > 0n ? free : 0n };
+  }
+
+  /** Recent card and bank purchases still inside their hold. */
+  async holds(userId: string, manager: EntityManager = this.entries.manager) {
+    const since = new Date(Date.now() - Math.max(CARD_HOLD_DAYS, BANK_HOLD_DAYS) * DAY_MS);
+    const rows = await manager.find(CreditEntry, { where: { userId, bucket: 'bought', kind: In(['purchase', 'chargeback']), createdAt: MoreThan(since) } });
+    const reversed = new Set(rows.filter((r) => r.kind === 'chargeback').map((r) => r.ref.replace(/^chargeback:/, '')));
+    return heldCredits(rows.filter((r) => r.kind === 'purchase'), reversed);
   }
 
   staked(ref: string) {

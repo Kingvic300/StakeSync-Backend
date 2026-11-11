@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { USDC } from '../../common/money.js';
-import { creditsFor, PaystackService, validSignature } from './paystack.service.js';
+import { creditsFor, eventReference, PaystackService, validSignature } from './paystack.service.js';
 
 describe('Paystack credit top-ups', () => {
   it('turns the amount paid into credits at the set price, rounding down', () => {
@@ -45,7 +45,9 @@ describe('Paystack settlement against the recorded purchase (audit H4, M1)', () 
     };
     const added: unknown[][] = [];
     const credits = { add: vi.fn(async (...a: unknown[]) => void added.push(a)) };
-    const m = { update: vi.fn(async (_e: unknown, where: { status: string }) => ({ affected: purchase.status === where.status ? ((purchase.status = 'paid'), 1) : 0 })) };
+    // `status` is a plain value or an In(...) operator.
+    const matches = (want: unknown) => (want && typeof want === 'object' && '_value' in want ? (want as { _value: string[] })._value.includes(purchase.status) : purchase.status === want);
+    const m = { update: vi.fn(async (_e: unknown, where: { status: unknown }) => ({ affected: matches(where.status) ? ((purchase.status = 'paid'), 1) : 0 })) };
     const data = { transaction: vi.fn(async (fn: (x: typeof m) => Promise<unknown>) => fn(m)) };
     const logs = { security: vi.fn() };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
@@ -112,6 +114,27 @@ describe('Paystack settlement against the recorded purchase (audit H4, M1)', () 
   });
 });
 
+describe('Paystack reconciliation', () => {
+  const env = { ...process.env };
+  afterEach(() => {
+    process.env = { ...env };
+    vi.restoreAllMocks();
+  });
+
+  it('expires a checkout that has kept failing for 48 hours, so it stops crowding the queue', async () => {
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test';
+    process.env.PAYSTACK_ENABLED = 'true';
+    const old = { id: 'p1', reference: 'ss_old1', createdAt: new Date(Date.now() - 49 * 3600_000) };
+    const recent = { id: 'p2', reference: 'ss_new1', createdAt: new Date(Date.now() - 3600_000) };
+    const purchases = { find: vi.fn(async () => [old, recent]), update: vi.fn(async () => ({ affected: 1 })) };
+    const s = new PaystackService({} as never, {} as never, {} as never, {} as never, {} as never, purchases as never);
+    vi.spyOn(s, 'settle').mockRejectedValue(new Error('down'));
+    await s.reconcile();
+    expect(purchases.update).toHaveBeenCalledTimes(1);
+    expect(purchases.update).toHaveBeenCalledWith({ id: 'p1', status: 'pending' }, expect.objectContaining({ status: 'expired' }));
+  });
+});
+
 describe('Card price follows the admin buy rate', () => {
   const env = { ...process.env };
   beforeEach(() => {
@@ -141,5 +164,146 @@ describe('Card price follows the admin buy rate', () => {
     process.env.PAYSTACK_CURRENCY = 'USD';
     process.env.CREDIT_PRICE = '1';
     expect(await service(1500).price()).toEqual({ currency: 'USD', perCredit: 1, minorPerCredit: 100n });
+  });
+});
+
+describe('Paystack chargebacks and refunds take the credits back', () => {
+  const env = { ...process.env };
+  beforeEach(() => {
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test';
+    process.env.PAYSTACK_ENABLED = 'true';
+  });
+  afterEach(() => {
+    process.env = { ...env };
+    vi.restoreAllMocks();
+  });
+
+  function setup(opts: { purchaseStatus?: string; deposit?: boolean } = {}) {
+    const purchase = opts.deposit ? null : { id: 'p1', userId: 'u1', reference: 'ss_ref123', currency: 'NGN', amountMinor: 1_600_000n, credits: 10n * USDC, status: opts.purchaseStatus ?? 'paid' };
+    const deposit = { userId: 'u2', provider: 'paystack', externalId: 'dva_ref1', credits: 5n * USDC };
+    const purchases = { findOneBy: vi.fn(async ({ reference }: { reference: string }) => (purchase && reference === purchase.reference ? purchase : null)) };
+    const entries = new Map<string, Record<string, unknown>>();
+    const updates: unknown[][] = [];
+    const m = {
+      query: vi.fn(async () => undefined),
+      update: vi.fn(async (...a: unknown[]) => (updates.push(a), { affected: 1 })),
+      createQueryBuilder: () => {
+        let row: Record<string, unknown> = {};
+        const qb = {
+          insert: () => qb,
+          into: () => qb,
+          values: (v: Record<string, unknown>) => ((row = v), qb),
+          orIgnore: () => qb,
+          execute: async () => {
+            if (entries.has(row.ref as string)) return { identifiers: [] };
+            entries.set(row.ref as string, row);
+            return { identifiers: [{ id: row.ref }] };
+          },
+        };
+        return qb;
+      },
+    };
+    const data = {
+      transaction: vi.fn(async (fn: (x: typeof m) => Promise<unknown>) => fn(m)),
+      getRepository: () => ({ findOneBy: vi.fn(async ({ externalId }: { externalId: string }) => (opts.deposit && externalId === deposit.externalId ? deposit : null)) }),
+    };
+    const logs = { security: vi.fn() };
+    const events = { emit: vi.fn(), emitAsync: vi.fn(async () => []) };
+    const notifications = { notify: vi.fn(async () => undefined) };
+    const s = new PaystackService({} as never, {} as never, logs as never, data as never, {} as never, purchases as never, events as never, undefined, undefined, undefined, notifications as never);
+    return { s, entries, updates, events, notifications, logs };
+  }
+
+  it('finds the transaction reference in charges, refunds and disputes', () => {
+    expect(eventReference({ reference: 'a' })).toBe('a');
+    expect(eventReference({ transaction_reference: 'b' })).toBe('b');
+    expect(eventReference({ transaction: { reference: 'c' } })).toBe('c');
+    expect(eventReference({})).toBeNull();
+    expect(eventReference(undefined)).toBeNull();
+  });
+
+  it('a chargeback removes the credits once, cancels withdrawals and pauses the account', async () => {
+    const { s, entries, updates, events, notifications } = setup();
+    await s.reverse('ss_ref123', 'disputed');
+    await s.reverse('ss_ref123', 'disputed');
+    expect([...entries.values()]).toEqual([expect.objectContaining({ userId: 'u1', kind: 'chargeback', bucket: 'bought', amount: -10n * USDC, ref: 'chargeback:paystack:ss_ref123' })]);
+    expect(updates[0][2]).toMatchObject({ status: 'disputed' });
+    expect(events.emitAsync).toHaveBeenCalledTimes(1);
+    expect(events.emitAsync).toHaveBeenCalledWith('paystack.reversal', { userId: 'u1', reference: 'ss_ref123', kind: 'disputed' });
+    expect(events.emit).toHaveBeenCalledWith('account.tampering', expect.objectContaining({ userId: 'u1', event: 'payment_reversed' }));
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refunded bank transfer into a member account number is taken back too', async () => {
+    const { s, entries } = setup({ deposit: true });
+    await s.reverse('dva_ref1', 'refunded');
+    expect(entries.get('chargeback:deposit:paystack:dva_ref1')).toMatchObject({ userId: 'u2', amount: -5n * USDC });
+  });
+
+  it('ignores references it never credited', async () => {
+    const unpaid = setup({ purchaseStatus: 'pending' });
+    await unpaid.s.reverse('ss_ref123', 'disputed');
+    await unpaid.s.reverse('ss_other', 'refunded');
+    expect(unpaid.entries.size).toBe(0);
+    expect(unpaid.events.emit).not.toHaveBeenCalled();
+  });
+
+  it('webhook: charge.dispute.create and refund.processed both reverse', async () => {
+    const signed = (body: object) => {
+      const raw = Buffer.from(JSON.stringify(body));
+      return [raw, createHmac('sha512', 'sk_test').update(raw).digest('hex')] as const;
+    };
+    const { s } = setup();
+    const reverse = vi.spyOn(s, 'reverse').mockResolvedValue(undefined);
+    await s.webhook(...signed({ event: 'charge.dispute.create', data: { id: 9, transaction: { reference: 'ss_ref123' } } }));
+    await s.webhook(...signed({ event: 'refund.processed', data: { transaction_reference: 'ss_ref123' } }));
+    expect(reverse.mock.calls).toEqual([
+      ['ss_ref123', 'disputed'],
+      ['ss_ref123', 'refunded'],
+    ]);
+  });
+});
+
+describe('Card checkout is refused when the naira rate is behind the market', () => {
+  const env = { ...process.env };
+  beforeEach(() => {
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test';
+    process.env.PAYSTACK_ENABLED = 'true';
+    process.env.PAYSTACK_CURRENCY = 'NGN';
+    process.env.CREDIT_PRICE = '1500';
+  });
+  afterEach(() => {
+    process.env = { ...env };
+    vi.restoreAllMocks();
+  });
+
+  const service = (market: number | null, status = 'active') => {
+    const users = { findOneBy: vi.fn(async () => ({ id: 'u1', email: 'a@b.co', emailVerifiedAt: new Date(), status })) };
+    const purchases = { create: (x: unknown) => x, save: vi.fn(async (x: unknown) => x), update: vi.fn() };
+    const fx = { market: vi.fn(async () => market), alert: vi.fn() };
+    const s = new PaystackService({} as never, { get: () => '' } as never, {} as never, {} as never, users as never, purchases as never, undefined, { rates: async () => ({ ngnPerCreditBuy: null }) } as never, fx as never);
+    return { s, purchases, fx };
+  };
+
+  it.each([
+    ['the buy rate is over 3% under market', 1600],
+    ['the feed has no fresh rate', null],
+  ])('when %s', async (_, market) => {
+    const { s, purchases, fx } = service(market);
+    await expect(s.start('u1', 10)).rejects.toMatchObject({ status: 503 });
+    expect(purchases.save).not.toHaveBeenCalled();
+    expect(fx.alert).toHaveBeenCalled();
+  });
+
+  it('for an account under review', async () => {
+    const { s, purchases } = service(1500, 'restricted');
+    await expect(s.start('u1', 10)).rejects.toMatchObject({ response: { code: 'account_restricted' } });
+    expect(purchases.save).not.toHaveBeenCalled();
+  });
+
+  it('but opens within 3% of market', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ status: true, data: { authorization_url: 'https://checkout', reference: 'x' } }));
+    const { s } = service(1530);
+    await expect(s.start('u1', 10)).resolves.toMatchObject({ authorizationUrl: 'https://checkout' });
   });
 });
