@@ -10,6 +10,7 @@ import { AppError, conflict, forbidden, notFound } from '../../common/errors.js'
 import { toUsd } from '../../common/money.js';
 import { AuditService } from '../../core/audit.service.js';
 import { StorageService } from '../../core/storage.service.js';
+import { WordFilterService } from '../../core/word-filter.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { currentPeriod } from '../challenges/schedule.js';
@@ -47,6 +48,7 @@ export class OrganizationsService {
     private readonly audit: AuditService,
     private readonly joinRequests: JoinRequestsService,
     config: ConfigService,
+    private readonly words: WordFilterService,
   ) {
     this.adminUrl = (config.get<string>('adminUrl') ?? '').replace(/\/$/, '');
     this.appUrl = (config.get<string>('appUrl') ?? process.env.APP_URL ?? '').replace(/\/$/, '');
@@ -411,6 +413,7 @@ export class OrganizationsService {
 
   async announce(userId: string, slug: string, body: string, challengeSlug?: string, pinned = false) {
     const { o } = await this.require(slug, userId, MODERATE);
+    await this.words.check(userId, body, `${o.name} announcements`);
     let challenge: Challenge | null = null;
     if (challengeSlug) {
       challenge = await this.challenges.findOneBy({ slug: challengeSlug, orgId: o.id });

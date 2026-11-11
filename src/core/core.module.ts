@@ -8,11 +8,12 @@ import { BlockedIpsController } from './security/blocked-ips.controller.js';
 import { IpBlocklistService } from './security/ip-blocklist.service.js';
 import { SettingsService } from './settings.service.js';
 import { StorageService } from './storage.service.js';
+import { WordFilterService } from './word-filter.service.js';
 
 @Global()
 @Module({
   controllers: [FilesController, BlockedIpsController],
-  providers: [AuditService, CacheService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService],
-  exports: [AuditService, CacheService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService],
+  providers: [AuditService, CacheService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService, WordFilterService],
+  exports: [AuditService, CacheService, CryptoService, SettingsService, StorageService, LogsService, IpBlocklistService, WordFilterService],
 })
 export class CoreModule {}

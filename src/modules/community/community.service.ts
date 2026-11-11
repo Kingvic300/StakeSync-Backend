@@ -6,23 +6,17 @@ import { AppError, conflict, forbidden, notFound } from '../../common/errors.js'
 import { Events, type MessageEvent, type ReportedEvent } from '../../common/events.js';
 import { openImage } from '../../common/images.js';
 import { AuditService } from '../../core/audit.service.js';
-import { LogsService } from '../../core/logs/logs.service.js';
-import { SettingsService } from '../../core/settings.service.js';
 import { StorageService } from '../../core/storage.service.js';
+import { WordFilterService } from '../../core/word-filter.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { person } from '../challenges/views.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { ChatMute, FeedItem, Message, Reaction, Report, type ReportThread } from './entities/community.entities.js';
-import { cleanWordList, findFlagged } from './flagged-words.js';
-
-/** Settings key for the admin's list of words not allowed in chats. */
-export const FLAGGED_WORDS = 'flagged_words';
 /** The most messages a report's chat snapshot keeps (the newest). */
 const THREAD_MAX = 3000;
-/** Blocked attempts by one person in a day that send them to the admin Reports queue. */
-const BLOCKED_REPORT_AT = 3;
+
 
 const EMOJI = new Set(['🔥', '❤️', '👏', '💪', '😂', '🎉', '👀', '🙏', '💯', '🚀']);
 /** Reports from this many people hide a message until a moderator looks. */
@@ -44,46 +38,21 @@ export class CommunityService {
     private readonly audit: AuditService,
     private readonly storage: StorageService,
     private readonly events: EventEmitter2,
-    private readonly settings: SettingsService,
-    private readonly logs: LogsService,
+    private readonly words: WordFilterService,
   ) {}
 
-  // ---------- flagged words ----------
+  // ---------- flagged words (shared with organization messages) ----------
 
-  async flaggedWords() {
-    return (await this.settings.get<string[] | undefined>(FLAGGED_WORDS)) ?? [];
+  flaggedWords() {
+    return this.words.words();
   }
 
-  async setFlaggedWords(adminId: string, words: string[], reason: string) {
-    const list = cleanWordList(words);
-    await this.settings.set(FLAGGED_WORDS, list, adminId);
-    await this.audit.log(adminId, 'Changed flagged chat words', 'Flagged words', reason, { count: list.length });
-    return list;
+  setFlaggedWords(adminId: string, words: string[], reason: string) {
+    return this.words.setWords(adminId, words, reason);
   }
 
-  private blocked = new Map<string, number[]>();
-
-  /**
-   * Refuses a message containing a flagged word. Someone who keeps trying (3 blocked messages in a
-   * day) is sent to the admin Reports queue with what they tried to post.
-   */
-  private async checkWords(userId: string, challengeId: string, body: string) {
-    if (!body.trim()) return;
-    const hit = findFlagged(body, await this.flaggedWords());
-    if (!hit) return;
-    const now = Date.now();
-    const recent = [...(this.blocked.get(userId) ?? []).filter((t) => now - t < 86_400_000), now];
-    this.blocked.set(userId, recent);
-    this.logs.security('chat_flagged_word', 'Chat message refused for a flagged word', { userId }, { challengeId, word: hit }, 'warn');
-    if (recent.length >= BLOCKED_REPORT_AT) {
-      await this.reports
-        .createQueryBuilder()
-        .insert()
-        .values({ kind: 'account', targetId: userId, subjectUserId: userId, challengeId, reporterId: userId, reason: 'Flagged words', detail: `Tried ${recent.length} times in a day to post flagged words. Latest: ${body.slice(0, 800)}` })
-        .orIgnore()
-        .execute();
-    }
-    throw new AppError('message_blocked', 'That message has words that aren’t allowed in Stake-Sync chats. Please rephrase it.', HttpStatus.UNPROCESSABLE_ENTITY);
+  private checkWords(userId: string, challengeId: string, body: string) {
+    return this.words.check(userId, body, 'a challenge chat', challengeId);
   }
 
   /** The whole chat of a challenge as it is now, newest kept if it's very long. */

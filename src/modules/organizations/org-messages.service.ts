@@ -5,6 +5,7 @@ import { In, LessThan, Repository } from 'typeorm';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { person } from '../challenges/views.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { WordFilterService } from '../../core/word-filter.service.js';
 import { User } from '../users/entities/user.entities.js';
 import { OrgMember, OrgThread, OrgThreadMessage, Organization, type OrgRole } from './entities/organization.entities.js';
 
@@ -28,6 +29,7 @@ export class OrgMessagesService {
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly notifications: NotificationsService,
     private readonly events: EventEmitter2,
+    private readonly words: WordFilterService,
   ) {}
 
   private async org(slug: string) {
@@ -174,6 +176,7 @@ export class OrgMessagesService {
   private async add(t: OrgThread, o: Organization, authorId: string, fromTeam: boolean, raw: string) {
     const body = raw.trim();
     if (!body) throw new AppError('empty_message', 'Write a message first.', HttpStatus.BAD_REQUEST);
+    await this.words.check(authorId, body, `${o.name} messages`);
     // Read state before this message: the other side gets a notification only if they were caught up,
     // so a run of messages buzzes once, not once per message.
     const otherReadAt = fromTeam ? t.memberReadAt : t.teamReadAt;
