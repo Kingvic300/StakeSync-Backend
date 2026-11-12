@@ -31,7 +31,7 @@ import { livePostPlatforms } from '../verification/clients/posts.js';
 import { healthEnabled } from '../../common/providers.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
 import { currentPeriod } from './schedule.js';
-import { challengeView, defaultUnit, person, requirementText } from './views.js';
+import { challengeView, defaultUnit, person, requirementText, stakeLost } from './views.js';
 import { plural } from '../../common/plural.js';
 
 const DAY = 86_400;
@@ -434,14 +434,29 @@ export class ChallengesService {
       this.users.findBy({ id: In([...new Set(list.map((c) => c.creatorId))]) }),
       orgIds.length ? this.orgs.findBy({ id: In(orgIds) }) : [],
     ]);
-    return list.map((c) =>
-      challengeView(
+    // Finished challenges carry how many people won and lost, counted in one query.
+    const endedIds = list.filter((c) => c.status === 'ended').map((c) => c.id);
+    const tallies = endedIds.length
+      ? await this.participants
+          .createQueryBuilder('p')
+          .select('p.challenge_id', 'id')
+          .addSelect("COUNT(*) FILTER (WHERE p.status = 'completed')", 'won')
+          .addSelect("COUNT(*) FILTER (WHERE p.status = 'failed')", 'lost')
+          .where('p.challenge_id IN (:...ids)', { ids: endedIds })
+          .groupBy('p.challenge_id')
+          .getRawMany<{ id: string; won: string; lost: string }>()
+      : [];
+    return list.map((c) => {
+      const view = challengeView(
         c,
         users.find((u) => u.id === c.creatorId)!,
         orgs.find((o) => o.id === c.orgId) ?? null,
         { showInvite: c.privacy === 'public' },
-      ),
-    );
+      );
+      if (c.status !== 'ended') return view;
+      const t = tallies.find((r) => r.id === c.id);
+      return { ...view, results: { won: Number(t?.won ?? 0), lost: Number(t?.lost ?? 0) } };
+    });
   }
 
   async detail(slug: string, viewerId?: string, code?: string) {
@@ -733,16 +748,19 @@ export class ChallengesService {
     const rows = await this.participants
       .createQueryBuilder('p')
       .innerJoin(User, 'u', 'u.id = p.user_id')
-      .select(['p.user_id AS user_id', 'p.verified_count AS verified', 'p.missed_count AS missed', 'p.progress AS progress', 'p.rank AS rank', 'p.previous_rank AS previous'])
+      .select(['p.user_id AS user_id', 'p.status AS status', 'p.verified_count AS verified', 'p.missed_count AS missed', 'p.progress AS progress', 'p.rank AS rank', 'p.previous_rank AS previous'])
+      .addSelect(['p.stake AS stake', 'p.penalty AS penalty', 'p.claimable AS claimable', 'p.left_at AS left_at', 'p.settled AS settled', 'p.completed AS done'])
       .addSelect(['u.name AS name', 'u.handle AS handle', 'u.hue AS hue', 'u.avatar_url AS avatar', "u.privacy->>'showOnLeaderboards' AS visible"])
       .where("p.challenge_id = :id AND p.status IN ('active', 'completed', 'failed')", { id: c.id })
       .orderBy(c.mode === 'days' ? 'p.verified_count' : 'p.progress', 'DESC')
       .addOrderBy('p.missed_count', 'ASC')
       .addOrderBy('p.activated_at', 'ASC')
       .limit(500)
-      .getRawMany<{ user_id: string; verified: number; missed: number; progress: number; name: string; handle: string; hue: number; avatar: string | null; visible: string | null; previous: number | null }>();
+      .getRawMany<{ user_id: string; verified: number; missed: number; progress: number; name: string; handle: string; hue: number; avatar: string | null; visible: string | null; previous: number | null; status: string; stake: string; penalty: string; claimable: string; left_at: Date | null; settled: boolean; done: boolean | null }>();
+    const ended = c.status === 'ended';
     return rows.map((r, i) => {
       const you = r.user_id === viewerId;
+      const outcome = ended ? (r.status === 'completed' ? 'won' : r.status === 'failed' ? 'lost' : undefined) : undefined;
       const hidden = r.visible === 'false' && !you;
       return {
         rank: i + 1,
@@ -750,9 +768,21 @@ export class ChallengesService {
         completed: c.mode === 'days' ? Number(r.verified) : Number(r.progress),
         consistency: Number(r.verified) + Number(r.missed) ? Math.round((Number(r.verified) / (Number(r.verified) + Number(r.missed))) * 100) : 100,
         movement: r.previous ? r.previous - (i + 1) : 0,
+        // Once the challenge has paid out: who made it and who didn't.
+        outcome,
+        // What they came away with: winnings over their stake, or what they lost of it.
+        amount: outcome ? toUsd(this.netResult(c, r, outcome)) : undefined,
         you: you || undefined,
       };
     });
+  }
+
+  /** Net result of a settled place: a winner's reward less penalties, a loser's lost stake as a negative. */
+  private netResult(c: Challenge, r: { stake: string; penalty: string; claimable: string; left_at: Date | null; settled: boolean; done: boolean | null; missed: number }, outcome: 'won' | 'lost') {
+    const p = { stake: BigInt(r.stake), claimable: BigInt(r.claimable), leftAt: r.left_at, settled: r.settled, completed: r.done, missedCount: Number(r.missed) };
+    if (outcome === 'lost') return -stakeLost(c, p);
+    // Credit and 1-on-1 payouts are recorded; otherwise it's the finisher's share less their penalties.
+    return p.claimable > 0n ? p.claimable - p.stake : (c.rewardPerFinisher ?? 0n) - BigInt(r.penalty);
   }
 
   async participantsFor(slug: string, userId: string) {
