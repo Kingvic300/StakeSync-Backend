@@ -180,9 +180,9 @@ export class AdminWithdrawalsController {
 
   @Admin('view_finance')
   @Get()
-  list(@Query('status') status?: string) {
+  list(@Query('status') status?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
     const s = (STATUSES as readonly string[]).includes(status ?? '') ? (status as WithdrawalStatus | 'open' | 'all') : 'open';
-    return this.withdrawals.list(s);
+    return this.withdrawals.list(s, { cursor, limit });
   }
 
   @Admin('view_finance')
@@ -301,8 +301,8 @@ export class AdminRefundCasesController {
 
   @Admin('view_finance')
   @Get()
-  list(@Query('status') status?: string) {
-    return this.cases.list(status === 'resolved' || status === 'all' ? status : 'open');
+  list(@Query('status') status?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.cases.list(status === 'resolved' || status === 'all' ? status : 'open', { cursor, limit });
   }
 
   @Admin('manage_payouts')

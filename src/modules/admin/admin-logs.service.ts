@@ -5,6 +5,7 @@ import { notFound } from '../../common/errors.js';
 import { AuditService } from '../../core/audit.service.js';
 import { ErrorGroup, ServerLog } from '../../core/logs/log.entities.js';
 import { User } from '../users/entities/user.entities.js';
+import { keysetPage } from '../../common/cursor.js';
 
 export interface LogQuery {
   kind?: string;
@@ -137,11 +138,12 @@ export class AdminLogsService {
 
   // ---------- grouped errors ----------
 
-  async errorGroups(status?: string, q?: string) {
-    const qb = this.groups.createQueryBuilder('g').orderBy('g.last_seen', 'DESC').take(300);
+  async errorGroups(status?: string, q?: string, opts: { cursor?: string; limit?: unknown; id?: string } = {}) {
+    const qb = this.groups.createQueryBuilder('g').where('TRUE');
+    if (opts.id) qb.andWhere('g.id = :gid', { gid: opts.id });
     if (status === 'open' || status === 'resolved') qb.andWhere('g.status = :status', { status });
     if (q) qb.andWhere('(g.message ILIKE :t OR g.context ILIKE :t OR g."where" ILIKE :t)', { t: `%${q.replace(/[%_\\]/g, '')}%` });
-    const rows = await qb.getMany();
+    const { rows, next } = await keysetPage(qb, { key: 'g.last_seen', id: 'g.id', ...opts });
     const affected: { gid: string; users: number; last24: number }[] = rows.length
       ? await this.logs.query(
           `SELECT error_group_id AS gid, COUNT(DISTINCT user_id)::int AS users, COUNT(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS last24
@@ -150,7 +152,7 @@ export class AdminLogsService {
         )
       : [];
     const resolvers = await this.people(rows.map((r) => r.resolvedById));
-    return rows.map((g) => {
+    const items = rows.map((g) => {
       const a = affected.find((x) => x.gid === g.id);
       return {
         id: g.id,
@@ -168,6 +170,7 @@ export class AdminLogsService {
         resolution: g.resolution,
       };
     });
+    return { items, next };
   }
 
   async errorGroup(id: string) {
@@ -176,7 +179,7 @@ export class AdminLogsService {
     const occurrences = await this.logs.find({ where: { errorGroupId: id }, order: { createdAt: 'DESC' }, take: 50 });
     const people = await this.people(occurrences.map((o) => o.userId));
     return {
-      ...(await this.errorGroups(undefined, undefined)).find((x) => x.id === id),
+      ...(await this.errorGroups(undefined, undefined, { id })).items[0],
       stack: g.sampleStack,
       lastRequestId: g.lastRequestId,
       occurrences: occurrences.map((o) => this.view(o, people)),

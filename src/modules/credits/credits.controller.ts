@@ -93,9 +93,9 @@ export class AdminCreditRequestsController {
 
   @Admin()
   @Get()
-  list(@Query('status') status?: string) {
+  list(@Query('status') status?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
     const s = status === 'approved' || status === 'declined' || status === 'all' ? status : 'pending';
-    return this.requests.list(s);
+    return this.requests.list(s, { cursor, limit });
   }
 
   @Admin('grant_credits')

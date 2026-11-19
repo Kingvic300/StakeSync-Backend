@@ -22,6 +22,7 @@ import { SponsorContribution } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { Verification } from '../verification/entities/verification.entities.js';
 import { Announcement, OrgMember, Organization, type OrgKind, type OrgPlan, type OrgRole } from './entities/organization.entities.js';
+import { keysetPage } from '../../common/cursor.js';
 
 const MANAGE: OrgRole[] = ['Owner', 'Admin'];
 const MODERATE: OrgRole[] = ['Owner', 'Admin', 'Moderator'];
@@ -489,9 +490,9 @@ export class OrganizationsService {
 
   // ---------- Stake-Sync admin ----------
 
-  async adminList() {
-    const os = await this.orgs.find({ order: { createdAt: 'DESC' } });
-    return Promise.all(
+  async adminList(opts: { cursor?: string; limit?: unknown } = {}) {
+    const { rows: os, next } = await keysetPage(this.orgs.createQueryBuilder('o').where('TRUE'), { key: 'o.created_at', id: 'o.id', ...opts });
+    const items = await Promise.all(
       os.map(async (o) => {
         // Viewed as an owner so private and members-only challenges count too.
         const v = await this.view(o, undefined, 'Owner');
@@ -512,6 +513,7 @@ export class OrganizationsService {
         };
       }),
     );
+    return { items, next };
   }
 
   /** Everything an admin needs to judge or support an organization, in one read. */

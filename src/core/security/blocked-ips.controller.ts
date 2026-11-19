@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { IsInt, IsIP, IsOptional, IsString, Length, Max, Min } from 'class-validator';
 import { Admin, CurrentUser, type AuthUser } from '../../common/auth.js';
 import { IpBlocklistService } from './ip-blocklist.service.js';
@@ -31,8 +31,8 @@ export class BlockedIpsController {
 
   @Admin('view_logs')
   @Get()
-  list() {
-    return this.blocklist.list();
+  list(@Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.blocklist.list({ cursor, limit });
   }
 
   @Admin('restrict_accounts')

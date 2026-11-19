@@ -10,6 +10,7 @@ import { CreditEntry, CreditRequest, type CreditRequestStatus } from '../payment
 import { RiskService } from '../risk/risk.service.js';
 import { User } from '../users/entities/user.entities.js';
 import { CreditsService } from './credits.service.js';
+import { keysetPage } from '../../common/cursor.js';
 
 /** The amounts a member can ask for, in dollars. */
 export const REQUEST_AMOUNTS = [25, 50, 100] as const;
@@ -87,17 +88,15 @@ export class CreditRequestsService {
 
   // ---------- admins ----------
 
-  async list(status: CreditRequestStatus | 'all' = 'pending') {
-    const rows = await this.requests.find({
-      where: status === 'all' ? {} : { status },
-      order: { createdAt: status === 'pending' ? 'ASC' : 'DESC' },
-      take: 200,
-    });
+  async list(status: CreditRequestStatus | 'all' = 'pending', opts: { cursor?: string; limit?: unknown } = {}) {
+    const q = this.requests.createQueryBuilder('r').where('TRUE');
+    if (status !== 'all') q.andWhere('r.status = :status', { status });
+    const { rows, next } = await keysetPage(q, { key: 'r.created_at', id: 'r.id', dir: status === 'pending' ? 'ASC' : 'DESC', ...opts });
     const ids = [...new Set(rows.flatMap((r) => [r.userId, r.decidedById].filter((x): x is string => Boolean(x))))];
     const users = ids.length ? await this.users.findBy({ id: In(ids) }) : [];
     const byId = new Map(users.map((u) => [u.id, u]));
     const since = new Date(Date.now() - 90 * DAY);
-    return Promise.all(
+    const items = await Promise.all(
       rows.map(async (r) => {
         const u = byId.get(r.userId);
         const [balance, risk, grants, asked] = await Promise.all([
@@ -122,6 +121,7 @@ export class CreditRequestsService {
         };
       }),
     );
+    return { items, next };
   }
 
   async pendingCount() {

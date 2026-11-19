@@ -20,7 +20,7 @@ import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, User } from '../users/entities/user.entities.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
 import { sha256Hex } from '../../common/crypto.js';
-import { decodeCursor, encodeCursor, pageLimit } from '../../common/cursor.js';
+import { keysetPage } from '../../common/cursor.js';
 import { fetchPost, hasTag, saysDay } from './clients/posts.js';
 import { videoRecordedAt, videoType } from './video-meta.js';
 import { photoMetadataFlags, reviewAgainstRules, summarize, type AutoReview as AutoReviewView, type ImageFacts } from './auto-review.js';
@@ -756,9 +756,11 @@ export class ProofsService {
 
   // ---------- review (admin) ----------
 
-  async queue() {
-    const rows = await this.proofs.find({ where: { status: 'pending_review' }, order: { createdAt: 'ASC' }, take: 200 });
-    if (!rows.length) return [];
+  async queue(opts: { cursor?: string; limit?: unknown; flagged?: boolean } = {}) {
+    const q = this.proofs.createQueryBuilder('p').where("p.status = 'pending_review'");
+    if (opts.flagged) q.andWhere('cardinality(p.flags) > 0');
+    const { rows, next } = await keysetPage(q, { key: 'p.created_at', id: 'p.id', dir: 'ASC', cursor: opts.cursor, limit: opts.limit });
+    if (!rows.length) return { items: [], next: null };
     const [users, challenges] = await Promise.all([
       this.users.find({ where: { id: In([...new Set(rows.map((r) => r.userId))]) }, select: { id: true, name: true, handle: true, hue: true, avatarUrl: true } }),
       this.challenges.findBy({ id: In([...new Set(rows.map((r) => r.challengeId))]) }),
@@ -766,7 +768,7 @@ export class ProofsService {
     const userById = new Map(users.map((u) => [u.id, u]));
     const challengeById = new Map(challenges.map((c) => [c.id, c]));
     const now = Date.now();
-    return rows
+    const items = rows
       .map((r) => {
         const u = userById.get(r.userId)!;
         const c = challengeById.get(r.challengeId);
@@ -781,6 +783,7 @@ export class ProofsService {
         };
       })
       .sort((a, b) => Number(b.escalated) - Number(a.escalated));
+    return { items, next };
   }
 
   /**
@@ -808,9 +811,6 @@ export class ProofsService {
 
   /** Decided proofs, newest decision first, one page at a time. Filters: outcome and member handle. */
   async history(opts: { status?: string; user?: string; cursor?: string; limit?: unknown } = {}) {
-    const limit = pageLimit(opts.limit);
-    const cursor = decodeCursor(opts.cursor);
-    const decided = 'COALESCE(p.reviewed_at, p.created_at)';
     const q = this.proofs.createQueryBuilder('p').where("p.status <> 'pending_review'");
     if (opts.status && ['approved', 'rejected', 'auto_approved'].includes(opts.status)) q.andWhere('p.status = :status', { status: opts.status });
     if (opts.user) {
@@ -818,9 +818,7 @@ export class ProofsService {
       if (!u) return { items: [], next: null };
       q.andWhere('p.user_id = :uid', { uid: u.id });
     }
-    if (cursor) q.andWhere(`(${decided}, p.id) < (:at, :id)`, { at: cursor.at, id: cursor.id });
-    const rows = await q.orderBy(decided, 'DESC').addOrderBy('p.id', 'DESC').limit(limit + 1).getMany();
-    const page = rows.slice(0, limit);
+    const { rows: page, next } = await keysetPage(q, { key: 'COALESCE(p.reviewed_at, p.created_at)', id: 'p.id', cursor: opts.cursor, limit: opts.limit, fallback: 25 });
     const people = [...new Set(page.flatMap((r) => [r.userId, r.reviewedById].filter((x): x is string => Boolean(x))))];
     const [users, challenges] = await Promise.all([
       people.length ? this.users.find({ where: { id: In(people) }, select: { id: true, name: true, handle: true, hue: true, avatarUrl: true } }) : [],
@@ -828,7 +826,6 @@ export class ProofsService {
     ]);
     const userById = new Map(users.map((u) => [u.id, u]));
     const challengeById = new Map(challenges.map((c) => [c.id, c]));
-    const last = page[page.length - 1];
     return {
       items: page.map((r) => {
         const u = userById.get(r.userId);
@@ -842,7 +839,7 @@ export class ProofsService {
           reviewer: by ? { name: by.name, handle: by.handle } : null,
         };
       }),
-      next: rows.length > limit && last ? encodeCursor(last.reviewedAt ?? last.createdAt, last.id) : null,
+      next,
     };
   }
 

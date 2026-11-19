@@ -15,7 +15,7 @@ import { ChallengesService } from '../challenges/challenges.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
-import { decodeCursor, encodeCursor, pageLimit } from '../../common/cursor.js';
+import { keysetPage } from '../../common/cursor.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { chainFailure } from '../payments/solana/chain-errors.js';
 import { EscrowChain } from '../payments/chain/escrow-chain.js';
@@ -206,20 +206,27 @@ export class DisputesService {
 
   // ---------- moderators ----------
 
-  async queue(status?: string) {
-    const rows = await this.disputes.find({ where: status ? { status: status as DisputeStatus } : {}, order: { dueAt: 'ASC' }, take: 300 });
+  async queue(status?: string, opts: { cursor?: string; limit?: unknown } = {}) {
+    const groups: Record<string, DisputeStatus[]> = { open: ['new', 'in_review'], waiting: ['waiting_on_user'], decided: ['approved', 'failure_confirmed'], all: ['new', 'in_review', 'waiting_on_user'] };
+    const statuses = groups[status ?? 'all'] ?? (status ? [status as DisputeStatus] : groups.all);
+    const decided = statuses.every((x) => x === 'approved' || x === 'failure_confirmed');
+    // Disputes on on-chain challenges show once their hold is confirmed.
+    const q = this.disputes
+      .createQueryBuilder('d')
+      .innerJoin(Challenge, 'ch', 'ch.id = d.challenge_id')
+      .where('d.status IN (:...statuses)', { statuses })
+      .andWhere("(NOT ch.on_chain OR d.chain_open_status = 'confirmed')");
+    const { rows, next } = await keysetPage(q, decided ? { key: 'COALESCE(d.decided_at, d.updated_at)', id: 'd.id', dir: 'DESC', ...opts } : { key: 'd.due_at', id: 'd.id', dir: 'ASC', ...opts });
     const cs = rows.length ? await this.challenges.findBy({ id: In([...new Set(rows.map((r) => r.challengeId))]) }) : [];
     const users = rows.length ? await this.users.findBy({ id: In([...new Set(rows.map((r) => r.userId))]) }) : [];
-    return rows
+    const items = rows
       .filter((d) => this.visibleToModerators(d, cs.find((c) => c.id === d.challengeId)!))
       .map((d) => this.adminView(d, cs.find((c) => c.id === d.challengeId)!, users.find((u) => u.id === d.userId)!));
+    return { items, next };
   }
 
   /** Decided disputes, newest decision first, one page at a time. Filters: outcome and member handle. */
   async history(opts: { status?: string; user?: string; cursor?: string; limit?: unknown } = {}) {
-    const limit = pageLimit(opts.limit);
-    const cursor = decodeCursor(opts.cursor);
-    const decided = 'COALESCE(d.decided_at, d.updated_at)';
     const q = this.disputes.createQueryBuilder('d').where("d.status IN ('approved', 'failure_confirmed')");
     if (opts.status === 'approved' || opts.status === 'failure_confirmed') q.andWhere('d.status = :status', { status: opts.status });
     if (opts.user) {
@@ -227,15 +234,12 @@ export class DisputesService {
       if (!u) return { items: [], next: null };
       q.andWhere('d.user_id = :uid', { uid: u.id });
     }
-    if (cursor) q.andWhere(`(${decided}, d.id) < (:at, :id)`, { at: cursor.at, id: cursor.id });
-    const rows = await q.orderBy(decided, 'DESC').addOrderBy('d.id', 'DESC').limit(limit + 1).getMany();
-    const page = rows.slice(0, limit);
+    const { rows: page, next } = await keysetPage(q, { key: 'COALESCE(d.decided_at, d.updated_at)', id: 'd.id', cursor: opts.cursor, limit: opts.limit, fallback: 25 });
     const people = [...new Set(page.flatMap((r) => [r.userId, r.decidedById].filter((x): x is string => Boolean(x))))];
     const [cs, users] = await Promise.all([
       page.length ? this.challenges.findBy({ id: In([...new Set(page.map((r) => r.challengeId))]) }) : [],
       people.length ? this.users.findBy({ id: In(people) }) : [],
     ]);
-    const last = page[page.length - 1];
     return {
       items: page
         .map((d) => ({ d, c: cs.find((c) => c.id === d.challengeId), u: users.find((u) => u.id === d.userId) }))
@@ -244,7 +248,7 @@ export class DisputesService {
           const by = d.decidedById ? users.find((x) => x.id === d.decidedById) : null;
           return { ...this.adminView(d, c, u), decidedAt: (d.decidedAt ?? d.updatedAt).toISOString(), decisionReason: d.decisionReason, decidedBy: by ? { name: by.name, handle: by.handle } : null };
         }),
-      next: rows.length > limit && last ? encodeCursor(last.decidedAt ?? last.updatedAt, last.id) : null,
+      next,
     };
   }
 

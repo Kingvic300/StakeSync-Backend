@@ -19,6 +19,7 @@ import { FxService, sellRateProblem } from './fx.service.js';
 import { PAYSTACK_REVERSAL, PAYSTACK_TRANSFER, paystackEnabled, PaystackService, paystackTransfersEnabled, type ReversalEvent, upstreamStatus } from './paystack.service.js';
 import { RubiesService, rubiesEnabled } from './rubies.service.js';
 import { plural } from '../../common/plural.js';
+import { keysetPage } from '../../common/cursor.js';
 
 /**
  * USDC payouts go out on Stellar, from the treasury, sent by the team like bank payouts. They're on
@@ -422,16 +423,17 @@ export class WithdrawalsService {
     }
   }
 
-  async list(status: WithdrawalStatus | 'open' | 'all') {
-    const where = status === 'all' ? {} : status === 'open' ? { status: In(['requested', 'approved', 'sending']) } : { status };
-    const rows = await this.withdrawals.find({ where, order: { createdAt: status === 'open' ? 'ASC' : 'DESC' }, take: 200 });
+  async list(status: WithdrawalStatus | 'open' | 'all', opts: { cursor?: string; limit?: unknown } = {}) {
+    const q = this.withdrawals.createQueryBuilder('w').where('TRUE');
+    if (status !== 'all') q.andWhere('w.status IN (:...statuses)', { statuses: status === 'open' ? ['requested', 'approved', 'sending'] : [status] });
+    const { rows, next } = await keysetPage(q, { key: 'w.created_at', id: 'w.id', dir: status === 'open' ? 'ASC' : 'DESC', ...opts });
     const ids = [...new Set(rows.flatMap((r) => [r.userId, ...r.approvals, ...(r.decidedById ? [r.decidedById] : [])]))];
     const users = ids.length ? await this.users.findBy({ id: In(ids) }) : [];
     const byId = new Map(users.map((u) => [u.id, u]));
     const limits = await this.settings.withdrawalLimits();
     const accounts = rows.length ? await this.accounts.findBy({ id: In([...new Set(rows.map((r) => r.accountId))]) }) : [];
     const accountById = new Map(accounts.map((a) => [a.id, a]));
-    return Promise.all(
+    const items = await Promise.all(
       rows.map(async (w) => {
         const u = byId.get(w.userId);
         const a = accountById.get(w.accountId);
@@ -454,6 +456,7 @@ export class WithdrawalsService {
         };
       }),
     );
+    return { items, next };
   }
 
   /** Adds this admin's approval. The request is approved once it has as many as it needs. */

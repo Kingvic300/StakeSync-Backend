@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
-import { IsBoolean, IsIn, IsOptional, IsString, Length } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { Admin, CurrentUser, type AuthUser } from '../../common/auth.js';
 import { AccountFlagsService } from './account-flags.service.js';
 import type { AppealStatus } from './entities/risk.entities.js';
@@ -14,6 +14,16 @@ class AppealQueryDto {
   @IsOptional()
   @IsIn(['pending', 'approved', 'denied'])
   status?: AppealStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  cursor?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4)
+  limit?: string;
 }
 
 class AppealDecisionDto {
@@ -43,7 +53,7 @@ export class AppealsController {
   @Admin('restrict_accounts')
   @Get('admin/appeals')
   list(@Query() q: AppealQueryDto) {
-    return this.flags.list(q.status);
+    return this.flags.list(q.status, { cursor: q.cursor, limit: q.limit });
   }
 
   @Admin('restrict_accounts')

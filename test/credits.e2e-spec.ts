@@ -452,7 +452,7 @@ run('Welcome credits (e2e)', () => {
     expect((await creditsOf('host'))!.balance).toBe(start + 25);
     const history = (await request(http).get('/api/payments/history').set(as('host')).expect(200)).body;
     expect([history[0].kind, history[0].amount]).toEqual(['Credits granted', 25]);
-    const queue = await svc.list('approved');
+    const queue = (await svc.list('approved')).items;
     expect(queue.find((r) => r.id === first.id)).toMatchObject({ granted: 25, balance: start + 25, requestsTotal: 1 });
 
     // A decline adds nothing; the third request of the month is the last.
@@ -592,7 +592,7 @@ run('Welcome credits (e2e)', () => {
     expect((await request(http).post('/api/withdrawals').set(as('chidi')).send({ accountId: usdc.id, amount: 6 }).expect(400)).body.code).toBe('daily_limit');
     await settings.set('withdrawal_limits', { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 200, cooldownHours: 24 });
 
-    const queue = await svc.list('all');
+    const queue = (await svc.list('all')).items;
     expect(queue.find((w) => w.id === naira.id)).toMatchObject({ status: 'paid', reference: 'sig-e2e-1', approvedBy: [expect.any(String)] });
     // Switched back off: a saved USDC account can't be used.
     process.env.USDC_PAYOUTS_ENABLED = 'false';
@@ -736,20 +736,20 @@ run('Welcome credits (e2e)', () => {
       expect(transfers.get(first)).toEqual({ status: 'pending', amount: 1_425_000 });
       transfers.get(first)!.status = 'failed';
       await hook('transfer.failed', { reference: first }).then((r) => expect(r.status).toBe(200));
-      expect((await svc.list('approved')).find((x) => x.id === w.id)).toMatchObject({ status: 'approved', reference: null });
+      expect((await svc.list('approved')).items.find((x) => x.id === w.id)).toMatchObject({ status: 'approved', reference: null });
 
       expect(await svc.send(people.host.id, w.id)).toEqual({ status: 'sending' });
       const second = transferReference(w.id, 2);
       transfers.get(second)!.status = 'success';
       await hook('transfer.success', { reference: second }).then((r) => expect(r.status).toBe(200));
-      expect((await svc.list('paid')).find((x) => x.id === w.id)).toMatchObject({ status: 'paid', reference: second, amount: '₦14,250.00' });
+      expect((await svc.list('paid')).items.find((x) => x.id === w.id)).toMatchObject({ status: 'paid', reference: second, amount: '₦14,250.00' });
       // The 20 bought by bank transfer wait 7 days before they can be withdrawn.
       expect((await creditsOf('chidi'))!.cashable).toBe(before.cashable - 10);
 
       // The bank sends a paid transfer back: the withdrawal is reversed and the credits return, fee included.
       transfers.get(second)!.status = 'reversed';
       await hook('transfer.reversed', { reference: second }).then((r) => expect(r.status).toBe(200));
-      expect((await svc.list('reversed')).find((x) => x.id === w.id)).toMatchObject({ status: 'reversed' });
+      expect((await svc.list('reversed')).items.find((x) => x.id === w.id)).toMatchObject({ status: 'reversed' });
       expect((await creditsOf('chidi'))!.cashable).toBe(before.cashable);
 
       // The transfer in is charged back: its 20 credits are taken back once, open withdrawals are
@@ -758,7 +758,7 @@ run('Welcome credits (e2e)', () => {
       await hook('charge.dispute.create', { id: 1, transaction: { reference: 'DVA-1' } }).then((r) => expect(r.status).toBe(200));
       await hook('charge.dispute.create', { id: 1, transaction: { reference: 'DVA-1' } }).then((r) => expect(r.status).toBe(200));
       expect((await creditsOf('chidi'))!.bought).toBe(before.bought);
-      expect((await svc.list('cancelled')).find((x) => x.id === open.id)).toBeTruthy();
+      expect((await svc.list('cancelled')).items.find((x) => x.id === open.id)).toBeTruthy();
       await vi.waitFor(async () => expect((await data.query<{ status: string }[]>('SELECT status FROM users WHERE id = $1', [people.chidi.id]))[0].status).toBe('restricted'));
     } finally {
       spy.mockRestore();

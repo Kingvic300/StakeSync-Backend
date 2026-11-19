@@ -11,6 +11,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { User } from '../users/entities/user.entities.js';
 import { Appeal, RiskFlag, RiskSignal, type AppealStatus } from './entities/risk.entities.js';
 import { RiskService } from './risk.service.js';
+import { keysetPage } from '../../common/cursor.js';
 
 /** After a denied appeal, the member waits this long before appealing again. */
 const APPEAL_AGAIN_AFTER_MS = 7 * 24 * 3600_000;
@@ -112,8 +113,8 @@ export class AccountFlagsService {
 
   // ---------- the reviewer's side ----------
 
-  async list(status: AppealStatus = 'pending') {
-    const rows = await this.appeals.find({ where: { status }, order: { createdAt: status === 'pending' ? 'ASC' : 'DESC' }, take: 200 });
+  async list(status: AppealStatus = 'pending', opts: { cursor?: string; limit?: unknown } = {}) {
+    const { rows, next } = await keysetPage(this.appeals.createQueryBuilder('a').where('a.status = :status', { status }), { key: 'a.created_at', id: 'a.id', dir: status === 'pending' ? 'ASC' : 'DESC', ...opts });
     const ids = [...new Set(rows.flatMap((r) => [r.userId, r.decidedById].filter((x): x is string => Boolean(x))))];
     const users = ids.length ? await this.users.findBy({ id: In(ids) }) : [];
     const evidence = rows.length ? await this.signals.find({ where: { userId: In(rows.map((r) => r.userId)), kind: 'tampering' }, order: { createdAt: 'DESC' }, take: 500 }) : [];
@@ -121,12 +122,13 @@ export class AccountFlagsService {
       const u = users.find((x) => x.id === id);
       return u ? person(u) : null;
     };
-    return rows.map((a) => ({
+    const items = rows.map((a) => ({
       ...appealView(a),
       user: who(a.userId),
       decidedBy: who(a.decidedById),
       evidence: evidence.filter((s) => s.userId === a.userId).slice(0, 10).map((s) => ({ at: s.createdAt.toISOString(), detail: s.detail })),
     }));
+    return { items, next };
   }
 
   /** Approving reinstates the account and closes its risk case; denying keeps the flag and tells the member why. */

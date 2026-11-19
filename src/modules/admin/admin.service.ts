@@ -21,7 +21,7 @@ import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.
 import { Verification } from '../verification/entities/verification.entities.js';
 import { AuditEntry } from './entities/admin.entities.js';
 import { plural } from '../../common/plural.js';
-import { decodeCursor, encodeCursor, pageLimit } from '../../common/cursor.js';
+import { keysetPage, stampSql } from '../../common/cursor.js';
 
 const DAY = 86_400_000;
 
@@ -166,14 +166,72 @@ export class AdminService {
     };
   }
 
+  /**
+   * Every queue's size in one query, for the nav badges and the overview. The lists themselves load a
+   * page at a time, so their length can't be used as a count.
+   */
+  async queueCounts() {
+    const [r] = (await this.creditRows.query(`
+      WITH visible AS (
+        SELECT d.* FROM disputes d JOIN challenges c ON c.id = d.challenge_id
+        WHERE d.status IN ('new', 'in_review', 'waiting_on_user') AND (NOT c.on_chain OR d.chain_open_status = 'confirmed')
+      )
+      SELECT
+        (SELECT COUNT(*) FROM visible)::int AS disputes,
+        (SELECT COUNT(*) FROM visible WHERE status = 'waiting_on_user')::int AS "disputesWaiting",
+        (SELECT ${stampSql('due_at')} FROM visible ORDER BY due_at LIMIT 1) AS "disputeNextDue",
+        (SELECT priority FROM visible ORDER BY due_at LIMIT 1) AS "disputeNextPriority",
+        (SELECT COUNT(*) FROM proof_submissions WHERE status = 'pending_review')::int AS reviews,
+        (SELECT COUNT(*) FROM proof_submissions WHERE status = 'pending_review' AND cardinality(flags) > 0)::int AS "reviewsFlagged",
+        (SELECT COUNT(*) FROM risk_flags WHERE status = 'open')::int AS risk,
+        (SELECT COUNT(*) FROM risk_flags WHERE status = 'open' AND score >= 80)::int AS "riskHigh",
+        (SELECT COUNT(*) FROM risk_flags WHERE status = 'open' AND score >= 90)::int AS "riskCritical",
+        (SELECT COUNT(DISTINCT (kind, target_id)) FROM reports WHERE status = 'open')::int AS reports,
+        (SELECT COUNT(*) FROM approvals WHERE status = 'pending')::int AS approvals,
+        (SELECT COUNT(*) FROM credit_requests WHERE status = 'pending')::int AS "creditRequests",
+        (SELECT COALESCE(SUM(amount), 0)::text FROM credit_requests WHERE status = 'pending') AS "creditRequested",
+        (SELECT ${stampSql('MIN(created_at)')} FROM credit_requests WHERE status = 'pending') AS "creditOldest",
+        (SELECT COUNT(*) FROM appeals WHERE status = 'pending')::int AS appeals,
+        (SELECT COUNT(*) FROM withdrawals WHERE status IN ('requested', 'approved', 'sending'))::int AS withdrawals,
+        (SELECT COUNT(*) FROM refund_cases WHERE status = 'open')::int AS refunds
+    `)) as [Record<string, string | number | null>];
+    return {
+      ...r,
+      creditRequested: toUsd(BigInt((r.creditRequested as string | null) ?? '0')),
+      creditOldest: r.creditOldest ?? null,
+      disputeNextDue: r.disputeNextDue ?? null,
+    };
+  }
+
   // ---------- users ----------
 
-  async listUsers(q?: string, status?: string) {
+  async listUsers(q?: string, status?: string, opts: { cursor?: string; limit?: unknown } = {}) {
     const qb = this.users.createQueryBuilder('u').where("u.status != 'closed'");
     if (q) qb.andWhere(new Brackets((w) => w.where('u.handle ILIKE :q', { q: `%${q}%` }).orWhere('u.name ILIKE :q').orWhere('u.email ILIKE :q')));
     if (status) qb.andWhere('u.status = :status', { status });
-    const users = await qb.orderBy('u.created_at', 'DESC').take(200).getMany();
-    return Promise.all(users.map((u) => this.userRow(u)));
+    const { rows, next } = await keysetPage(qb, { key: 'u.created_at', id: 'u.id', ...opts });
+    return { items: await this.userRows(rows), next };
+  }
+
+  /** Rows for a page of users: participations, connections and wallets in three queries, not three per user. */
+  private async userRows(users: User[]) {
+    if (!users.length) return [];
+    const ids = users.map((u) => u.id);
+    const [trusts, parts, conns, wallets] = await Promise.all([
+      Promise.all(users.map((u) => this.risk.trust(u.id))),
+      this.participants.find({ where: { userId: In(ids), status: Not('pending') }, select: { id: true, userId: true, status: true, completed: true, stake: true } }),
+      this.connections.find({ where: { userId: In(ids) }, select: { id: true, userId: true, provider: true } }),
+      this.wallets.find({ where: { userId: In(ids) }, select: { id: true, userId: true } }),
+    ]);
+    return users.map((u, i) => this.rowFor(u, trusts[i], parts.filter((p) => p.userId === u.id), conns.filter((c) => c.userId === u.id), wallets.filter((w) => w.userId === u.id)));
+  }
+
+  /** Who a risk case is about, for the four-eyes request. */
+  async riskFlagOwner(id: string) {
+    const f = await this.flags.findOneBy({ id });
+    if (!f) return null;
+    const u = await this.users.findOne({ where: { id: f.userId }, select: { id: true, handle: true } });
+    return { userId: f.userId, user: { handle: u?.handle ?? '' } };
   }
 
   private async userRow(u: User) {
@@ -183,6 +241,10 @@ export class AdminService {
       this.connections.findBy({ userId: u.id }),
       this.wallets.findBy({ userId: u.id }),
     ]);
+    return this.rowFor(u, trust, parts, conns, wallets);
+  }
+
+  private rowFor(u: User, trust: Awaited<ReturnType<RiskService['trust']>>, parts: Pick<Participant, 'status' | 'completed' | 'stake'>[], conns: Pick<ConnectedAccount, 'provider'>[], wallets: unknown[]) {
     return {
       id: u.id,
       person: person(u),
@@ -234,12 +296,13 @@ export class AdminService {
 
   // ---------- risk ----------
 
-  async riskFlags(status?: string) {
-    const rows = await this.flags.find({ where: status ? { status: status as RiskFlag['status'] } : { status: In(['open', 'watching', 'restricted']) }, order: { score: 'DESC' }, take: 200 });
+  async riskFlags(status?: string, opts: { cursor?: string; limit?: unknown } = {}) {
+    const statuses = status ? [status] : ['open', 'watching', 'restricted'];
+    const { rows, next } = await keysetPage(this.flags.createQueryBuilder('f').where('f.status IN (:...statuses)', { statuses }), { key: 'f.score', id: 'f.id', numeric: true, ...opts });
     const ids = [...new Set(rows.flatMap((r) => [r.userId, ...r.linkedUserIds]))];
     const users = ids.length ? await this.users.findBy({ id: In(ids) }) : [];
     const p = (id: string) => person(users.find((u) => u.id === id) ?? { name: 'Unknown', handle: '', hue: 0, avatarUrl: null });
-    return rows.map((r) => ({
+    const items = rows.map((r) => ({
       id: r.id,
       user: p(r.userId),
       userId: r.userId,
@@ -250,6 +313,7 @@ export class AdminService {
       value: toUsd(r.value),
       raised: r.createdAt.toISOString(),
     }));
+    return { items, next };
   }
 
   async setRisk(adminId: string, id: string, status: 'watching' | 'cleared', reason: string) {
@@ -261,23 +325,44 @@ export class AdminService {
 
   // ---------- challenges ----------
 
-  async listChallenges(status?: string) {
-    const where = status ? { status: status as Challenge['status'] } : {};
-    const rows = await this.challenges.find({ where, order: { startsAt: 'DESC' }, take: 300 });
+  async listChallenges(status?: string, opts: { cursor?: string; limit?: unknown; q?: string; filter?: string; kind?: string } = {}) {
+    const qb = this.challenges.createQueryBuilder('c').where('TRUE');
+    if (status) qb.andWhere('c.status = :status', { status });
+    // The admin page's chips: running (open or live), flagged, settling, ended.
+    if (opts.filter === 'live') qb.andWhere("c.status IN ('pending_chain', 'open', 'live')");
+    else if (opts.filter === 'flagged') qb.andWhere('c.moderation_hold IS NOT NULL');
+    else if (opts.filter === 'settling') qb.andWhere("c.status = 'settling'");
+    else if (opts.filter === 'ended') qb.andWhere("c.status IN ('ended', 'cancelled')");
+    if (opts.kind === 'bought' || opts.kind === 'welcome') qb.andWhere("c.currency = 'credits' AND COALESCE(c.credit_pool, 'welcome') = :pool", { pool: opts.kind });
+    else if (opts.kind === 'other') qb.andWhere("c.currency <> 'credits'");
+    if (opts.q) qb.andWhere('(c.title ILIKE :q OR c.slug ILIKE :q)', { q: `%${opts.q.replace(/[%_\\]/g, '')}%` });
+    const { rows, next } = await keysetPage(qb, { key: 'c.starts_at', id: 'c.id', ...opts });
+    const ids = rows.map((c) => c.id);
+    const [stakedRows, stateRows, disputeRows] = ids.length
+      ? await Promise.all([
+          this.participants
+            .createQueryBuilder('p')
+            .select('p.challenge_id', 'id')
+            .addSelect("COALESCE(SUM(p.stake) FILTER (WHERE p.settled = false), 0)::text", 'unsettled')
+            .addSelect("COALESCE(SUM(p.stake) FILTER (WHERE p.claimed = false), 0)::text", 'unclaimed')
+            .where("p.challenge_id IN (:...ids) AND p.status IN ('active', 'completed', 'failed')", { ids })
+            .groupBy('p.challenge_id')
+            .getRawMany<{ id: string; unsettled: string; unclaimed: string }>(),
+          this.verifications.createQueryBuilder('v').select('v.challenge_id', 'id').addSelect('v.state', 'state').addSelect('COUNT(*)::int', 'n').where('v.challenge_id IN (:...ids)', { ids }).groupBy('v.challenge_id').addGroupBy('v.state').getRawMany<{ id: string; state: string; n: number }>(),
+          this.disputes.createQueryBuilder('d').select('d.challenge_id', 'id').addSelect('COUNT(*)::int', 'n').where('d.challenge_id IN (:...ids)', { ids }).groupBy('d.challenge_id').getRawMany<{ id: string; n: number }>(),
+        ])
+      : [[], [], []];
     const creators = rows.length ? await this.users.findBy({ id: In([...new Set(rows.map((c) => c.creatorId))]) }) : [];
     const orgs = rows.length ? await this.orgs.findBy({ id: In(rows.map((c) => c.orgId).filter((x): x is string => Boolean(x))) }) : [];
-    return Promise.all(
+    const items = await Promise.all(
       rows.map(async (c) => {
         // Credit challenges pay out in full at settlement, so what's held is every unsettled stake (people who
         // left stay in the pot as forfeits). On-chain stakes stay in the vault until each finisher claims.
         const credits = c.currency === 'credits';
-        const staked = await this.participants
-          .createQueryBuilder('p')
-          .select('COALESCE(SUM(p.stake), 0)', 'sum')
-          .where(`p.challenge_id = :id AND p.status IN ('active', 'completed', 'failed') AND ${credits ? 'p.settled = false' : 'p.claimed = false'}`, { id: c.id })
-          .getRawOne<{ sum: string }>();
+        const s = stakedRows.find((x) => x.id === c.id);
+        const staked = { sum: (credits ? s?.unsettled : s?.unclaimed) ?? '0' };
         const closed = c.status === 'ended' || c.status === 'cancelled';
-        const v = await this.verifications.createQueryBuilder('v').select('v.state', 'state').addSelect('COUNT(*)::int', 'n').where('v.challenge_id = :id', { id: c.id }).groupBy('v.state').getRawMany<{ state: string; n: number }>();
+        const v = stateRows.filter((x) => x.id === c.id);
         const cnt = (s: string) => v.find((x) => x.state === s)?.n ?? 0;
         const total = cnt('verified') + cnt('failed') + cnt('excused') + cnt('disputed');
         const status = c.moderationHold ? 'Paused' : ({ pending_chain: 'Open', open: 'Open', live: 'Live', settling: 'Settling', ended: 'Ended', cancelled: 'Ended' } as const)[c.status];
@@ -292,7 +377,7 @@ export class AdminService {
           creditPool: credits ? c.creditPool : undefined,
           sponsor: toUsd(c.sponsorPool),
           verifyRate: total ? Math.round(((cnt('verified') + cnt('excused')) / total) * 1000) / 10 : 100,
-          disputes: await this.disputes.countBy({ challengeId: c.id }),
+          disputes: disputeRows.find((x) => x.id === c.id)?.n ?? 0,
           flagged: c.moderationHold ?? undefined,
           providers: c.providers.map((p) => PROVIDER_LABELS[p]),
           address: c.vaultPda ? `${c.vaultPda.slice(0, 4)}…${c.vaultPda.slice(-4)}` : '—',
@@ -300,6 +385,7 @@ export class AdminService {
         };
       }),
     );
+    return { items, next };
   }
 
   /** Unlist or pause a challenge (no new joins, hidden from discovery). Running escrow is untouched. */
@@ -555,8 +641,6 @@ export class AdminService {
 
   /** Every credit movement (the credit ledger), newest first, one page at a time. Filters: kind, bucket, member handle. */
   async creditHistory(opts: { kind?: string; bucket?: string; user?: string; cursor?: string; limit?: unknown } = {}) {
-    const limit = pageLimit(opts.limit);
-    const cursor = decodeCursor(opts.cursor);
     const q = this.creditRows.createQueryBuilder('e').where('TRUE');
     if (opts.kind && /^[a-z_]{2,12}$/.test(opts.kind)) q.andWhere('e.kind = :kind', { kind: opts.kind });
     if (opts.bucket === 'bought' || opts.bucket === 'welcome') q.andWhere('e.bucket = :bucket', { bucket: opts.bucket });
@@ -565,15 +649,12 @@ export class AdminService {
       if (!u) return { items: [], next: null };
       q.andWhere('e.user_id = :uid', { uid: u.id });
     }
-    if (cursor) q.andWhere('(e.created_at, e.id) < (:at, :id)', { at: cursor.at, id: cursor.id });
-    const rows = await q.orderBy('e.created_at', 'DESC').addOrderBy('e.id', 'DESC').limit(limit + 1).getMany();
-    const page = rows.slice(0, limit);
+    const { rows: page, next } = await keysetPage(q, { key: 'e.created_at', id: 'e.id', cursor: opts.cursor, limit: opts.limit, fallback: 25 });
     const challengeIds = [...new Set(page.map((r) => r.challengeId).filter((x): x is string => Boolean(x)))];
     const [users, challenges] = await Promise.all([
       page.length ? this.users.find({ where: { id: In([...new Set(page.map((r) => r.userId))]) }, select: { id: true, name: true, handle: true, hue: true } }) : [],
       challengeIds.length ? this.challenges.find({ where: { id: In(challengeIds) }, select: { id: true, title: true, slug: true } }) : [],
     ]);
-    const last = page[page.length - 1];
     return {
       items: page.map((r) => {
         const u = users.find((x) => x.id === r.userId);
@@ -589,7 +670,7 @@ export class AdminService {
           challenge: c ? { title: c.title, slug: c.slug } : null,
         };
       }),
-      next: rows.length > limit && last ? encodeCursor(last.createdAt, last.id) : null,
+      next,
     };
   }
 
@@ -635,10 +716,14 @@ export class AdminService {
     }
     if (!branches.length) return { items: [], next: null };
     type Row = { source: 'join' | 'settle' | 'withdrawal' | 'purchase'; id: string; at: Date; unit: string; amount: string };
-    const rows: Row[] = await this.creditRows.query(`SELECT * FROM (${branches.join(' UNION ALL ')}) x ORDER BY at DESC, source DESC, id DESC LIMIT $1`, params);
+    const rows: (Row & { at_text: string })[] = await this.creditRows.query(
+      `SELECT x.*, ${stampSql('x.at')} AS at_text FROM (${branches.join(' UNION ALL ')}) x ORDER BY at DESC, source DESC, id DESC LIMIT $1`,
+      params,
+    );
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
-    const next = rows.length > limit && last ? Buffer.from(`${new Date(last.at).toISOString()}|${last.source}|${last.id}`).toString('base64url') : null;
+    // Exact Postgres time (microseconds) so rows in the same millisecond are never skipped.
+    const next = rows.length > limit && last ? Buffer.from(`${last.at_text}|${last.source}|${last.id}`).toString('base64url') : null;
 
     // Details for just this page.
     const ids = (s: Row['source']) => page.filter((r) => r.source === s).map((r) => r.id);
@@ -960,12 +1045,12 @@ export class AdminService {
     return rows;
   }
 
-  async auditLog(q?: string, before?: string) {
-    const qb = this.auditRows.createQueryBuilder('a').orderBy('a.created_at', 'DESC').take(200);
-    if (q) qb.where(new Brackets((w) => w.where('a.action ILIKE :q', { q: `%${q}%` }).orWhere('a.target ILIKE :q').orWhere('a.actor_name ILIKE :q').orWhere('a.reason ILIKE :q')));
-    if (before) qb.andWhere('a.created_at < :before', { before: new Date(before) });
-    const rows = await qb.getMany();
-    return rows.map((a) => ({ id: a.id, at: a.createdAt.toISOString(), actor: a.actorName, action: a.action, target: a.target, reason: a.reason }));
+  async auditLog(q?: string, opts: { cursor?: string; limit?: unknown } = {}) {
+    const qb = this.auditRows.createQueryBuilder('a').where('TRUE');
+    if (q) qb.andWhere(new Brackets((w) => w.where('a.action ILIKE :q', { q: `%${q}%` }).orWhere('a.target ILIKE :q').orWhere('a.actor_name ILIKE :q').orWhere('a.reason ILIKE :q')));
+    const { rows, next } = await keysetPage(qb, { key: 'a.created_at', id: 'a.id', ...opts });
+    const items = rows.map((a) => ({ id: a.id, at: a.createdAt.toISOString(), actor: a.actorName, action: a.action, target: a.target, reason: a.reason }));
+    return { items, next };
   }
 
   async team() {

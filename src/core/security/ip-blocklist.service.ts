@@ -9,6 +9,7 @@ import { LogsService } from '../logs/logs.service.js';
 import { requestInfo } from '../logs/request-logger.js';
 import { PROBE, SCANNERS } from '../logs/security-monitor.js';
 import { BlockedIp } from './blocked-ip.entity.js';
+import { keysetPage } from '../../common/cursor.js';
 
 const DAY = 24 * 3600_000;
 /** How often each server re-reads the list, so a block or unblock made on another server applies. */
@@ -99,10 +100,10 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
 
   // ---------- admin ----------
 
-  async list() {
-    const rows = await this.repo.find({ order: { createdAt: 'DESC' }, take: 500 });
+  async list(opts: { cursor?: string; limit?: unknown } = {}) {
+    const { rows, next } = await keysetPage(this.repo.createQueryBuilder('b').where('TRUE'), { key: 'b.created_at', id: 'b.id', ...opts });
     const now = Date.now();
-    return rows.map((r) => ({
+    const items = rows.map((r) => ({
       ip: r.ip,
       reason: r.reason,
       source: r.source,
@@ -111,6 +112,7 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
       expiresAt: r.expiresAt?.toISOString() ?? null,
       active: !r.expiresAt || r.expiresAt.getTime() > now,
     }));
+    return { items, next };
   }
 
   async block(adminId: string, ip: string, reason: string, days?: number) {

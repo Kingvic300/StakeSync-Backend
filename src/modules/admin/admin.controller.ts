@@ -227,6 +227,13 @@ export class AdminController {
     return this.admin.overview();
   }
 
+  /** Size of every queue (nav badges, overview), in one query. */
+  @Admin()
+  @Get('queue-counts')
+  queueCounts() {
+    return this.admin.queueCounts();
+  }
+
   @Admin()
   @Get('counts')
   counts() {
@@ -237,8 +244,8 @@ export class AdminController {
 
   @Admin()
   @Get('disputes')
-  disputeQueue(@Query('status') status?: string) {
-    return this.disputes.queue(status);
+  disputeQueue(@Query('status') status?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.disputes.queue(status, { cursor, limit });
   }
 
   /** Decided disputes, newest first, paginated. */
@@ -291,8 +298,8 @@ export class AdminController {
 
   @Admin('review_proof')
   @Get('reviews')
-  reviews() {
-    return this.proofs.queue();
+  reviews(@Query('cursor') cursor?: string, @Query('limit') limit?: string, @Query('flagged') flagged?: string) {
+    return this.proofs.queue({ cursor, limit, flagged: flagged === '1' || flagged === 'true' });
   }
 
   /** Decided proofs, newest first, paginated. */
@@ -327,15 +334,15 @@ export class AdminController {
 
   @Admin()
   @Get('risk')
-  risk(@Query('status') status?: string) {
-    return this.admin.riskFlags(status);
+  risk(@Query('status') status?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.admin.riskFlags(status, { cursor, limit });
   }
 
   @Admin('restrict_accounts')
   @Post('risk/:id')
   async setRisk(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RiskDto) {
     if (dto.status === 'restricted') {
-      const flag = (await this.admin.riskFlags()).find((f) => f.id === id);
+      const flag = await this.admin.riskFlagOwner(id);
       return this.approvals.request(user.id, 'restrict_account', `@${flag?.user.handle ?? id}`, { userId: flag?.userId }, dto.reason);
     }
     return this.admin.setRisk(user.id, id, dto.status, dto.reason);
@@ -343,8 +350,8 @@ export class AdminController {
 
   @Admin()
   @Get('users')
-  users(@Query('q') q?: string, @Query('status') status?: string) {
-    return this.admin.listUsers(q, status);
+  users(@Query('q') q?: string, @Query('status') status?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.admin.listUsers(q, status, { cursor, limit });
   }
 
   @Admin()
@@ -378,8 +385,8 @@ export class AdminController {
 
   @Admin()
   @Get('approvals')
-  pending(@CurrentUser() user: AuthUser) {
-    return this.approvals.pending(user.adminRole);
+  pending(@CurrentUser() user: AuthUser, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.approvals.pending(user.adminRole, { cursor, limit });
   }
 
   @Admin()
@@ -392,8 +399,8 @@ export class AdminController {
 
   @Admin('moderate_reports')
   @Get('reports')
-  reports() {
-    return this.community.openReports();
+  reports(@Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.community.openReports({ cursor, limit });
   }
 
   @Admin('moderate_reports')
@@ -414,8 +421,8 @@ export class AdminController {
 
   @Admin('moderate_reports')
   @Get('chats')
-  chats() {
-    return this.community.adminChats();
+  chats(@Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.community.adminChats({ cursor, limit });
   }
 
   @Admin('moderate_reports')
@@ -449,8 +456,15 @@ export class AdminController {
 
   @Admin()
   @Get('challenges')
-  challengesList(@Query('status') status?: string) {
-    return this.admin.listChallenges(status);
+  challengesList(
+    @Query('status') status?: string,
+    @Query('q') q?: string,
+    @Query('filter') filter?: string,
+    @Query('kind') kind?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.admin.listChallenges(status, { cursor, limit, q: q?.trim().slice(0, 80) || undefined, filter, kind });
   }
 
   @Admin('manage_challenges')
@@ -475,8 +489,8 @@ export class AdminController {
 
   @Admin()
   @Get('orgs')
-  orgsList() {
-    return this.orgs.adminList();
+  orgsList(@Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.orgs.adminList({ cursor, limit });
   }
 
   @Admin()
@@ -578,8 +592,8 @@ export class AdminController {
 
   @Admin('view_logs')
   @Get('errors')
-  errors(@Query('status') status?: string, @Query('q') q?: string) {
-    return this.logs.errorGroups(status, q?.slice(0, 120));
+  errors(@Query('status') status?: string, @Query('q') q?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.logs.errorGroups(status, q?.slice(0, 120), { cursor, limit });
   }
 
   @Admin('view_logs')
@@ -612,8 +626,8 @@ export class AdminController {
 
   @Admin()
   @Get('audit')
-  audit(@Query('q') q?: string, @Query('before') before?: string) {
-    return this.admin.auditLog(q, before);
+  audit(@Query('q') q?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.admin.auditLog(q, { cursor, limit });
   }
 
   @Admin()

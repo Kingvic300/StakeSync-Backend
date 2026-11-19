@@ -11,6 +11,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { RiskFlag } from '../risk/entities/risk.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { Approval, type ApprovalAction } from './entities/admin.entities.js';
+import { keysetPage } from '../../common/cursor.js';
 
 const LABEL: Record<ApprovalAction, string> = {
   confirm_dispute_failure: 'Confirm failure',
@@ -55,10 +56,10 @@ export class ApprovalsService {
     return { status: 'pending_approval' as const, approvalId: a.id };
   }
 
-  async pending(role?: AdminRole) {
-    const rows = await this.approvals.find({ where: { status: 'pending' }, order: { createdAt: 'DESC' } });
+  async pending(role?: AdminRole, opts: { cursor?: string; limit?: unknown } = {}) {
+    const { rows, next } = await keysetPage(this.approvals.createQueryBuilder('a').where("a.status = 'pending'"), { key: 'a.created_at', id: 'a.id', ...opts });
     const users = rows.length ? await this.users.findBy({ id: In(rows.map((r) => r.requestedById)) }) : [];
-    return rows.map((r) => ({
+    const items = rows.map((r) => ({
       id: r.id,
       action: LABEL[r.action],
       target: r.target,
@@ -69,6 +70,7 @@ export class ApprovalsService {
       canApprove: canApprove(r.action, role),
       at: r.createdAt.toISOString(),
     }));
+    return { items, next };
   }
 
   async decide(adminId: string, role: AdminRole | undefined, id: string, approve: boolean) {

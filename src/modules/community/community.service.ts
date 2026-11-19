@@ -14,6 +14,7 @@ import { person } from '../challenges/views.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { ChatMute, FeedItem, Message, Reaction, Report, type ReportThread } from './entities/community.entities.js';
+import { decodeKey, encodeKey, pageLimit, stampSql } from '../../common/cursor.js';
 /** The most messages a report's chat snapshot keeps (the newest). */
 const THREAD_MAX = 3000;
 
@@ -86,18 +87,30 @@ export class CommunityService {
   // ---------- admin: read any challenge chat ----------
 
   /** Challenges with chat messages, most recently active first, with open report counts. */
-  async adminChats() {
-    const rows = (await this.messages.query(
-      `SELECT m.challenge_id AS "challengeId", count(*)::int AS "messages", max(m.created_at) AS "lastAt",
+  /** Challenge chats, most recently active first, a page at a time. */
+  async adminChats(opts: { cursor?: string; limit?: unknown } = {}) {
+    const limit = pageLimit(opts.limit);
+    const c = decodeKey(opts.cursor);
+    const params: unknown[] = [limit + 1];
+    if (c) params.push(c.value, c.id);
+    const all = (await this.messages.query(
+      `SELECT m.challenge_id AS "challengeId", count(*)::int AS "messages", max(m.created_at) AS "lastAt", ${stampSql('max(m.created_at)')} AS "lastText",
               (SELECT count(*)::int FROM reports r WHERE r.challenge_id = m.challenge_id AND r.status = 'open') AS "openReports"
-         FROM messages m WHERE m.kind = 'text' GROUP BY m.challenge_id ORDER BY max(m.created_at) DESC LIMIT 300`,
-    )) as { challengeId: string; messages: number; lastAt: Date; openReports: number }[];
+         FROM messages m WHERE m.kind = 'text' GROUP BY m.challenge_id
+         ${c ? 'HAVING (max(m.created_at), m.challenge_id) < ($2::timestamptz, $3::uuid)' : ''}
+         ORDER BY max(m.created_at) DESC, m.challenge_id DESC LIMIT $1`,
+      params,
+    )) as { challengeId: string; messages: number; lastAt: Date; lastText: string; openReports: number }[];
+    const rows = all.slice(0, limit);
+    const tail = all.length > limit ? rows[rows.length - 1] : undefined;
+    const next = tail ? encodeKey(tail.lastText, tail.challengeId) : null;
     const cs = rows.length ? await this.challenges.findBy({ id: In(rows.map((r) => r.challengeId)) }) : [];
     const byId = new Map(cs.map((c) => [c.id, c]));
-    return rows.flatMap((r) => {
+    const items = rows.flatMap((r) => {
       const c = byId.get(r.challengeId);
       return c ? [{ challengeId: c.id, slug: c.slug, title: c.title, status: c.status, privacy: c.privacy, participants: c.participantCount, messages: r.messages, lastAt: new Date(r.lastAt).toISOString(), openReports: r.openReports }] : [];
     });
+    return { items, next };
   }
 
   /** One challenge's chat for an admin, 200 messages at a time, older with `before`. */
@@ -388,14 +401,31 @@ export class CommunityService {
   }
 
   /** Grouped by target for the admin queue. */
-  async openReports() {
-    const rows = await this.reports.find({ where: { status: 'open' }, order: { createdAt: 'DESC' }, take: 500 });
-    const groups = new Map<string, Report[]>();
-    for (const r of rows) groups.set(`${r.kind}:${r.targetId}`, [...(groups.get(`${r.kind}:${r.targetId}`) ?? []), r]);
+  /** Open reports, one row per reported thing (most recently reported first), a page at a time. */
+  async openReports(opts: { cursor?: string; limit?: unknown } = {}) {
+    const limit = pageLimit(opts.limit);
+    const c = decodeKey(opts.cursor);
+    const params: unknown[] = [limit + 1];
+    if (c) params.push(c.value, c.id);
+    const heads = (await this.reports.query(
+      `SELECT (array_agg(r.id ORDER BY r.created_at DESC, r.id DESC))[1]::text AS id, ${stampSql('MAX(r.created_at)')} AS last, COUNT(*)::int AS reporters
+         FROM reports r WHERE r.status = 'open' GROUP BY r.kind, r.target_id
+         ${c ? 'HAVING (MAX(r.created_at), (array_agg(r.id ORDER BY r.created_at DESC, r.id DESC))[1]) < ($2::timestamptz, $3::uuid)' : ''}
+         ORDER BY MAX(r.created_at) DESC, 1 DESC LIMIT $1`,
+      params,
+    )) as { id: string; last: string; reporters: number }[];
+    const pageHeads = heads.slice(0, limit);
+    const tail = heads.length > limit ? pageHeads[pageHeads.length - 1] : undefined;
+    const next = tail ? encodeKey(tail.last, tail.id) : null;
+    const rows = pageHeads.length ? await this.reports.findBy({ id: In(pageHeads.map((h) => h.id)) }) : [];
+    const groups = new Map<string, Report[]>(pageHeads.flatMap((h) => {
+      const r = rows.find((x) => x.id === h.id);
+      return r ? [[`${r.kind}:${r.targetId}`, Array.from({ length: h.reporters }, () => r)] as [string, Report[]]] : [];
+    }));
     const authors = rows.length ? await this.users.findBy({ id: In([...new Set(rows.map((r) => r.subjectUserId))]) }) : [];
     const cs = rows.length ? await this.challenges.findBy({ id: In(rows.map((r) => r.challengeId).filter((x): x is string => Boolean(x))) }) : [];
     const msgs = rows.length ? await this.messages.findBy({ id: In(rows.filter((r) => r.kind === 'message').map((r) => r.targetId)) }) : [];
-    return [...groups.values()].map((list) => {
+    const items = [...groups.values()].map((list) => {
       const r = list[0];
       return {
         id: r.id,
@@ -409,6 +439,7 @@ export class CommunityService {
         at: r.createdAt.toISOString(),
       };
     });
+    return { items, next };
   }
 
   async resolveReport(adminId: string, reportId: string, action: 'dismiss' | 'remove' | 'mute', reason: string) {

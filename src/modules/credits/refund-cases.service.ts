@@ -8,6 +8,7 @@ import { person } from '../challenges/views.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { CreditEntry, Deposit, RefundCase, type DepositProvider, type RefundResolution } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
+import { keysetPage } from '../../common/cursor.js';
 
 export interface NewRefundCase {
   provider: string;
@@ -61,12 +62,14 @@ export class RefundCasesService {
     }
   }
 
-  async list(status: 'open' | 'resolved' | 'all') {
-    const rows = await this.cases.find({ where: status === 'all' ? {} : { status }, order: { createdAt: status === 'open' ? 'ASC' : 'DESC' }, take: 200 });
+  async list(status: 'open' | 'resolved' | 'all', opts: { cursor?: string; limit?: unknown } = {}) {
+    const q = this.cases.createQueryBuilder('r').where('TRUE');
+    if (status !== 'all') q.andWhere('r.status = :status', { status });
+    const { rows, next } = await keysetPage(q, { key: 'r.created_at', id: 'r.id', dir: status === 'open' ? 'ASC' : 'DESC', ...opts });
     const ids = [...new Set(rows.flatMap((r) => [r.userId, r.resolvedById]).filter((x): x is string => !!x))];
     const users = ids.length ? await this.users.findBy({ id: In(ids) }) : [];
     const byId = new Map(users.map((u) => [u.id, u]));
-    return rows.map((r) => {
+    const items = rows.map((r) => {
       const u = r.userId ? byId.get(r.userId) : undefined;
       return {
         id: r.id,
@@ -87,6 +90,7 @@ export class RefundCasesService {
         user: u ? { ...person(u), email: u.email } : null,
       };
     });
+    return { items, next };
   }
 
   async openCount() {
