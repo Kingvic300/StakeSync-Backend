@@ -124,16 +124,36 @@ export class AdminService {
    */
   async counts() {
     const week = new Date(Date.now() - 7 * DAY);
-    const [byUser, newUsers, byChallenge, paused] = await Promise.all([
+    const [byUser, newUsers, byChallenge, paused, seen] = await Promise.all([
       this.users.createQueryBuilder('u').select('u.status', 'status').addSelect('COUNT(*)::int', 'n').groupBy('u.status').getRawMany<{ status: string; n: number }>(),
       this.users.count({ where: { createdAt: MoreThan(week), status: Not('closed') } }),
       this.challenges.createQueryBuilder('c').select('c.status', 'status').addSelect('COUNT(*)::int', 'n').groupBy('c.status').getRawMany<{ status: string; n: number }>(),
       this.challenges.countBy({ moderationHold: Not(IsNull()), status: In(['pending_chain', 'open', 'live', 'settling']) }),
+      // Active = used the app: sign-ins and token refreshes (every 15 minutes while open) set last_active_at.
+      this.users
+        .createQueryBuilder('u')
+        .select(`COUNT(*) FILTER (WHERE u.last_active_at > now() - interval '1 day')::int`, 'day')
+        .addSelect(`COUNT(*) FILTER (WHERE u.last_active_at > now() - interval '7 days')::int`, 'week')
+        .addSelect(`COUNT(*) FILTER (WHERE u.last_active_at > now() - interval '30 days')::int`, 'month')
+        .addSelect(`COUNT(*) FILTER (WHERE u.last_active_at > now() - interval '15 minutes')::int`, 'now')
+        .where("u.status <> 'closed' AND u.admin_role IS NULL")
+        .getRawOne<{ day: number; week: number; month: number; now: number }>(),
     ]);
     const u = (s: string) => byUser.find((r) => r.status === s)?.n ?? 0;
     const c = (s: string) => byChallenge.find((r) => r.status === s)?.n ?? 0;
     return {
-      users: { total: u('active') + u('restricted') + u('suspended'), active: u('active'), restricted: u('restricted'), suspended: u('suspended'), newThisWeek: newUsers },
+      users: {
+        total: u('active') + u('restricted') + u('suspended'),
+        active: u('active'),
+        restricted: u('restricted'),
+        suspended: u('suspended'),
+        newThisWeek: newUsers,
+        /** Members (not admins) who used the app in the last 15 minutes, 24 hours, 7 and 30 days. */
+        activeNow: seen?.now ?? 0,
+        activeToday: seen?.day ?? 0,
+        activeWeek: seen?.week ?? 0,
+        activeMonth: seen?.month ?? 0,
+      },
       challenges: {
         total: byChallenge.reduce((sum, r) => sum + r.n, 0),
         open: c('pending_chain') + c('open'),
