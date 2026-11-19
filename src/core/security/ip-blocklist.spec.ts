@@ -9,10 +9,10 @@ function setup(allowlist: string[] = []) {
   return { svc: new IpBlocklistService(repo as never, logs as never, audit as never, config as never), repo, logs };
 }
 
-function request(svc: IpBlocklistService, ip: string) {
+function request(svc: IpBlocklistService, ip: string, url = '/api/challenges', headers: Record<string, string> = {}) {
   const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
   const next = vi.fn();
-  svc.middleware()({ ip, headers: {}, method: 'GET', originalUrl: '/api/challenges' } as unknown as Request, res as unknown as Response, next);
+  svc.middleware()({ ip, headers, method: 'GET', originalUrl: url } as unknown as Request, res as unknown as Response, next);
   return { res, next };
 }
 
@@ -26,6 +26,28 @@ describe('isInternal', () => {
 });
 
 describe('IpBlocklistService', () => {
+  it.each([
+    ['/.env', {}, 'Probed /.env'],
+    ['/.git/HEAD', {}, 'Probed /.git/HEAD'],
+    ['/home/admin/.aws/credentials', {}, 'Probed /home/admin/.aws/credentials'],
+    ['/phpinfo.php?x=1', {}, 'Probed /phpinfo.php'],
+    ['/api/challenges', { 'user-agent': 'sqlmap/1.7' }, 'Vulnerability scanner (sqlmap/1.7)'],
+  ])('refuses %s at the door on the very first request and blocks the address', async (url, headers, reason) => {
+    const { svc, repo } = setup();
+    const first = request(svc, '102.89.40.1', url, headers as Record<string, string>);
+    expect(first.next).not.toHaveBeenCalled();
+    expect(first.res.status).toHaveBeenCalledWith(404);
+    await vi.waitFor(() => expect(repo.upsert).toHaveBeenCalledWith(expect.objectContaining({ ip: '102.89.40.1', reason, source: 'auto' }), ['ip']));
+    // Blocked from then on, even for normal paths.
+    expect(request(svc, '102.89.40.1').res.status).toHaveBeenCalledWith(403);
+  });
+
+  it('lets normal requests through the door untouched', () => {
+    const { svc, logs } = setup();
+    expect(request(svc, '102.89.40.1', '/api/challenges?q=env', { 'user-agent': 'Mozilla/5.0' }).next).toHaveBeenCalledOnce();
+    expect(logs.security).not.toHaveBeenCalled();
+  });
+
   it('blocks a public address that probed for secrets, and refuses its next request', async () => {
     const { svc, repo, logs } = setup();
     expect(await svc.autoBlock('102.89.40.1', 'Probed /.env')).toBe(true);

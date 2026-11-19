@@ -27,8 +27,9 @@ const ATTACKS: [string, RegExp][] = [
 ];
 
 /** Paths only vulnerability scanners ask for: this API has no PHP, WordPress, dotfiles or admin panels. */
-const PROBE = /(^|\/)(\.env|\.git|\.svn|\.hg|\.ds_store|\.aws|\.ssh|wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php|phpmyadmin|pma|server-status|server-info|actuator|cgi-bin|vendor\/phpunit|boaform|hnap1|telescope|_ignition|console|solr|jenkins|manager\/html)(\/|$|\?)|\.(php|asp|aspx|jsp|cgi|bak|sql|old|swp)(\?|$)/i;
-const SCANNERS = /sqlmap|nikto|nmap|masscan|zgrab|nuclei|acunetix|wpscan|dirbuster|gobuster|ffuf|feroxbuster|burpsuite|burp collaborator|nessus|openvas|w3af|havij|jaeles|whatweb|wfuzz|arachni|netsparker|qualys/i;
+/** Paths nobody using the apps asks for. Checked at the door (ip-blocklist), before anything else runs. */
+export const PROBE = /(^|\/)(\.env|\.git|\.svn|\.hg|\.ds_store|\.aws|\.ssh|wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php|phpmyadmin|pma|server-status|server-info|actuator|cgi-bin|vendor\/phpunit|boaform|hnap1|telescope|_ignition|console|solr|jenkins|manager\/html)(\/|$|\?)|\.(php|asp|aspx|jsp|cgi|bak|sql|old|swp)(\?|$)/i;
+export const SCANNERS = /sqlmap|nikto|nmap|masscan|zgrab|nuclei|acunetix|wpscan|dirbuster|gobuster|ffuf|feroxbuster|burpsuite|burp collaborator|nessus|openvas|w3af|havij|jaeles|whatweb|wfuzz|arachni|netsparker|qualys/i;
 
 /** True when an object (body or query) carries keys that would rewrite JavaScript prototypes. */
 function pollutes(value: unknown, depth = 0): boolean {
@@ -94,18 +95,8 @@ export function securityMonitor(logs: LogsService, opts: SecurityMonitorOptions)
       const rid = h['x-request-id'];
       if (rid !== undefined && !(typeof rid === 'string' && REQUEST_ID.test(rid))) flag('bad_request_id', 'Request with a malformed X-Request-Id', { value: String(rid).slice(0, 100) });
 
-      const ua = String(h['user-agent'] ?? '');
+      // Probes and scanners never get this far: the door (IpBlocklistService.middleware) refuses them first.
       const raw = req.originalUrl ?? req.url;
-      // Nobody using the apps asks for /.env or runs sqlmap: block the address, not just log it.
-      const block = (reason: string) => void opts.blocklist?.autoBlock(req.ip, reason).catch(() => undefined);
-      if (SCANNERS.test(ua)) {
-        flag('scanner', `Vulnerability scanner: ${ua.slice(0, 80)}`);
-        block(`Vulnerability scanner (${ua.slice(0, 60)})`);
-      }
-      if (PROBE.test(raw.split('#')[0])) {
-        flag('probe', `Scanner probe for ${raw.split('?')[0].slice(0, 120)}`);
-        block(`Probed ${raw.split('?')[0].slice(0, 120)}`);
-      }
 
       let decoded = raw;
       try {

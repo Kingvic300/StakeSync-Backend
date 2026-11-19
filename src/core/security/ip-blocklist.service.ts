@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import { AuditService } from '../audit.service.js';
 import { LogsService } from '../logs/logs.service.js';
 import { requestInfo } from '../logs/request-logger.js';
+import { PROBE, SCANNERS } from '../logs/security-monitor.js';
 import { BlockedIp } from './blocked-ip.entity.js';
 
 const DAY = 24 * 3600_000;
@@ -126,11 +127,27 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
     await this.audit.log(adminId, 'Unblocked IP address', ip, reason);
   }
 
-  /** Express middleware: refuses blocked addresses before any route, guard or body work runs. */
+  /**
+   * The door. Express middleware that runs before helmet, body parsing, logging or any route:
+   * refuses blocked addresses (403), and refuses probes for secrets and known scanners (404) on the
+   * very first request, blocking the address for next time. Only a Map lookup and two regex tests
+   * per request; the database write for a new block happens in the background.
+   */
   middleware() {
     return (req: Request, res: Response, next: NextFunction) => {
       const ip = req.ip;
-      if (!this.isBlocked(ip)) return next();
+      if (!this.isBlocked(ip)) {
+        const path = (req.originalUrl ?? req.url ?? '').split('#')[0];
+        const ua = String(req.headers['user-agent'] ?? '');
+        const scanner = SCANNERS.test(ua);
+        if (!scanner && !PROBE.test(path)) return next();
+        const where = path.split('?')[0].slice(0, 120);
+        if (scanner) this.logs.security('scanner', `Vulnerability scanner: ${ua.slice(0, 80)}`, requestInfo(req));
+        else this.logs.security('probe', `Scanner probe for ${where}`, requestInfo(req));
+        void this.autoBlock(ip, scanner ? `Vulnerability scanner (${ua.slice(0, 60)})` : `Probed ${where}`).catch(() => undefined);
+        res.status(404).json({ code: 'not_found', message: 'Not found.' });
+        return;
+      }
       this.hits.set(ip!, (this.hits.get(ip!) ?? 0) + 1);
       const last = this.lastLogged.get(ip!) ?? 0;
       if (Date.now() - last > LOG_EVERY_MS) {
