@@ -21,8 +21,16 @@ import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.
 import { Verification } from '../verification/entities/verification.entities.js';
 import { AuditEntry } from './entities/admin.entities.js';
 import { plural } from '../../common/plural.js';
+import { decodeCursor, encodeCursor, pageLimit } from '../../common/cursor.js';
 
 const DAY = 86_400_000;
+
+/**
+ * Time bucket for revenue sums: exact for the last 31 days (the 30-day totals need it), the UTC day
+ * before that (the monthly chart only needs the month). Keeps the grouped row count small.
+ */
+const BUCKET = (col: string) =>
+  `CASE WHEN ${col} > now() - interval '31 days' THEN ${col} ELSE date_trunc('day', ${col} AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' END`;
 
 @Injectable()
 export class AdminService {
@@ -396,7 +404,7 @@ export class AdminService {
     });
     const monthOf = (d: Date | null | undefined) => d?.toISOString().slice(0, 7) ?? '';
 
-    const [creditChallenges, cards, paidWithdrawals, creditJoins] = await Promise.all([
+    const [creditChallenges, cardRows, withdrawalFees, creditJoins] = await Promise.all([
       this.creditRows
         .createQueryBuilder('e')
         .innerJoin(Challenge, 'c', 'c.id = e.challenge_id')
@@ -414,29 +422,33 @@ export class AdminService {
         .where("c.status = 'ended' AND c.currency = 'credits'")
         .groupBy('c.id')
         .getRawMany<{ id: string; slug: string; title: string; settledAt: Date | null; pool: CreditBucket | null; joinFees: string; sponsorFees: string; freezeFees: string; leaveFees: string; duel: boolean | null; net: string }>(),
-      this.purchaseRows.find({ where: { status: 'paid' }, order: { settledAt: 'DESC' } }),
+      // The three below are summed in Postgres, never loaded row by row. Rows older than 31 days are
+      // bucketed by UTC day (enough for the monthly chart); newer ones stay exact for the 30-day total.
+      this.purchaseRows.query(
+        `SELECT ${BUCKET('p.settled_at')} AS at, p.currency, COALESCE(SUM(p.paid_minor), 0) AS paid, COUNT(*)::int AS n
+         FROM purchases p WHERE p.status = 'paid' GROUP BY 1, 2`,
+      ) as Promise<{ at: Date | null; currency: string; paid: string; n: number }[]>,
       // Only paid withdrawals earn their fee: a rejected, cancelled or reversed one returns it.
-      this.withdrawalRows.find({ where: { status: 'paid' }, order: { paidAt: 'DESC' } }).then((rows) => rows.filter((w) => w.fee > 0n)),
+      this.withdrawalRows.query(
+        `SELECT ${BUCKET('w.paid_at')} AS at, SUM(w.fee) AS fee FROM withdrawals w WHERE w.status = 'paid' AND w.fee > 0 GROUP BY 1`,
+      ) as Promise<{ at: Date | null; fee: string }[]>,
       // Credit joining fees count as revenue the moment someone joins. A cancelled challenge refunds
       // them, so its fees drop out again.
-      this.creditRows
-        .createQueryBuilder('e')
-        .innerJoin(Challenge, 'c', 'c.id = e.challenge_id')
-        .select('e.created_at', 'at')
-        .addSelect('-e.amount', 'fee')
-        .addSelect('c.title', 'title')
-        .addSelect('c.slug', 'slug')
-        .addSelect('c.credit_pool', 'pool')
-        .where("e.kind = 'join_fee' AND c.currency = 'credits' AND c.status <> 'cancelled'")
-        .orderBy('e.created_at', 'DESC')
-        .getRawMany<{ at: Date; fee: string; title: string; slug: string; pool: CreditBucket | null }>(),
+      this.creditRows.query(
+        `SELECT ${BUCKET('e.created_at')} AS at, COALESCE(c.credit_pool, 'welcome') AS pool, -SUM(e.amount) AS fee
+         FROM credit_entries e JOIN challenges c ON c.id = e.challenge_id
+         WHERE e.kind = 'join_fee' AND c.currency = 'credits' AND c.status <> 'cancelled'
+         GROUP BY 1, 2`,
+      ) as Promise<{ at: Date; pool: CreditBucket; fee: string }[]>,
     ]);
 
     type Item = { at: Date | null; pool: CreditBucket; join: bigint; kept: bigint; duel: bigint; sponsor: bigint; leave: bigint; freeze: bigint };
     // A credit challenge's net is everything members and sponsors paid in and didn't get back. Split it
     // into joining fees, organization sponsor fees, and the rest: the 20% winner fee on a 1-on-1, or
     // the platform's share of forfeits on a group challenge.
-    const joinFees = creditJoins.map((r) => ({ at: new Date(r.at), pool: r.pool ?? 'welcome', fee: BigInt(r.fee), title: r.title, slug: r.slug }));
+    const joinFees = creditJoins.map((r) => ({ at: new Date(r.at), pool: r.pool, fee: BigInt(r.fee) }));
+    const cards = cardRows.map((r) => ({ at: r.at ? new Date(r.at) : null, currency: r.currency, paid: BigInt(r.paid), n: Number(r.n) }));
+    const paidWithdrawals = withdrawalFees.map((r) => ({ at: r.at ? new Date(r.at) : null, fee: BigInt(r.fee) }));
     const credit: Item[] = creditChallenges.map((r) => {
       const net = BigInt(r.net);
       const join = BigInt(r.joinFees);
@@ -450,8 +462,8 @@ export class AdminService {
       list.filter((x) => !recent || (at(x)?.getTime() ?? 0) > since30).reduce((s, x) => s + f(x), 0n);
     const itemAt = (x: Item) => x.at;
     const joinAt = (j: (typeof joinFees)[number]) => j.at;
-    const cardAt = (p: Purchase) => p.settledAt;
-    const paidAt = (w: Withdrawal) => w.paidAt;
+    const cardAt = (p: (typeof cards)[number]) => p.at;
+    const paidAt = (w: (typeof paidWithdrawals)[number]) => w.at;
     const major = (minor: bigint) => Number(minor) / 100;
 
     // Each stream: the rows it counts, when each row happened, and what it earned. The monthly series
@@ -482,14 +494,15 @@ export class AdminService {
       { key: 'bought_withdrawal', label: 'Withdrawal fees', unit: 'bought', note: 'The fee kept from each paid withdrawal (1.5%, at least 0.50 credits by default).', rows: asRows(paidWithdrawals, paidAt, (w) => w.fee) },
       ...currencies.map((cur) => {
         const mine = cards.filter((p) => p.currency === cur);
+        const count = mine.reduce((n, p) => n + p.n, 0);
         return {
           key: `card_${cur.toLowerCase()}`,
           label: 'Credit sales (card, transfer, USSD)',
           unit: cur,
-          note: `Collected by Paystack for ${mine.length} purchase${mine.length === 1 ? '' : 's'}. Paystack holds the money until it settles to the company bank account.`,
-          rows: asRows(mine, cardAt, (p) => p.paidMinor ?? 0n),
+          note: `Collected by Paystack for ${count} purchase${count === 1 ? '' : 's'}. Paystack holds the money until it settles to the company bank account.`,
+          rows: asRows(mine, cardAt, (p) => p.paid),
           money: major,
-          count: mine.length,
+          count,
         };
       }),
     ];
@@ -510,15 +523,6 @@ export class AdminService {
       values: Object.fromEntries(defs.map((d) => [d.key, (d.money ?? toUsd)(sum(d.rows.filter((r) => monthOf(r.at) === m.key), (r) => r.amount))])),
     }));
 
-    const recent = [
-      ...creditChallenges.map((r) => ({ at: r.settledAt ? new Date(r.settledAt).toISOString() : null, kind: 'Challenge settled', title: r.title, href: `/challenges?c=${r.slug}`, amount: toUsd(BigInt(r.net) - BigInt(r.joinFees) > 0n ? BigInt(r.net) - BigInt(r.joinFees) : 0n), unit: r.pool ?? 'welcome' })),
-      ...joinFees.slice(0, 60).map((j) => ({ at: j.at.toISOString(), kind: 'Joining fee', title: j.title, href: `/challenges?c=${j.slug}`, amount: toUsd(j.fee), unit: j.pool })),
-      ...paidWithdrawals.map((w) => ({ at: w.paidAt?.toISOString() ?? null, kind: 'Withdrawal fee', title: `${w.currency} withdrawal`, href: null, amount: toUsd(w.fee), unit: 'bought' })),
-      ...cards.map((p) => ({ at: p.settledAt?.toISOString() ?? p.createdAt.toISOString(), kind: 'Credit purchase', title: plural(toUsd(p.credits), 'credit'), href: null, amount: major(p.paidMinor ?? 0n), unit: p.currency })),
-    ]
-      .filter((r) => r.amount > 0)
-      .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
-      .slice(0, 60);
 
     const total = (unit: string, key: 'allTime' | 'last30') => streams.filter((x) => x.unit === unit).reduce((n, x) => n + x[key], 0);
     return {
@@ -526,8 +530,202 @@ export class AdminService {
       streams,
       monthly,
       currencies,
-      recent,
     };
+  }
+
+  /** Every credit movement (the credit ledger), newest first, one page at a time. Filters: kind, bucket, member handle. */
+  async creditHistory(opts: { kind?: string; bucket?: string; user?: string; cursor?: string; limit?: unknown } = {}) {
+    const limit = pageLimit(opts.limit);
+    const cursor = decodeCursor(opts.cursor);
+    const q = this.creditRows.createQueryBuilder('e').where('TRUE');
+    if (opts.kind && /^[a-z_]{2,12}$/.test(opts.kind)) q.andWhere('e.kind = :kind', { kind: opts.kind });
+    if (opts.bucket === 'bought' || opts.bucket === 'welcome') q.andWhere('e.bucket = :bucket', { bucket: opts.bucket });
+    if (opts.user) {
+      const u = await this.users.findOne({ where: { handle: opts.user.replace(/^@/, '').toLowerCase() }, select: { id: true } });
+      if (!u) return { items: [], next: null };
+      q.andWhere('e.user_id = :uid', { uid: u.id });
+    }
+    if (cursor) q.andWhere('(e.created_at, e.id) < (:at, :id)', { at: cursor.at, id: cursor.id });
+    const rows = await q.orderBy('e.created_at', 'DESC').addOrderBy('e.id', 'DESC').limit(limit + 1).getMany();
+    const page = rows.slice(0, limit);
+    const challengeIds = [...new Set(page.map((r) => r.challengeId).filter((x): x is string => Boolean(x)))];
+    const [users, challenges] = await Promise.all([
+      page.length ? this.users.find({ where: { id: In([...new Set(page.map((r) => r.userId))]) }, select: { id: true, name: true, handle: true, hue: true } }) : [],
+      challengeIds.length ? this.challenges.find({ where: { id: In(challengeIds) }, select: { id: true, title: true, slug: true } }) : [],
+    ]);
+    const last = page[page.length - 1];
+    return {
+      items: page.map((r) => {
+        const u = users.find((x) => x.id === r.userId);
+        const c = challenges.find((x) => x.id === r.challengeId);
+        return {
+          id: r.id,
+          at: r.createdAt.toISOString(),
+          kind: r.kind,
+          bucket: r.bucket,
+          amount: toUsd(r.amount),
+          ref: r.ref,
+          user: u ? { name: u.name, handle: u.handle, hue: u.hue } : null,
+          challenge: c ? { title: c.title, slug: c.slug } : null,
+        };
+      }),
+      next: rows.length > limit && last ? encodeCursor(last.createdAt, last.id) : null,
+    };
+  }
+
+  /**
+   * The revenue feed ("Latest"), newest first, one page at a time. Each source is limited and
+   * ordered in its own branch (index-backed), so a page costs the same however much history exists.
+   * The cursor is the last row's (time, source, id).
+   */
+  async revenueActivity(opts: { unit?: string; cursor?: string; limit?: number } = {}) {
+    const limit = Math.min(50, Math.max(1, opts.limit ?? 25));
+    const [cAt, cSource, cId] = opts.cursor ? Buffer.from(opts.cursor, 'base64url').toString().split('|') : [];
+    const cursorOk = Boolean(cAt && cSource && cId && !Number.isNaN(Date.parse(cAt)));
+    // $1 limit, then $2-$4 the cursor (when there is one), then the unit.
+    const params: unknown[] = cursorOk ? [limit + 1, cAt, cSource, cId] : [limit + 1];
+    const after = (at: string, source: string, id: string) => (cursorOk ? `(${at}, '${source}'::text, ${id}::text) < ($2::timestamptz, $3::text, $4::text)` : 'TRUE');
+    const unit = opts.unit && opts.unit !== 'all' ? opts.unit : null;
+    const unitIdx = unit ? params.push(unit) : 0;
+    const unitIs = (expr: string) => (unit ? `${expr} = $${unitIdx}` : 'TRUE');
+    const branches: string[] = [];
+    if (!unit || unit === 'bought' || unit === 'welcome') {
+      branches.push(`(SELECT 'join' AS source, e.id::text AS id, e.created_at AS at, COALESCE(c.credit_pool, 'welcome') AS unit, -e.amount AS amount
+         FROM credit_entries e JOIN challenges c ON c.id = e.challenge_id
+         WHERE e.kind = 'join_fee' AND c.currency = 'credits' AND c.status <> 'cancelled' AND e.amount < 0
+           AND ${unitIs("COALESCE(c.credit_pool, 'welcome')")} AND ${after('e.created_at', 'join', 'e.id')}
+         ORDER BY e.created_at DESC, e.id DESC LIMIT $1)`);
+      branches.push(`(SELECT 'settle' AS source, c.id::text AS id, COALESCE(c.settled_at, c.updated_at) AS at, COALESCE(c.credit_pool, 'welcome') AS unit,
+           -SUM(e.amount) FILTER (WHERE e.kind <> 'join_fee') AS amount
+         FROM challenges c JOIN credit_entries e ON e.challenge_id = c.id
+         WHERE c.status = 'ended' AND c.currency = 'credits'
+           AND ${unitIs("COALESCE(c.credit_pool, 'welcome')")} AND ${after('COALESCE(c.settled_at, c.updated_at)', 'settle', 'c.id')}
+         GROUP BY c.id HAVING -SUM(e.amount) FILTER (WHERE e.kind <> 'join_fee') > 0
+         ORDER BY 3 DESC, 2 DESC LIMIT $1)`);
+    }
+    if (!unit || unit === 'bought') {
+      branches.push(`(SELECT 'withdrawal' AS source, w.id::text AS id, COALESCE(w.paid_at, w.updated_at) AS at, 'bought' AS unit, w.fee AS amount
+         FROM withdrawals w WHERE w.status = 'paid' AND w.fee > 0 AND ${after('COALESCE(w.paid_at, w.updated_at)', 'withdrawal', 'w.id')}
+         ORDER BY 3 DESC, 2 DESC LIMIT $1)`);
+    }
+    if (unit !== 'bought' && unit !== 'welcome') {
+      branches.push(`(SELECT 'purchase' AS source, p.id::text AS id, COALESCE(p.settled_at, p.created_at) AS at, p.currency AS unit, p.paid_minor AS amount
+         FROM purchases p WHERE p.status = 'paid' AND p.paid_minor > 0 AND ${unitIs('p.currency')} AND ${after('COALESCE(p.settled_at, p.created_at)', 'purchase', 'p.id')}
+         ORDER BY 3 DESC, 2 DESC LIMIT $1)`);
+    }
+    if (!branches.length) return { items: [], next: null };
+    type Row = { source: 'join' | 'settle' | 'withdrawal' | 'purchase'; id: string; at: Date; unit: string; amount: string };
+    const rows: Row[] = await this.creditRows.query(`SELECT * FROM (${branches.join(' UNION ALL ')}) x ORDER BY at DESC, source DESC, id DESC LIMIT $1`, params);
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    const next = rows.length > limit && last ? Buffer.from(`${new Date(last.at).toISOString()}|${last.source}|${last.id}`).toString('base64url') : null;
+
+    // Details for just this page.
+    const ids = (s: Row['source']) => page.filter((r) => r.source === s).map((r) => r.id);
+    const [joins, settled, withdrawals, purchases] = await Promise.all([
+      ids('join').length ? this.creditRows.findBy({ id: In(ids('join')) }) : [],
+      ids('settle').length ? this.challenges.findBy({ id: In(ids('settle')) }) : [],
+      ids('withdrawal').length ? this.withdrawalRows.findBy({ id: In(ids('withdrawal')) }) : [],
+      ids('purchase').length ? this.purchaseRows.findBy({ id: In(ids('purchase')) }) : [],
+    ]);
+    const challengeIds = [...new Set([...joins.map((j) => j.challengeId).filter((x): x is string => Boolean(x)), ...settled.map((c) => c.id)])];
+    const [challenges, users, stakes, counts] = await Promise.all([
+      challengeIds.length ? this.challenges.find({ where: { id: In(challengeIds) }, select: { id: true, title: true, slug: true, creditPool: true, settledAt: true } }) : [],
+      this.users.find({ where: { id: In([...new Set([...joins, ...withdrawals, ...purchases].map((x) => x.userId))].concat('00000000-0000-0000-0000-000000000000')) }, select: { id: true, name: true, handle: true } }),
+      joins.length ? this.participants.find({ where: { challengeId: In(joins.map((j) => j.challengeId!)), userId: In(joins.map((j) => j.userId)) }, select: { id: true, challengeId: true, userId: true, stake: true, status: true } }) : [],
+      settled.length
+        ? (this.participants
+            .createQueryBuilder('p')
+            .select('p.challenge_id', 'challengeId')
+            .addSelect('COUNT(*)::int', 'n')
+            .addSelect("COUNT(*) FILTER (WHERE p.status = 'completed')::int", 'won')
+            .addSelect('COALESCE(SUM(p.stake), 0)', 'staked')
+            .where('p.challenge_id IN (:...ids)', { ids: settled.map((c) => c.id) })
+            .groupBy('p.challenge_id')
+            .getRawMany<{ challengeId: string; n: number; won: number; staked: string }>())
+        : [],
+    ]);
+    const userOf = (id: string) => {
+      const u = users.find((x) => x.id === id);
+      return u ? { name: u.name, handle: u.handle } : null;
+    };
+    const challengeOf = (id: string | null) => {
+      const c = challenges.find((x) => x.id === id);
+      return c ? { title: c.title, slug: c.slug, href: `/challenges?c=${c.slug}` } : null;
+    };
+    const mask = (n: string | null | undefined) => (n ? `•••• ${n.slice(-4)}` : null);
+
+    const items = page.map((r) => {
+      const base = { id: `${r.source}:${r.id}`, at: new Date(r.at).toISOString(), unit: r.unit };
+      if (r.source === 'join') {
+        const j = joins.find((x) => x.id === r.id);
+        const c = challengeOf(j?.challengeId ?? null);
+        const part = stakes.find((p) => p.challengeId === j?.challengeId && p.userId === j?.userId);
+        return {
+          ...base,
+          kind: 'Joining fee',
+          title: c?.title ?? 'Challenge',
+          href: c?.href ?? null,
+          amount: toUsd(BigInt(r.amount)),
+          details: { source: 'join' as const, member: j ? userOf(j.userId) : null, challenge: c, stake: part ? toUsd(part.stake) : null, participantStatus: part?.status ?? null, ref: j?.ref ?? null },
+        };
+      }
+      if (r.source === 'settle') {
+        const c = challenges.find((x) => x.id === r.id);
+        const n = counts.find((x) => x.challengeId === r.id);
+        return {
+          ...base,
+          kind: 'Challenge settled',
+          title: c?.title ?? 'Challenge',
+          href: c ? `/challenges?c=${c.slug}` : null,
+          amount: toUsd(BigInt(r.amount)),
+          details: { source: 'settle' as const, challenge: challengeOf(r.id), settledAt: c?.settledAt?.toISOString() ?? null, participants: n?.n ?? null, completed: n?.won ?? null, staked: n ? toUsd(BigInt(n.staked)) : null },
+        };
+      }
+      if (r.source === 'withdrawal') {
+        const w = withdrawals.find((x) => x.id === r.id);
+        return {
+          ...base,
+          kind: 'Withdrawal fee',
+          title: `${w?.currency ?? ''} withdrawal`.trim(),
+          href: null,
+          amount: toUsd(BigInt(r.amount)),
+          details: {
+            source: 'withdrawal' as const,
+            member: w ? userOf(w.userId) : null,
+            currency: w?.currency ?? null,
+            credits: w ? toUsd(w.credits) : null,
+            fee: w ? toUsd(w.fee) : null,
+            payout: w ? Number(w.payoutMinor) / (w.currency === 'NGN' ? 100 : Number(USDC)) : null,
+            rate: w?.rate ?? null,
+            to: w ? (w.destination.bankName ? `${w.destination.bankName} ${mask(w.destination.accountNumber) ?? ''}`.trim() : w.destination.address ? `${w.destination.address.slice(0, 6)}…${w.destination.address.slice(-4)}` : null) : null,
+            payoutRef: w?.payoutRef ?? null,
+            requested: w?.createdAt.toISOString() ?? null,
+            paidAt: w?.paidAt?.toISOString() ?? null,
+          },
+        };
+      }
+      const p = purchases.find((x) => x.id === r.id);
+      return {
+        ...base,
+        kind: 'Credit purchase',
+        title: p ? plural(toUsd(p.credits), 'credit') : 'Credits',
+        href: null,
+        amount: Number(r.amount) / 100,
+        details: {
+          source: 'purchase' as const,
+          member: p ? userOf(p.userId) : null,
+          credits: p ? toUsd(p.credits) : null,
+          charged: p ? Number(p.amountMinor) / 100 : null,
+          paid: p?.paidMinor != null ? Number(p.paidMinor) / 100 : null,
+          currency: p?.currency ?? null,
+          reference: p?.reference ?? null,
+          started: p?.createdAt.toISOString() ?? null,
+          paidAt: p?.settledAt?.toISOString() ?? null,
+        },
+      };
+    });
+    return { items, next };
   }
 
   /**

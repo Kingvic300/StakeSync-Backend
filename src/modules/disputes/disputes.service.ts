@@ -15,6 +15,7 @@ import { ChallengesService } from '../challenges/challenges.service.js';
 import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
 import { settleAfter } from '../challenges/schedule.js';
 import { person } from '../challenges/views.js';
+import { decodeCursor, encodeCursor, pageLimit } from '../../common/cursor.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { chainFailure } from '../payments/solana/chain-errors.js';
 import { EscrowChain } from '../payments/chain/escrow-chain.js';
@@ -212,6 +213,39 @@ export class DisputesService {
     return rows
       .filter((d) => this.visibleToModerators(d, cs.find((c) => c.id === d.challengeId)!))
       .map((d) => this.adminView(d, cs.find((c) => c.id === d.challengeId)!, users.find((u) => u.id === d.userId)!));
+  }
+
+  /** Decided disputes, newest decision first, one page at a time. Filters: outcome and member handle. */
+  async history(opts: { status?: string; user?: string; cursor?: string; limit?: unknown } = {}) {
+    const limit = pageLimit(opts.limit);
+    const cursor = decodeCursor(opts.cursor);
+    const decided = 'COALESCE(d.decided_at, d.updated_at)';
+    const q = this.disputes.createQueryBuilder('d').where("d.status IN ('approved', 'failure_confirmed')");
+    if (opts.status === 'approved' || opts.status === 'failure_confirmed') q.andWhere('d.status = :status', { status: opts.status });
+    if (opts.user) {
+      const u = await this.users.findOne({ where: { handle: opts.user.replace(/^@/, '').toLowerCase() }, select: { id: true } });
+      if (!u) return { items: [], next: null };
+      q.andWhere('d.user_id = :uid', { uid: u.id });
+    }
+    if (cursor) q.andWhere(`(${decided}, d.id) < (:at, :id)`, { at: cursor.at, id: cursor.id });
+    const rows = await q.orderBy(decided, 'DESC').addOrderBy('d.id', 'DESC').limit(limit + 1).getMany();
+    const page = rows.slice(0, limit);
+    const people = [...new Set(page.flatMap((r) => [r.userId, r.decidedById].filter((x): x is string => Boolean(x))))];
+    const [cs, users] = await Promise.all([
+      page.length ? this.challenges.findBy({ id: In([...new Set(page.map((r) => r.challengeId))]) }) : [],
+      people.length ? this.users.findBy({ id: In(people) }) : [],
+    ]);
+    const last = page[page.length - 1];
+    return {
+      items: page
+        .map((d) => ({ d, c: cs.find((c) => c.id === d.challengeId), u: users.find((u) => u.id === d.userId) }))
+        .filter((x): x is { d: Dispute; c: Challenge; u: User } => Boolean(x.c && x.u))
+        .map(({ d, c, u }) => {
+          const by = d.decidedById ? users.find((x) => x.id === d.decidedById) : null;
+          return { ...this.adminView(d, c, u), decidedAt: (d.decidedAt ?? d.updatedAt).toISOString(), decisionReason: d.decisionReason, decidedBy: by ? { name: by.name, handle: by.handle } : null };
+        }),
+      next: rows.length > limit && last ? encodeCursor(last.decidedAt ?? last.updatedAt, last.id) : null,
+    };
   }
 
   /** Everything a moderator needs: the provider's raw result, the person's proof, the history. */

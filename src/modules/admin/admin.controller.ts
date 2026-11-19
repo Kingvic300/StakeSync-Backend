@@ -241,6 +241,13 @@ export class AdminController {
     return this.disputes.queue(status);
   }
 
+  /** Decided disputes, newest first, paginated. */
+  @Admin()
+  @Get('disputes/history')
+  disputeHistory(@Query('status') status?: string, @Query('user') user?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.disputes.history({ status, user: user?.slice(0, 40), cursor, limit });
+  }
+
   @Admin()
   @Get('disputes/:id')
   dispute(@Param('id', ParseUUIDPipe) id: string) {
@@ -288,6 +295,13 @@ export class AdminController {
     return this.proofs.queue();
   }
 
+  /** Decided proofs, newest first, paginated. */
+  @Admin('review_proof')
+  @Get('reviews/history')
+  reviewHistory(@Query('status') status?: string, @Query('user') user?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.proofs.history({ status, user: user?.slice(0, 40), cursor, limit });
+  }
+
   @Admin('review_proof')
   @Get('reviews/:id/file')
   async reviewFile(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('part') part: string | undefined, @Res() res: Response) {
@@ -295,6 +309,12 @@ export class AdminController {
     res.setHeader('Content-Type', f.mime);
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(f.data);
+  }
+
+  @Admin('review_proof')
+  @Get('reviews/:id/details')
+  reviewDetails(@Param('id', ParseUUIDPipe) id: string) {
+    return this.proofs.details(id);
   }
 
   @Admin('review_proof')
@@ -519,6 +539,20 @@ export class AdminController {
   @Get('revenue')
   revenue() {
     return this.admin.revenue();
+  }
+
+  /** The credit ledger: every grant, purchase, stake, fee, payout and refund, newest first, paginated. */
+  @Admin('view_finance')
+  @Get('credits/history')
+  creditHistory(@Query('kind') kind?: string, @Query('bucket') bucket?: string, @Query('user') user?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.admin.creditHistory({ kind, bucket, user: user?.slice(0, 40), cursor, limit });
+  }
+
+  /** "Latest" on the revenue page, one page at a time with the details for each row. */
+  @Admin('view_finance')
+  @Get('revenue/activity')
+  revenueActivity(@Query('unit') unit?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return this.admin.revenueActivity({ unit: unit?.slice(0, 12), cursor: cursor?.slice(0, 300), limit: limit ? Number(limit) || undefined : undefined });
   }
 
   // ---------- server and error logs ----------

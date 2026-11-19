@@ -5,8 +5,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import exifr from 'exifr';
 import { randomInt } from 'node:crypto';
-import sharp from 'sharp';
-import { In, MoreThan, Not, Repository } from 'typeorm';
+import sharp, { type Metadata as SharpMetadata } from 'sharp';
+import { In, Not, Repository } from 'typeorm';
 import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ProofSubmittedEvent } from '../../common/events.js';
@@ -20,6 +20,7 @@ import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, User } from '../users/entities/user.entities.js';
 import { PROVIDER_LABELS } from '../../common/providers.js';
 import { sha256Hex } from '../../common/crypto.js';
+import { decodeCursor, encodeCursor, pageLimit } from '../../common/cursor.js';
 import { fetchPost, hasTag, saysDay } from './clients/posts.js';
 import { videoRecordedAt, videoType } from './video-meta.js';
 import { photoMetadataFlags, reviewAgainstRules, summarize, type AutoReview as AutoReviewView, type ImageFacts } from './auto-review.js';
@@ -27,6 +28,66 @@ import { ProofSubmission, Verification } from './entities/verification.entities.
 import { plural } from '../../common/plural.js';
 
 const HOUR = 3600_000;
+
+/** EXIF tags kept for reviewers. GPS tags are read only to say whether the photo had a location; coordinates are never stored. */
+const EXIF_TAGS = [
+  'DateTimeOriginal', 'CreateDate', 'ModifyDate', 'OffsetTimeOriginal', 'Software',
+  'Make', 'Model', 'LensModel', 'ExposureTime', 'FNumber', 'ISO', 'FocalLength', 'Flash', 'ExifImageWidth', 'ExifImageHeight',
+  'GPSLatitude', 'GPSLongitude',
+];
+
+export interface PhotoMeta {
+  hasExif: boolean;
+  takenAt: string | null;
+  modifiedAt: string | null;
+  offset: string | null;
+  software: string | null;
+  make: string | null;
+  model: string | null;
+  lens: string | null;
+  exposure: string | null;
+  aperture: number | null;
+  iso: number | null;
+  focalLength: number | null;
+  flash: string | null;
+  hadLocation: boolean;
+  format: string | null;
+  width: number | null;
+  height: number | null;
+  bytes: number;
+  sha256: string;
+}
+
+const iso = (d: unknown) => (d instanceof Date && !Number.isNaN(d.getTime()) ? d.toISOString() : null);
+const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : null);
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** Facts about the original upload, safe to keep: no coordinates, no maker notes. */
+function photoMeta(exif: Record<string, unknown> | null | undefined, original: SharpMetadata, file: Buffer): PhotoMeta {
+  const e = exif ?? {};
+  const exposure = num(e.ExposureTime);
+  return {
+    hasExif: Boolean(exif && Object.keys(exif).length),
+    takenAt: iso(e.DateTimeOriginal ?? e.CreateDate),
+    modifiedAt: iso(e.ModifyDate),
+    offset: text(e.OffsetTimeOriginal),
+    software: text(e.Software),
+    make: text(e.Make),
+    model: text(e.Model),
+    lens: text(e.LensModel),
+    exposure: exposure ? (exposure >= 1 ? `${exposure}s` : `1/${Math.round(1 / exposure)}s`) : null,
+    aperture: num(e.FNumber),
+    iso: num(e.ISO),
+    focalLength: num(e.FocalLength),
+    flash: text(e.Flash),
+    hadLocation: e.GPSLatitude !== undefined || e.GPSLongitude !== undefined || e.latitude !== undefined,
+    format: original.format ?? null,
+    width: original.autoOrient?.width ?? original.width ?? null,
+    height: original.autoOrient?.height ?? original.height ?? null,
+    bytes: file.length,
+    sha256: sha256Hex(file),
+  };
+}
 /** Fastest believable pace per exercise, reps per second. */
 const MAX_PACE = { pushups: 1.5, situps: 1.6, squats: 1.4 } as const;
 
@@ -38,15 +99,6 @@ async function dhash(img: Buffer) {
   return bits.toString(16).padStart(16, '0');
 }
 
-const hamming = (a: string, b: string) => {
-  let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`);
-  let n = 0;
-  while (x) {
-    n += Number(x & 1n);
-    x >>= 1n;
-  }
-  return n;
-};
 
 /**
  * Re-counts reps from the joint-angle trace the app records (elbow for push-ups, hip for sit-ups,
@@ -132,31 +184,31 @@ export class ProofsService {
   async submitPhoto(userId: string, slug: string, file: Buffer, note: string) {
     const { c, p, period } = await this.target(userId, slug, 'photo');
     const flags: string[] = [];
-    const exif = await exifr.parse(file, ['DateTimeOriginal', 'CreateDate', 'ModifyDate', 'OffsetTimeOriginal', 'Software']).catch(() => null);
+    const exif = await exifr.parse(file, EXIF_TAGS).catch(() => null);
     const takenAt: Date | null = exif?.DateTimeOriginal ?? exif?.CreateDate ?? null;
     const metadata = photoMetadataFlags(
       { takenAt, modifiedAt: exif?.ModifyDate ?? null, zoned: Boolean(exif?.OffsetTimeOriginal), software: exif?.Software ?? null },
       { start: periodStart(c, period), end: periodEnd(c, period), day: period + 1, now: new Date() },
     );
     flags.push(...metadata);
-    // Strip metadata (location!) before storing.
-    const clean = await (await openImage(file)).rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+    // Strip metadata (location!) before storing. Reviewers get the camera facts below instead, never the coordinates.
+    const image = await openImage(file);
+    const original = await image.metadata();
+    const clean = await image.rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
     const phash = await dhash(clean);
-    const recent = await this.proofs.find({ where: { kind: 'photo', createdAt: MoreThan(new Date(Date.now() - 45 * 86_400_000)), phash: Not('') }, select: { id: true, userId: true, phash: true }, take: 5000 });
-    for (const r of recent) {
-      if (!r.phash || hamming(r.phash, phash) > 6) continue;
-      if (r.userId === userId) {
-        flags.push('Looks the same as one of your earlier photos');
-      } else {
-        const other = await this.users.findOneBy({ id: r.userId });
-        flags.push(`${Math.round((1 - hamming(r.phash, phash) / 64) * 100)}% match with a photo submitted by @${other?.handle ?? 'another member'}`);
-        await this.risk.addSignal(userId, 'duplicate_proof', 'Submitted a photo matching another member’s', 35, `photo:${userId}:${r.id}`, r.userId);
-      }
-      break;
+    // Same-user matches win over other members' so the flag points at the most likely reuse.
+    const match = await this.closestPhoto(phash, new Date(Date.now() - 45 * 86_400_000), { preferUser: userId });
+    if (match && match.userId === userId) {
+      flags.push('Looks the same as one of your earlier photos');
+    } else if (match) {
+      const other = await this.users.findOne({ where: { id: match.userId }, select: { id: true, handle: true } });
+      flags.push(`${Math.round((1 - match.distance / 64) * 100)}% match with a photo submitted by @${other?.handle ?? 'another member'}`);
+      await this.risk.addSignal(userId, 'duplicate_proof', 'Submitted a photo matching another member’s', 35, `photo:${userId}:${match.id}`, match.userId);
     }
+    const meta = photoMeta(exif, original, file);
     const key = await this.storage.put('proofs', clean, 'image/jpeg');
     const saved = await this.proofs.save(
-      this.proofs.create({ userId, participantId: p.id, challengeId: c.id, period, kind: 'photo', fileKey: key, note: note.slice(0, 500), phash, takenAt, flags, status: 'pending_review', payload: { ...(this.photoCode(c, period) ? { code: this.photoCode(c, period) } : {}) } }),
+      this.proofs.create({ userId, participantId: p.id, challengeId: c.id, period, kind: 'photo', fileKey: key, note: note.slice(0, 500), phash, takenAt, flags, status: 'pending_review', payload: { ...(this.photoCode(c, period) ? { code: this.photoCode(c, period) } : {}), meta } }),
     );
     if (metadata.length) await this.reportFakePhoto(c, userId, saved.id, period + 1, metadata);
     this.events.emit(Events.ProofSubmitted, { proofId: saved.id, userId, challengeId: c.id } satisfies ProofSubmittedEvent);
@@ -706,13 +758,18 @@ export class ProofsService {
 
   async queue() {
     const rows = await this.proofs.find({ where: { status: 'pending_review' }, order: { createdAt: 'ASC' }, take: 200 });
-    const users = rows.length ? await this.users.findBy({ id: In([...new Set(rows.map((r) => r.userId))]) }) : [];
-    const challenges = rows.length ? await this.challenges.findBy({ id: In([...new Set(rows.map((r) => r.challengeId))]) }) : [];
+    if (!rows.length) return [];
+    const [users, challenges] = await Promise.all([
+      this.users.find({ where: { id: In([...new Set(rows.map((r) => r.userId))]) }, select: { id: true, name: true, handle: true, hue: true, avatarUrl: true } }),
+      this.challenges.findBy({ id: In([...new Set(rows.map((r) => r.challengeId))]) }),
+    ]);
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const challengeById = new Map(challenges.map((c) => [c.id, c]));
     const now = Date.now();
     return rows
       .map((r) => {
-        const u = users.find((x) => x.id === r.userId)!;
-        const c = challenges.find((x) => x.id === r.challengeId);
+        const u = userById.get(r.userId)!;
+        const c = challengeById.get(r.challengeId);
         // Flagged proofs the host didn't decide in time are Stake-Sync's to decide now.
         const escalated = Boolean(c && suspicious(r.flags) && this.reviewDeadline(c, r.period).getTime() <= now);
         return {
@@ -724,6 +781,133 @@ export class ProofsService {
         };
       })
       .sort((a, b) => Number(b.escalated) - Number(a.escalated));
+  }
+
+  /**
+   * The closest earlier photo by perceptual hash, worked out in Postgres (Hamming distance on the
+   * 64-bit hash) so we never pull thousands of rows into Node. Null when nothing is within `max` bits.
+   */
+  private async closestPhoto(phash: string, since: Date, opts: { excludeId?: string; preferUser?: string; max?: number } = {}) {
+    const distance = "length(replace((('x' || p.phash)::bit(64) # ('x' || CAST(:hash AS text))::bit(64))::text, '0', ''))";
+    const q = this.proofs
+      .createQueryBuilder('p')
+      .select('p.id', 'id')
+      .addSelect('p.user_id', 'userId')
+      .addSelect('p.created_at', 'createdAt')
+      .addSelect(distance, 'distance')
+      .where("p.kind = 'photo'")
+      .andWhere('p.created_at > :since', { since })
+      .andWhere('length(p.phash) = 16')
+      .andWhere(`${distance} <= :max`, { hash: phash, max: opts.max ?? 6 });
+    if (opts.excludeId) q.andWhere('p.id <> :excludeId', { excludeId: opts.excludeId });
+    if (opts.preferUser) q.orderBy('(p.user_id = :preferUser)', 'DESC').setParameter('preferUser', opts.preferUser).addOrderBy('distance', 'ASC');
+    else q.orderBy('distance', 'ASC');
+    const row = await q.limit(1).getRawOne<{ id: string; userId: string; createdAt: Date; distance: number | string }>();
+    return row ? { ...row, distance: Number(row.distance) } : null;
+  }
+
+  /** Decided proofs, newest decision first, one page at a time. Filters: outcome and member handle. */
+  async history(opts: { status?: string; user?: string; cursor?: string; limit?: unknown } = {}) {
+    const limit = pageLimit(opts.limit);
+    const cursor = decodeCursor(opts.cursor);
+    const decided = 'COALESCE(p.reviewed_at, p.created_at)';
+    const q = this.proofs.createQueryBuilder('p').where("p.status <> 'pending_review'");
+    if (opts.status && ['approved', 'rejected', 'auto_approved'].includes(opts.status)) q.andWhere('p.status = :status', { status: opts.status });
+    if (opts.user) {
+      const u = await this.users.findOne({ where: { handle: opts.user.replace(/^@/, '').toLowerCase() }, select: { id: true } });
+      if (!u) return { items: [], next: null };
+      q.andWhere('p.user_id = :uid', { uid: u.id });
+    }
+    if (cursor) q.andWhere(`(${decided}, p.id) < (:at, :id)`, { at: cursor.at, id: cursor.id });
+    const rows = await q.orderBy(decided, 'DESC').addOrderBy('p.id', 'DESC').limit(limit + 1).getMany();
+    const page = rows.slice(0, limit);
+    const people = [...new Set(page.flatMap((r) => [r.userId, r.reviewedById].filter((x): x is string => Boolean(x))))];
+    const [users, challenges] = await Promise.all([
+      people.length ? this.users.find({ where: { id: In(people) }, select: { id: true, name: true, handle: true, hue: true, avatarUrl: true } }) : [],
+      page.length ? this.challenges.find({ where: { id: In([...new Set(page.map((r) => r.challengeId))]) }, select: { id: true, title: true, slug: true } }) : [],
+    ]);
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const challengeById = new Map(challenges.map((c) => [c.id, c]));
+    const last = page[page.length - 1];
+    return {
+      items: page.map((r) => {
+        const u = userById.get(r.userId);
+        const by = r.reviewedById ? userById.get(r.reviewedById) : null;
+        return {
+          ...this.view(r),
+          user: u ? { name: u.name, handle: u.handle, hue: u.hue, avatarUrl: u.avatarUrl } : { name: 'Deleted member', handle: '', hue: 0, avatarUrl: null },
+          challenge: challengeById.get(r.challengeId)?.title ?? '',
+          challengeSlug: challengeById.get(r.challengeId)?.slug ?? null,
+          reviewedAt: (r.reviewedAt ?? r.createdAt).toISOString(),
+          reviewer: by ? { name: by.name, handle: by.handle } : null,
+        };
+      }),
+      next: rows.length > limit && last ? encodeCursor(last.reviewedAt ?? last.createdAt, last.id) : null,
+    };
+  }
+
+  /** Everything a reviewer needs to inspect one proof: camera facts, the stored file, checks and the closest match. */
+  async details(id: string) {
+    const p = await this.proofs.findOneBy({ id });
+    if (!p) throw notFound('proof');
+    const isVideo = p.payload?.media === 'video';
+    const [user, challenge, stored, match] = await Promise.all([
+      this.users.findOne({ where: { id: p.userId }, select: { id: true, name: true, handle: true } }),
+      this.challenges.findOne({ where: { id: p.challengeId }, select: { id: true, title: true, slug: true } }),
+      this.storedFacts(p.fileKey, isVideo ? ((p.payload.bytes as number | undefined) ?? null) : undefined),
+      p.kind === 'photo' && p.phash && p.phash.length === 16 ? this.closestPhoto(p.phash, new Date(p.createdAt.getTime() - 45 * 86_400_000), { excludeId: p.id, preferUser: p.userId }) : null,
+    ]);
+    const [matchProof, matchUser] = match
+      ? await Promise.all([
+          this.proofs.findOne({ where: { id: match.id }, select: { id: true, status: true, createdAt: true, period: true, challengeId: true } }),
+          this.users.findOne({ where: { id: match.userId }, select: { id: true, name: true, handle: true } }),
+        ])
+      : [null, null];
+    return {
+      id: p.id,
+      kind: p.kind,
+      media: isVideo ? ('video' as const) : p.kind === 'photo' ? ('photo' as const) : null,
+      day: p.period + 1,
+      status: p.status,
+      submitted: p.createdAt.toISOString(),
+      takenAt: p.takenAt?.toISOString() ?? null,
+      note: p.note || null,
+      code: (p.payload?.code as string | undefined) ?? null,
+      flags: p.flags,
+      user: user ? { name: user.name, handle: user.handle } : null,
+      challenge: challenge ? { title: challenge.title, slug: challenge.slug } : null,
+      /** Camera facts read from the original upload. Null for photos sent before these were kept. */
+      original: (p.payload?.meta as PhotoMeta | undefined) ?? null,
+      stored,
+      fingerprint: p.kind === 'photo' ? p.phash : null,
+      autoReview: (p.payload?.autoReview as AutoReviewView | undefined) ?? null,
+      match:
+        match && matchProof
+          ? {
+              id: match.id,
+              sameUser: match.userId === p.userId,
+              similarity: Math.round((1 - match.distance / 64) * 100),
+              submitted: matchProof.createdAt.toISOString(),
+              status: matchProof.status,
+              day: matchProof.period + 1,
+              sameChallenge: matchProof.challengeId === p.challengeId,
+              user: matchUser ? { name: matchUser.name, handle: matchUser.handle } : null,
+            }
+          : null,
+    };
+  }
+
+  /** Size and format of the stored copy (photos are re-encoded, so this differs from the original). */
+  private async storedFacts(key: string | null, videoBytes?: number | null) {
+    if (!key) return null;
+    if (videoBytes !== undefined) return { format: mimeOf(key), bytes: videoBytes, width: null, height: null };
+    try {
+      const data = await this.storage.get(key);
+      const m = await sharp(data).metadata();
+      return { format: m.format ?? mimeOf(key), bytes: data.length, width: m.width ?? null, height: m.height ?? null };
+    } catch {
+      return null;
+    }
   }
 
   async review(adminId: string, id: string, approve: boolean, reason: string) {
