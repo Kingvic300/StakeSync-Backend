@@ -304,4 +304,14 @@ export class UpdateChallengeDto {
   @IsOptional()
   @IsBoolean()
   chat?: boolean;
+
+  /**
+   * More spots for a group challenge while joining is open. It can only go up; null removes
+   * the limit. Escrow challenges can't change it, because the program holds the limit.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(2)
+  @Max(100_000)
+  limit?: number | null;
 }

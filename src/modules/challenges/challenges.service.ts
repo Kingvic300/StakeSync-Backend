@@ -9,7 +9,7 @@ import { openImage } from '../../common/images.js';
 import { AppError, forbidden, notFound } from '../../common/errors.js';
 import { Events, type ChallengeEvent } from '../../common/events.js';
 import { REAL_MONEY_OFF, realMoneyEnabled, toUnits, toUsd, USDC } from '../../common/money.js';
-import { ladderBps } from '../../common/settlement-math.js';
+import { isDuel, ladderBps } from '../../common/settlement-math.js';
 import { AuditService } from '../../core/audit.service.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { StorageService } from '../../core/storage.service.js';
@@ -666,10 +666,11 @@ export class ChallengesService {
     return this.view(saved, userId);
   }
 
-  async update(userId: string, slug: string, dto: { summary?: string; chat?: boolean }) {
+  async update(userId: string, slug: string, dto: { summary?: string; chat?: boolean; limit?: number | null }) {
     const c = await this.bySlug(slug);
     if (!(await this.canManage(c, userId))) throw forbidden();
-    // Rules are locked into the escrow; only the summary, banner and chat setting can change (PRD §7).
+    // Rules are locked into the escrow; only the summary, banner, chat setting and spots can change (PRD §7).
+    if (dto.limit !== undefined && dto.limit !== c.participantLimit) await this.addSpots(userId, c, dto.limit);
     if (dto.summary !== undefined) c.summary = dto.summary.trim();
     const chatChanged = dto.chat !== undefined && dto.chat !== c.chatEnabled;
     if (dto.chat !== undefined) c.chatEnabled = dto.chat;
@@ -677,6 +678,34 @@ export class ChallengesService {
     // People with the chat open see it switch off (or back on) straight away.
     if (chatChanged) this.events.emit('community.live', { room: `challenge:${c.id}`, event: 'chat_settings', payload: { enabled: c.chatEnabled } });
     return this.view(c, userId);
+  }
+
+  /**
+   * Opens more spots after people have joined. Only ever more room: nobody's place or terms
+   * change, so it's the one rule the host may still touch. The rules document is rebuilt with
+   * the new limit, so people joining from now on accept the version that says it.
+   */
+  private async addSpots(userId: string, c: Challenge, limit: number | null) {
+    if (isDuel(c)) throw new AppError('duel_fixed', 'A 1-on-1 is always two people. Make a group challenge to have more.', HttpStatus.CONFLICT);
+    if (c.status !== 'open' || new Date() >= c.joinBy) throw new AppError('join_closed', 'Joining has closed, so the number of spots can’t change.', HttpStatus.CONFLICT);
+    // The escrow program checks the limit itself and has no way to change it.
+    if (c.onChain) throw new AppError('spots_locked', 'The escrow holds this challenge’s spot limit, so it can’t change. Invite people from a new challenge instead.', HttpStatus.CONFLICT);
+    if (c.participantLimit === null) throw new AppError('no_limit', 'This challenge already has no limit on spots.', HttpStatus.CONFLICT);
+    if (limit !== null && limit < c.participantLimit) {
+      throw new AppError('spots_only_up', `Spots can only go up. It has ${c.participantLimit} now; choose more, or no limit.`, HttpStatus.CONFLICT);
+    }
+    const { maxParticipants } = await this.settings.limits();
+    if (limit !== null && limit > maxParticipants) throw new AppError('too_many_spots', `Challenges can have up to ${maxParticipants.toLocaleString('en')} people.`);
+    const before = c.participantLimit;
+    const oldHash = c.rulesHash;
+    c.participantLimit = limit;
+    const user = await this.users.findOneByOrFail({ id: c.creatorId });
+    const org = c.orgId ? await this.orgs.findOneBy({ id: c.orgId }) : null;
+    const { doc, hash } = rulesDocument(c, user.name, org?.name ?? null);
+    c.rulesHash = hash;
+    await this.challenges.save(c);
+    await this.rules.update({ challengeId: c.id }, { doc, hash });
+    await this.audit.log(userId, 'Added spots', c.title, `${before} to ${limit ?? 'no limit'}; rules ${oldHash.slice(0, 12)} to ${hash.slice(0, 12)}`);
   }
 
   async setBanner(userId: string, slug: string, file: Buffer) {

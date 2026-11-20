@@ -356,7 +356,7 @@ export class Challenge extends BaseEntity {
   rulesHash: string;
 }
 
-/** The exact rules document people accept (PRD §7). Immutable once anyone has joined. */
+/** The exact rules document people accept (PRD §7). Immutable once anyone has joined, except that the host may add spots. */
 @Entity('challenge_rules')
 export class ChallengeRule extends BaseEntity {
   @Index({ unique: true })
