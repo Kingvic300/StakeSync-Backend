@@ -54,6 +54,20 @@ export class User extends BaseEntity {
   @Column({ type: 'varchar', length: 12, default: 'ink' })
   profileTheme: string;
 
+  /** Social handles the person chose to share (no @, no URL). Null when not given. */
+  @Column({ type: 'varchar', length: 15, nullable: true })
+  xHandle: string | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  linkedinHandle: string | null;
+
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  instagramHandle: string | null;
+
+  /** Last time the "add your socials" prompt was shown and closed or saved. Paces how often it comes back. */
+  @Column({ type: 'timestamptz', nullable: true })
+  socialPromptAt: Date | null;
+
   @Column({ type: 'varchar', length: 64, default: 'Africa/Lagos' })
   timezone: string;
 

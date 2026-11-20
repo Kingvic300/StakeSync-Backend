@@ -5,6 +5,7 @@ import { In, Not, Repository } from 'typeorm';
 import { randomCode, sha256Hex } from '../../common/crypto.js';
 import { openImage } from '../../common/images.js';
 import { AppError, conflict, errMsg, notFound } from '../../common/errors.js';
+import { socialHandle } from './socials.js';
 import { ProviderAuthError } from '../../common/http.js';
 import { Events, type LinkedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { toUsd } from '../../common/money.js';
@@ -37,6 +38,10 @@ export interface UpdateProfile {
   handle?: string;
   bio?: string;
   profileTheme?: string;
+  xHandle?: string;
+  linkedinHandle?: string;
+  instagramHandle?: string;
+  socialPromptSeen?: boolean;
   timezone?: string;
   interests?: string[];
   privacy?: Partial<PrivacySettings>;
@@ -116,6 +121,8 @@ export class UsersService {
       hasPassword: Boolean(u.passwordHash),
       bio: u.bio,
       profileTheme: u.profileTheme,
+      socials: { x: u.xHandle, linkedin: u.linkedinHandle, instagram: u.instagramHandle },
+      socialPromptAt: u.socialPromptAt?.toISOString() ?? null,
       timezone: u.timezone,
       interests: u.interests,
       fundingPreference: u.fundingPreference,
@@ -147,6 +154,10 @@ export class UsersService {
     if (dto.name !== undefined) u.name = dto.name.trim();
     if (dto.bio !== undefined) u.bio = dto.bio.trim();
     if (dto.profileTheme !== undefined) u.profileTheme = dto.profileTheme;
+    if (dto.xHandle !== undefined) u.xHandle = socialHandle('x', dto.xHandle);
+    if (dto.linkedinHandle !== undefined) u.linkedinHandle = socialHandle('linkedin', dto.linkedinHandle);
+    if (dto.instagramHandle !== undefined) u.instagramHandle = socialHandle('instagram', dto.instagramHandle);
+    if (dto.socialPromptSeen) u.socialPromptAt = new Date();
     if (dto.timezone !== undefined) {
       try {
         new Intl.DateTimeFormat('en', { timeZone: dto.timezone });
@@ -220,6 +231,7 @@ export class UsersService {
       private: false,
       bio: u.bio,
       theme: u.profileTheme,
+      socials: { x: u.xHandle, linkedin: u.linkedinHandle, instagram: u.instagramHandle },
       score: u.score,
       joined: MONTH.format(u.createdAt),
       entered: parts.length,

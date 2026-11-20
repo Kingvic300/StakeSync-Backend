@@ -60,6 +60,27 @@ class UpdateMeDto {
   @IsIn(PROFILE_THEMES)
   profileTheme?: string;
 
+  /** Social handles: a handle, @handle or profile link. Empty string clears it. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  xHandle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  linkedinHandle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  instagramHandle?: string;
+
+  /** The "add your socials" prompt was closed or saved: start its wait again. */
+  @IsOptional()
+  @IsBoolean()
+  socialPromptSeen?: boolean;
+
   @IsOptional()
   @IsString()
   timezone?: string;
