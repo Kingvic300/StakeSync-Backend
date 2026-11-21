@@ -36,6 +36,8 @@ const MIN = 60_000;
 const NO_CONNECTION = "We couldn't check this day because your";
 const BACKOFF = [10, 30, 60, 120, 240, 480].map((m) => m * MIN);
 const MAX_JOBS_PER_TICK = 300;
+/** How often live progress is re-read for count challenges. LeetCode is unofficial and rate-sensitive, so hourly. */
+const PROGRESS_EVERY: Partial<Record<ProviderKey, number>> = { leetcode: 60 * MIN };
 
 type Combined = { kind: 'result'; result: DayResult } | { kind: 'unavailable'; auth: boolean; reason: string };
 
@@ -346,7 +348,7 @@ export class VerificationService {
         const final = ended ? await this.verifications.findOneBy({ participantId: p.id, period: last }) : null;
         if (final && ['verified', 'failed', 'disputed', 'excused'].includes(final.state)) continue;
         if (final?.nextAttemptAt && final.nextAttemptAt > now) continue;
-        const fresh = !p.progressCheckedAt || now.getTime() - p.progressCheckedAt.getTime() > 30 * MIN;
+        const fresh = !p.progressCheckedAt || now.getTime() - p.progressCheckedAt.getTime() > (PROGRESS_EVERY[c.providers[0]] ?? 30 * MIN);
         if (!ended && !fresh) continue;
         await this.countOne(c, p, ended, final ?? undefined).catch((e) => this.log.error(`count ${p.id}`, e instanceof Error ? e.stack : e));
       }
