@@ -31,6 +31,7 @@ import { livePostPlatforms } from '../verification/clients/posts.js';
 import { healthEnabled } from '../../common/providers.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
 import { currentPeriod } from './schedule.js';
+import { reachedAt, standingCompare } from './standings.js';
 import { challengeView, defaultUnit, person, requirementText, stakeLost } from './views.js';
 import { plural } from '../../common/plural.js';
 
@@ -777,17 +778,20 @@ export class ChallengesService {
     const rows = await this.participants
       .createQueryBuilder('p')
       .innerJoin(User, 'u', 'u.id = p.user_id')
-      .select(['p.user_id AS user_id', 'p.status AS status', 'p.verified_count AS verified', 'p.missed_count AS missed', 'p.progress AS progress', 'p.rank AS rank', 'p.previous_rank AS previous'])
+      .select(['p.id AS id', 'p.user_id AS user_id', 'p.status AS status', 'p.verified_count AS verified', 'p.missed_count AS missed', 'p.progress AS progress', 'p.rank AS rank', 'p.previous_rank AS previous', 'p.activated_at AS activated'])
       .addSelect(['p.stake AS stake', 'p.penalty AS penalty', 'p.claimable AS claimable', 'p.left_at AS left_at', 'p.settled AS settled', 'p.completed AS done'])
       .addSelect(['u.name AS name', 'u.handle AS handle', 'u.hue AS hue', 'u.avatar_url AS avatar', "u.privacy->>'showOnLeaderboards' AS visible"])
       .where("p.challenge_id = :id AND p.status IN ('active', 'completed', 'failed')", { id: c.id })
-      .orderBy(c.mode === 'days' ? 'p.verified_count' : 'p.progress', 'DESC')
-      .addOrderBy('p.missed_count', 'ASC')
-      .addOrderBy('p.activated_at', 'ASC')
-      .limit(500)
-      .getRawMany<{ user_id: string; verified: number; missed: number; progress: number; name: string; handle: string; hue: number; avatar: string | null; visible: string | null; previous: number | null; status: string; stake: string; penalty: string; claimable: string; left_at: Date | null; settled: boolean; done: boolean | null }>();
+      .getRawMany<{ id: string; user_id: string; verified: number; missed: number; progress: number; name: string; handle: string; hue: number; avatar: string | null; visible: string | null; previous: number | null; activated: Date | null; status: string; stake: string; penalty: string; claimable: string; left_at: Date | null; settled: boolean; done: boolean | null }>();
+    const reached = c.mode === 'days' ? await reachedAt(this.participants.manager, c.id) : new Map<string, number>();
+    const cmp = standingCompare(c.mode, reached);
+    const ordered = rows
+      .map((r) => ({ r, s: { id: r.id, verifiedCount: Number(r.verified), progress: Number(r.progress), missedCount: Number(r.missed), activatedAt: r.activated } }))
+      .sort((a, b) => cmp(a.s, b.s))
+      .slice(0, 500)
+      .map((x) => x.r);
     const ended = c.status === 'ended';
-    return rows.map((r, i) => {
+    return ordered.map((r, i) => {
       const you = r.user_id === viewerId;
       const outcome = ended ? (r.status === 'completed' ? 'won' : r.status === 'failed' ? 'lost' : undefined) : undefined;
       const hidden = r.visible === 'false' && !you;

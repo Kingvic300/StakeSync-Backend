@@ -15,6 +15,7 @@ import { Verification } from '../verification/entities/verification.entities.js'
 import { VerificationService } from '../verification/verification.service.js';
 import { Challenge, Participant } from './entities/challenge.entities.js';
 import { ParticipationService } from './participation.service.js';
+import { reachedAt, standingCompare } from './standings.js';
 import { currentPeriod, periodEnd, periodStart, settleAfter } from './schedule.js';
 import { leetcodeQuestion } from '../verification/clients/leetcode.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
@@ -235,12 +236,8 @@ export class LifecycleService {
     const live = await this.challenges.findBy({ status: In(['live', 'settling']) });
     for (const c of live) {
       const ps = await this.participants.find({ where: { challengeId: c.id, status: In(['active', 'completed', 'failed']) } });
-      const sorted = [...ps].sort(
-        (a, b) =>
-          (c.mode === 'days' ? b.verifiedCount - a.verifiedCount : b.progress - a.progress) ||
-          a.missedCount - b.missedCount ||
-          (a.activatedAt?.getTime() ?? 0) - (b.activatedAt?.getTime() ?? 0),
-      );
+      const reached = c.mode === 'days' ? await reachedAt(this.participants.manager, c.id) : new Map<string, number>();
+      const sorted = [...ps].sort(standingCompare(c.mode, reached));
       for (const [i, p] of sorted.entries()) {
         const rank = i + 1;
         if (p.rank === rank) continue;
