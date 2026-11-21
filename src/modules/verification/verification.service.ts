@@ -355,6 +355,32 @@ export class VerificationService {
     }
   }
 
+  /** Runs the day and count checks now, the same pass the 5-minute cron runs, for every provider. */
+  async checkNow() {
+    await this.runDays();
+    await this.runCounts();
+  }
+
+  /**
+   * Re-reads live progress now for every active participant in every live count challenge, all
+   * providers, ignoring the usual refresh interval. Only progress is written: no day or final
+   * decision is made here, so this can't change anyone's result.
+   */
+  async refreshProgressNow() {
+    const now = new Date();
+    const list = await this.challenges.findBy({ status: In(['live', 'settling']), mode: 'count' });
+    let participants = 0;
+    for (const c of list) {
+      if (now >= c.endsAt) continue;
+      const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+      for (const p of ps) {
+        await this.countOne(c, p, false).catch((e) => this.log.error(`refresh ${p.id}`, e instanceof Error ? e.stack : e));
+        participants++;
+      }
+    }
+    return { challenges: list.length, participants };
+  }
+
   private async countOne(c: Challenge, p: Participant, ended: boolean, existing?: Verification) {
     const key = c.providers[0];
     const adapter = this.adapters.get(key)!;
