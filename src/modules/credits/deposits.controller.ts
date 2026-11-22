@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { IsIn, IsString, Length, Matches } from 'class-validator';
 import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
@@ -89,6 +89,8 @@ export class DepositsController {
   }
 
   /** Veil Connect: whether Pay is on, and the account and limits the app needs. */
+  // Never cached: a stale "off" answer would hide Veil after it's turned on.
+  @Header('Cache-Control', 'no-store')
   @Get('deposit/veil')
   veilConfig() {
     return this.deposits.veilConfig();
