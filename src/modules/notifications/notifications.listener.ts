@@ -200,7 +200,7 @@ export class NotificationsListener {
         body: credits
           ? `It’s on your profile as a verified achievement. ${p.claimable > 0n ? `${usd(p.claimable)} in ${c.creditPool === 'bought' ? 'bought' : 'welcome'} credits (your stake back plus any winnings) is in your balance.` : 'Your stake and any winnings are back in your balance.'}`
           : 'It’s on your profile as a verified achievement. If you staked, your money and any reward are ready to claim in your wallet.',
-        href: credits ? '/wallet' : '/wallet#claims',
+        href: credits ? `/c/${c.slug}?finish=${p.id}` : '/wallet#claims',
         email: true,
         emailAction: credits ? 'See your balance' : 'Claim your money',
         dedupeKey: `completed:${p.id}`,

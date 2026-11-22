@@ -5,8 +5,14 @@ import sharp from 'sharp';
 import { Repository } from 'typeorm';
 import { errMsg } from '../../common/errors.js';
 import { StorageService } from '../../core/storage.service.js';
-import { Challenge } from '../challenges/entities/challenge.entities.js';
+import { Challenge, Participant } from '../challenges/entities/challenge.entities.js';
+import { User } from '../users/entities/user.entities.js';
 import { Organization } from '../organizations/entities/organization.entities.js';
+
+const ordinal = (n: number) => {
+  const v = n % 100;
+  return `${n}${['th', 'st', 'nd', 'rd'][(v - 20) % 10] || ['th', 'st', 'nd', 'rd'][v] || 'th'}`;
+};
 
 /** Card size the big messaging apps and social sites expect. */
 export const CARD = { width: 1200, height: 630 };
@@ -40,6 +46,8 @@ export class PreviewsService {
   constructor(
     @InjectRepository(Challenge) private readonly challenges: Repository<Challenge>,
     @InjectRepository(Organization) private readonly orgs: Repository<Organization>,
+    @InjectRepository(Participant) private readonly participants: Repository<Participant>,
+    @InjectRepository(User) private readonly users: Repository<User>,
     private readonly storage: StorageService,
     private readonly config: ConfigService,
   ) {}
@@ -72,6 +80,11 @@ export class PreviewsService {
     const image = `${api}/api/previews/image?path=${encodeURIComponent(path.split('?')[0])}`;
     if (t.kind === 'challenge') {
       const c = t.c;
+      const finish = await this.finishOf(path, c);
+      if (finish) {
+        // A finish share: who finished where, in which challenge.
+        return { title: `${finish.name} finished ${ordinal(finish.rank)} in ${c.title} · Stake-Sync`, description: `${ordinal(finish.rank)} place. ${c.summary || c.requirement}`, image: c.bannerUrl ? image : null };
+      }
       return { title: `${c.title} · Stake-Sync`, description: c.summary || c.requirement, image: c.bannerUrl ? image : null };
     }
     const o = t.o;
@@ -82,6 +95,16 @@ export class PreviewsService {
     };
   }
 
+  /** A finish share: `?finish=<participant id>` on a public challenge, for someone who has a placing there. */
+  private async finishOf(path: string, c: Challenge): Promise<{ name: string; rank: number } | null> {
+    const id = /[?&]finish=([0-9a-f-]{36})(?:&|$)/i.exec(path)?.[1];
+    if (!id || c.privacy !== 'public') return null;
+    const p = await this.participants.findOneBy({ id, challengeId: c.id });
+    if (!p || !p.rank || p.rank < 1) return null;
+    const u = await this.users.findOneBy({ id: p.userId });
+    return { name: u?.name ?? 'Someone', rank: p.rank };
+  }
+
   /** A 1200×630 JPEG: the challenge banner, or the organization logo on the brand ground. Null if there's nothing to show. */
   async image(path: string): Promise<Buffer | null> {
     const t = await this.target(path);
@@ -90,7 +113,13 @@ export class PreviewsService {
     const src = await this.load(url);
     if (!src) return null;
     if (t!.kind === 'challenge') {
-      return sharp(src, { failOn: 'error' }).rotate().resize(CARD.width, CARD.height, { fit: 'cover', position: 'attention' }).jpeg({ quality: 84, mozjpeg: true }).toBuffer();
+      const banner = await sharp(src, { failOn: 'error' }).rotate().resize(CARD.width, CARD.height, { fit: 'cover', position: 'attention' }).jpeg({ quality: 84, mozjpeg: true }).toBuffer();
+      const finish = t!.kind === 'challenge' ? await this.finishOf(path, t!.c) : null;
+      if (!finish) return banner;
+      // Finish share: a band across the bottom with the rank and the name.
+      const esc = (x: string) => x.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch);
+      const band = Buffer.from(`<svg width="${CARD.width}" height="200"><rect width="${CARD.width}" height="200" fill="rgba(20,22,40,0.82)"/><text x="60" y="95" font-family="sans-serif" font-size="64" font-weight="700" fill="#FFD23F">${esc(ordinal(finish.rank).toUpperCase())} PLACE</text><text x="60" y="160" font-family="sans-serif" font-size="44" fill="#ffffff">${esc(finish.name)} · ${esc(t!.c.title)}</text></svg>`);
+      return sharp(banner).composite([{ input: band, top: CARD.height - 200, left: 0 }]).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
     }
     // A logo, rounded, in the middle of the card.
     const size = 380;
