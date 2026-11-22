@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { STELLAR_USDC_ISSUER } from './stellar-deposits.js';
-import { veilUsdcFrom, type VeilOperation } from './veil.js';
+import { veilUsdcFrom, veilUsdcSender, type VeilOperation } from './veil.js';
 
 const WALLET = 'CAVEILWALLETCONTRACTADDRESSXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
 const TREASURY = 'GTREASURYACCOUNTXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
@@ -38,5 +38,13 @@ describe('veilUsdcFrom', () => {
   it('reads a classic USDC payment too', () => {
     const payment: VeilOperation = { type: 'payment', ...usdc, from: WALLET, to: TREASURY, amount: '3.0000000' };
     expect(veilUsdcFrom([payment], WALLET, TREASURY)).toBe(3_000_000n);
+  });
+
+  it('finds the single sender without knowing the wallet in advance', () => {
+    expect(veilUsdcSender([veilOp([transfer])], TREASURY)).toEqual({ units: 20_000_000n, from: WALLET });
+  });
+
+  it('rejects a payment with more than one sender', () => {
+    expect(veilUsdcSender([veilOp([transfer, { ...transfer, from: 'CAOTHERWALLET' }])], TREASURY)).toBeNull();
   });
 });

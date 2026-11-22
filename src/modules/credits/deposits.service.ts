@@ -10,7 +10,7 @@ import { AppError, notFound, unavailable } from '../../common/errors.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { CreditEntry, Deposit, DepositAccount, PendingTopup, type DepositProvider } from '../payments/entities/payment.entities.js';
+import { CreditEntry, Deposit, DepositAccount, PendingTopup, VeilIntent, type DepositProvider } from '../payments/entities/payment.entities.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { USDC_DECIMALS } from '../payments/solana/stake-sync.constants.js';
 import { User } from '../users/entities/user.entities.js';
@@ -18,9 +18,10 @@ import { arrivalPrice, buyRateProblem, FxService } from './fx.service.js';
 import { PAYSTACK_ACCOUNT_CHARGE, paystackAccountsEnabled, PaystackService, upstreamStatus } from './paystack.service.js';
 import { RefundCasesService } from './refund-cases.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
-import { horizonUrl, memoKey, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
+import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
 import { checkVeilPayment, veilEnabled, VEIL_MAX_USDC } from './veil.js';
+import { randomToken } from '../../common/crypto.js';
 import { StrKey } from '@stellar/stellar-sdk';
 
 /** Settings key holding where the Stellar deposit scan left off: `{ account, token }` (Horizon paging token). */
@@ -72,6 +73,7 @@ export class DepositsService {
     @InjectRepository(DepositAccount) private readonly accounts: Repository<DepositAccount>,
     @InjectRepository(Deposit) private readonly deposits: Repository<Deposit>,
     @InjectRepository(PendingTopup) private readonly pendingTopups: Repository<PendingTopup>,
+    @InjectRepository(VeilIntent) private readonly veilIntents: Repository<VeilIntent>,
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly rubies: RubiesService,
     private readonly paystack: PaystackService,
@@ -629,35 +631,65 @@ export class DepositsService {
   }
 
   /**
-   * The app reports the Stellar hash of a Veil payment. Credits once, after Stellar shows a successful
-   * USDC payment from this person's linked wallet to our account. A hash that isn't on the ledger yet
-   * returns pending; the app asks again.
+   * One payment, asked for by the person: a reference that only their browser holds, for one amount, valid
+   * for 30 minutes. The app asks for this as soon as an amount is entered, so Veil opens once, on Pay.
    */
-  async confirmVeil(userId: string, hash: string) {
+  async createVeilIntent(userId: string, amount: number) {
     const account = stellarDepositAccount();
     if (!veilEnabled() || !account) throw unavailable('Veil payments are not open yet.');
-    const wallet = await this.accounts.findOneBy({ userId, provider: 'veil' });
-    if (!wallet) throw notFound('Veil wallet');
+    const units = stellarAmountToUnits(String(amount));
+    if (!units || units < USDC || amount > VEIL_MAX_USDC) {
+      throw new AppError('invalid_amount', `Enter between 1 and ${VEIL_MAX_USDC.toLocaleString('en-US')} USDC.`, HttpStatus.BAD_REQUEST);
+    }
+    const reference = randomToken(16);
+    const expiresAt = new Date(Date.now() + 30 * 60_000);
+    await this.veilIntents.save(this.veilIntents.create({ userId, reference, amountUnits: units, expiresAt, usedAt: null }));
+    return { reference, to: account, asset: 'USDC' as const, amount: String(amount), expiresAt: expiresAt.toISOString() };
+  }
+
+  /**
+   * The app reports the Stellar hash and the reference of a Veil payment. Credits once, after Stellar shows
+   * a successful USDC payment into our account from one sender. The first payment a person makes binds
+   * their Veil wallet to the account; after that only that wallet can pay.
+   */
+  async confirmVeil(userId: string, hash: string, reference: string) {
+    const account = stellarDepositAccount();
+    if (!veilEnabled() || !account) throw unavailable('Veil payments are not open yet.');
+    const intent = await this.veilIntents.findOneBy({ reference, userId });
+    if (!intent || intent.usedAt || intent.expiresAt < new Date()) {
+      throw new AppError('payment_expired', 'That payment has expired. Start it again.', HttpStatus.BAD_REQUEST);
+    }
     const id = hash.trim().toLowerCase();
     const done = await this.deposits.findOneBy({ provider: 'veil', externalId: id });
     if (done) {
       if (done.userId !== userId) throw new AppError('invalid_tx', 'That payment belongs to another account.', HttpStatus.BAD_REQUEST);
       return { status: 'credited' as const, credits: toUsd(done.credits) };
     }
+    const wallet = await this.accounts.findOneBy({ userId, provider: 'veil' });
     let check;
     try {
-      check = await checkVeilPayment(id, wallet.address, account);
+      check = await checkVeilPayment(id, account, wallet?.address);
     } catch (e) {
       this.log.warn(`Veil check failed: ${e instanceof Error ? e.message : String(e)}`);
       return { status: 'pending' as const, credits: 0 };
     }
     if (check.status === 'pending') return { status: 'pending' as const, credits: 0 };
     if (check.status === 'invalid') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
+    if (!wallet) {
+      // First payment: the sender becomes this account's Veil wallet, unless another account already has it.
+      const owner = await this.accounts.findOneBy({ provider: 'veil', address: check.from });
+      if (owner && owner.userId !== userId) throw new AppError('wallet_taken', 'That wallet is linked to another account.', HttpStatus.CONFLICT);
+      await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'veil', address: check.from }).orIgnore().execute();
+    } else if (wallet.address !== check.from) {
+      throw new AppError('invalid_topup', 'That payment came from a different Veil wallet than the one linked to your account.', HttpStatus.BAD_REQUEST);
+    }
     if (check.units < USDC) {
       await this.cases.open({ provider: 'veil', externalId: id, userId, amount: toUsd(check.units).toFixed(6), asset: 'USDC', sender: check.from, memo: null, reason: 'Under the 1-credit minimum on Veil; not credited.' });
       throw new AppError('below_minimum', 'That’s less than 1 USDC, the smallest top-up. Email us with the transaction hash for a refund.', HttpStatus.BAD_REQUEST);
     }
     await this.credit(userId, 'veil', id, check.units, check.units, '1', check.from);
+    // Used only after crediting: if this fails part way, the payment is still credited once (the deposit is unique).
+    await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
     return { status: 'credited' as const, credits: toUsd(check.units) };
   }
 

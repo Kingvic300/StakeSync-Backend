@@ -545,3 +545,29 @@ export class RefundCase extends BaseEntity {
   @Column({ type: 'timestamptz', nullable: true })
   resolvedAt: Date | null;
 }
+
+/**
+ * A Veil payment the server expects: one reference per payment, issued for one person and one amount, and
+ * only valid until it expires. The reference never appears on the Stellar ledger, so nobody who sees a
+ * payment on the chain can claim it without the reference the person's own browser holds.
+ */
+@Entity('veil_intents')
+export class VeilIntent extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  userId: string;
+
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 64 })
+  reference: string;
+
+  /** App units (6 decimals), as the person asked to pay. */
+  @Column({ type: 'numeric', precision: 20, scale: 0, transformer: bigintColumn })
+  amountUnits: bigint;
+
+  @Column({ type: 'timestamptz' })
+  expiresAt: Date;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  usedAt: Date | null;
+}

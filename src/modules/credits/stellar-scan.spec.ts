@@ -47,7 +47,7 @@ function setup(pages: HorizonPayment[][], cursor?: { account: string; token: str
   });
   const cases = { open: vi.fn(async () => undefined) };
   const fx = { market: vi.fn(async () => null), last: vi.fn(async () => null), alert: vi.fn() };
-  const s = new DepositsService(accounts as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, settings as never, notifications as never, data as never, fx as never, cases as never);
+  const s = new DepositsService(accounts as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, settings as never, notifications as never, data as never, fx as never, cases as never);
   return { s, store, urls, credited, cases };
 }
 

@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsString, Length, Matches } from 'class-validator';
+import { IsIn, IsNumber, IsString, Length, Matches, Max, Min } from 'class-validator';
 import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { AppError } from '../../common/errors.js';
 import { DepositsService } from './deposits.service.js';
@@ -19,6 +19,17 @@ class VeilConfirmDto {
   @IsString()
   @Matches(/^[0-9a-fA-F]{64}$/)
   hash: string;
+
+  @IsString()
+  @Length(20, 64)
+  reference: string;
+}
+
+class VeilIntentDto {
+  @IsNumber()
+  @Min(1)
+  @Max(1000)
+  amount: number;
 }
 
 class WalletTopupDto {
@@ -104,12 +115,20 @@ export class DepositsController {
     return this.deposits.linkVeilWallet(user.id, dto.address);
   }
 
-  /** The app reports the hash of a Veil payment. Asked again while Stellar confirms it. */
+  /** A reference for one Veil payment, asked for once an amount is entered. Valid for 30 minutes. */
+  @Throttle({ default: { limit: 30, ttl: 600_000 } })
+  @Post('deposit/veil/intent')
+  @HttpCode(200)
+  veilIntent(@CurrentUser() user: AuthUser, @Body() dto: VeilIntentDto) {
+    return this.deposits.createVeilIntent(user.id, dto.amount);
+  }
+
+  /** The app reports the hash and reference of a Veil payment. Asked again while Stellar confirms it. */
   @Throttle({ default: { limit: 60, ttl: 600_000 } })
   @Post('deposit/veil/confirm')
   @HttpCode(200)
   confirmVeil(@CurrentUser() user: AuthUser, @Body() dto: VeilConfirmDto) {
-    return this.deposits.confirmVeil(user.id, dto.hash);
+    return this.deposits.confirmVeil(user.id, dto.hash, dto.reference);
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */

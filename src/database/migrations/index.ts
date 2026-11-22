@@ -37,6 +37,7 @@ import { FeedIndexes1795500000000 } from './1795500000000-FeedIndexes.js';
 import { SocialHandles1795600000000 } from './1795600000000-SocialHandles.js';
 import { MessageHides1795700000000 } from './1795700000000-MessageHides.js';
 import { DepositAddressLength1795800000000 } from './1795800000000-DepositAddressLength.js';
+import { VeilIntents1795900000000 } from './1795900000000-VeilIntents.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -77,4 +78,5 @@ export const MIGRATIONS = [
   SocialHandles1795600000000,
   MessageHides1795700000000,
   DepositAddressLength1795800000000,
+  VeilIntents1795900000000,
 ];

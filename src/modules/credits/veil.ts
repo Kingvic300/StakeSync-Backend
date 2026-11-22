@@ -67,8 +67,34 @@ export function veilUsdcFrom(ops: VeilOperation[], wallet: string, account: stri
   return found ? total : null;
 }
 
+/**
+ * The USDC paid into `account` by one sender, and who that sender is. Null if there are none, or if the
+ * payment has more than one sender (we don't guess which one to credit).
+ */
+export function veilUsdcSender(ops: VeilOperation[], account: string): { units: bigint; from: string } | null {
+  const bySender = new Map<string, bigint>();
+  for (const op of ops) {
+    const moves: { from?: string; to?: string; asset_code?: string; asset_issuer?: string; asset_type?: string; amount?: string; ok: boolean }[] = [];
+    if (op.type === 'invoke_host_function') {
+      for (const m of op.asset_balance_changes ?? []) moves.push({ from: m.from, to: m.to, asset_code: m.asset_code, asset_issuer: m.asset_issuer, asset_type: m.asset_type, amount: m.amount, ok: m.type === 'transfer' });
+    } else if (['payment', 'path_payment_strict_send', 'path_payment_strict_receive'].includes(op.type)) {
+      moves.push({ from: op.from, to: op.to, asset_code: op.asset_code, asset_issuer: op.asset_issuer, asset_type: op.asset_type, amount: op.amount, ok: true });
+    }
+    for (const m of moves) {
+      if (!m.ok || m.to !== account || !m.from) continue;
+      if (!(m.asset_code === 'USDC' && m.asset_issuer === STELLAR_USDC_ISSUER && m.asset_type !== 'native')) continue;
+      const units = m.amount ? stellarAmountToUnits(m.amount) : null;
+      if (!units || units <= 0n) continue;
+      bySender.set(m.from, (bySender.get(m.from) ?? 0n) + units);
+    }
+  }
+  if (bySender.size !== 1) return null;
+  const [[from, units]] = [...bySender.entries()];
+  return { units, from };
+}
+
 /** Looks the hash up on Stellar and checks it. 404 from Horizon means "not on the ledger yet": pending. */
-export async function checkVeilPayment(hash: string, wallet: string, account: string): Promise<VeilCheck> {
+export async function checkVeilPayment(hash: string, account: string, wallet?: string): Promise<VeilCheck> {
   if (!/^[0-9a-f]{64}$/.test(hash)) return { status: 'invalid', reason: 'That doesn’t look like a Stellar transaction hash.' };
   if (horizonUrl() !== 'https://horizon.stellar.org') return { status: 'invalid', reason: 'Veil payments are only accepted on Stellar mainnet.' };
   const base = `${horizonUrl()}/transactions/${hash}`;
@@ -80,7 +106,12 @@ export async function checkVeilPayment(hash: string, wallet: string, account: st
   const opsRes = await fetch(`${base}/operations?limit=200`, { signal: AbortSignal.timeout(15_000) });
   if (!opsRes.ok) throw new Error(`Horizon ${opsRes.status} for operations of ${hash}`);
   const ops = ((await opsRes.json()) as { _embedded?: { records?: VeilOperation[] } })._embedded?.records ?? [];
-  const units = veilUsdcFrom(ops, wallet, account);
-  if (units === null) return { status: 'invalid', reason: 'No USDC payment from your Veil wallet to Stake-Sync is in that transaction.' };
-  return { status: 'ok', units, from: wallet };
+  if (wallet) {
+    const units = veilUsdcFrom(ops, wallet, account);
+    if (units === null) return { status: 'invalid', reason: 'No USDC payment from your Veil wallet to Stake-Sync is in that transaction.' };
+    return { status: 'ok', units, from: wallet };
+  }
+  const sent = veilUsdcSender(ops, account);
+  if (!sent) return { status: 'invalid', reason: 'That transaction doesn’t hold a single USDC payment to Stake-Sync.' };
+  return { status: 'ok', units: sent.units, from: sent.from };
 }
