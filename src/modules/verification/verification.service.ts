@@ -340,6 +340,17 @@ export class VerificationService {
     return ctx;
   }
 
+  /**
+   * Hourly: logs LeetCode days still pending after the six-hour lag window, so a stuck one shows up
+   * in the logs instead of silently waiting. Changes nothing.
+   */
+  @Cron(CronExpression.EVERY_HOUR)
+  async watchStuckLeetcode() {
+    const cutoff = new Date(Date.now() - 6 * 3600_000);
+    const stuck = await this.verifications.createQueryBuilder('v').where("v.provider = 'leetcode' AND v.state = 'pending' AND v.updated_at < :cutoff", { cutoff }).getCount();
+    if (stuck) this.log.warn(`${stuck} LeetCode day(s) have been pending for over six hours; check LeetCode's total and the submission list`);
+  }
+
   // ---------- auto-tick: a day counts the moment the work shows up ----------
 
   /**
