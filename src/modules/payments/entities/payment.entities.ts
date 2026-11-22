@@ -402,9 +402,9 @@ export class DepositAccount extends BaseEntity {
   @Column({ type: 'varchar', length: 8 })
   provider: DepositProvider;
 
-  /** Rubies account number, or the Solana owner address. */
+  /** Rubies account number, or the Solana owner address, or a Veil wallet (a 56-character Stellar contract address). */
   @Index({ unique: true })
-  @Column({ type: 'varchar', length: 44 })
+  @Column({ type: 'varchar', length: 64 })
   address: string;
 
   /** Rubies: bank and account name to show. USDC: the token account that receives it. */
