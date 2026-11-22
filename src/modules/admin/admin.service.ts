@@ -220,7 +220,7 @@ export class AdminService {
     const [trusts, parts, conns, wallets] = await Promise.all([
       Promise.all(users.map((u) => this.risk.trust(u.id))),
       this.participants.find({ where: { userId: In(ids), status: Not('pending') }, select: { id: true, userId: true, status: true, completed: true, stake: true } }),
-      this.connections.find({ where: { userId: In(ids) }, select: { id: true, userId: true, provider: true } }),
+      this.connections.find({ where: { userId: In(ids) }, select: { id: true, userId: true, provider: true, username: true } }),
       this.wallets.find({ where: { userId: In(ids) }, select: { id: true, userId: true } }),
     ]);
     return users.map((u, i) => this.rowFor(u, trusts[i], parts.filter((p) => p.userId === u.id), conns.filter((c) => c.userId === u.id), wallets.filter((w) => w.userId === u.id)));
@@ -244,7 +244,7 @@ export class AdminService {
     return this.rowFor(u, trust, parts, conns, wallets);
   }
 
-  private rowFor(u: User, trust: Awaited<ReturnType<RiskService['trust']>>, parts: Pick<Participant, 'status' | 'completed' | 'stake'>[], conns: Pick<ConnectedAccount, 'provider'>[], wallets: unknown[]) {
+  private rowFor(u: User, trust: Awaited<ReturnType<RiskService['trust']>>, parts: Pick<Participant, 'status' | 'completed' | 'stake'>[], conns: Pick<ConnectedAccount, 'provider' | 'username'>[], wallets: unknown[]) {
     return {
       id: u.id,
       person: person(u),
@@ -258,6 +258,7 @@ export class AdminService {
       status: u.status === 'active' ? 'Active' : u.status === 'restricted' ? 'Restricted' : 'Suspended',
       statusReason: u.statusReason,
       accounts: [...conns.map((c) => PROVIDER_LABELS[c.provider]), ...(wallets.length ? ['Solana'] : [])],
+      connections: conns.map((c) => ({ provider: PROVIDER_LABELS[c.provider], username: c.username })),
     };
   }
 
@@ -275,7 +276,7 @@ export class AdminService {
       ...row,
       signals: signals.map((s) => ({ at: s.createdAt.toISOString(), kind: s.kind, detail: s.detail, weight: s.weight })),
       flags: flags.map((f) => ({ id: f.id, status: f.status, score: f.score, at: f.createdAt.toISOString() })),
-      challenges: parts.map((p) => ({ id: p.challenge!.slug, title: p.challenge!.title, status: p.status, stake: toUsd(p.stake), completed: p.verifiedCount, missed: p.missedCount })),
+      challenges: parts.map((p) => ({ id: p.challenge!.slug, title: p.challenge!.title, status: p.status, stake: toUsd(p.stake), joinFee: toUsd(p.joinFee), penalty: toUsd(p.penalty), claimable: toUsd(p.claimable), claimed: p.claimed, leaveFee: toUsd(p.leaveFee), leftAt: p.leftAt?.toISOString() ?? null, rank: p.rank, progress: p.progress, freezeUsed: p.freezeUsed, completed: p.verifiedCount, missed: p.missedCount, excused: p.excusedCount, settled: p.settled })),
       wallets: wallets.map((w) => ({ address: w.address, kind: w.kind, fundedBy: w.fundedBy })),
     };
   }
@@ -286,6 +287,57 @@ export class AdminService {
     await this.users.update({ id: u.id }, { status: 'active', statusReason: null });
     await this.flags.update({ userId: u.id, status: 'restricted' }, { status: 'cleared', decidedById: adminId, decisionReason: reason });
     await this.audit.log(adminId, 'Reinstated account', `@${u.handle}`, reason);
+  }
+
+  /** Everyone in a challenge, with their result and connected accounts, for the admin challenge sheet. */
+  async challengeParticipants(slug: string) {
+    const c = await this.challenges.findOneBy({ slug });
+    if (!c) throw notFound('challenge');
+    const ps = await this.participants.find({ where: { challengeId: c.id, status: Not('pending') }, order: { rank: 'ASC' } });
+    const users = ps.length ? await this.users.findBy({ id: In(ps.map((p) => p.userId)) }) : [];
+    const byId = new Map((await this.userRows(users)).map((r) => [r.id, r]));
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const days = ps.length ? await this.verifications.find({ where: { challengeId: c.id, participantId: In(ps.map((p) => p.id)) }, order: { period: 'ASC' } }) : [];
+    return ps.map((p) => {
+      const u = byId.get(p.userId);
+      const usr = userById.get(p.userId);
+      return {
+        handle: u?.person.handle ?? '',
+        name: u?.person.name ?? '',
+        email: u?.email ?? null,
+        joined: usr?.createdAt.toISOString().slice(0, 10) ?? null,
+        accountStatus: u?.status ?? null,
+        statusReason: usr?.statusReason ?? null,
+        risk: u?.risk ?? null,
+        level: u?.level ?? null,
+        status: p.status,
+        rank: p.rank,
+        previousRank: p.previousRank,
+        verified: p.verifiedCount,
+        missed: p.missedCount,
+        excused: p.excusedCount,
+        progress: p.progress,
+        completed: p.completed,
+        settled: p.settled,
+        stake: toUsd(p.stake),
+        joinFee: toUsd(p.joinFee),
+        penalty: toUsd(p.penalty),
+        claimable: toUsd(p.claimable),
+        claimed: p.claimed,
+        leaveFee: toUsd(p.leaveFee),
+        leftAt: p.leftAt?.toISOString() ?? null,
+        freezeUsed: p.freezeUsed,
+        freezeFrom: p.freezeFrom,
+        wallet: p.wallet,
+        walletKind: p.walletKind,
+        acceptedAt: p.acceptedAt.toISOString(),
+        activatedAt: p.activatedAt?.toISOString() ?? null,
+        connections: u?.connections ?? [],
+        days: days
+          .filter((d) => d.participantId === p.id)
+          .map((d) => ({ period: d.period, state: d.state, provider: d.provider, detail: d.detail, units: d.units, attempts: d.attempts, decidedAt: d.decidedAt?.toISOString() ?? null, nextAttemptAt: d.nextAttemptAt?.toISOString() ?? null, evidence: d.evidence ?? {} })),
+      };
+    });
   }
 
   async userIdForHandle(handle: string) {

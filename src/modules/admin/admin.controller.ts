@@ -455,6 +455,12 @@ export class AdminController {
   // ---------- challenges and organizations ----------
 
   @Admin()
+  @Admin()
+  @Get('challenges/:slug/participants')
+  challengeParticipants(@Param('slug') slug: string) {
+    return this.admin.challengeParticipants(slug);
+  }
+
   @Get('challenges')
   challengesList(
     @Query('status') status?: string,
