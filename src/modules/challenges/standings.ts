@@ -32,16 +32,16 @@ export async function reachedAt(manager: EntityManager, challengeId: string): Pr
 }
 
 /**
- * Standings order: days challenges rank by verified days, then fewest misses, then who got there first
- * (earliest submission of their latest verified day), then who joined first. Count challenges rank by
+ * Standings order: days challenges rank by verified days, then who got there first (earliest submission
+ * of their latest verified day), then fewest misses, then who joined first. Count challenges rank by
  * progress, then fewest misses, then join order.
  */
 export function standingCompare(mode: 'days' | 'count', reached: Map<string, number>) {
   const time = (s: Standing) => reached.get(s.id) ?? Number.POSITIVE_INFINITY;
   return (a: Standing, b: Standing): number =>
     (mode === 'days' ? b.verifiedCount - a.verifiedCount : b.progress - a.progress) ||
-    a.missedCount - b.missedCount ||
     (mode === 'days' ? compareNumbers(time(a), time(b)) : 0) ||
+    a.missedCount - b.missedCount ||
     (a.activatedAt?.getTime() ?? 0) - (b.activatedAt?.getTime() ?? 0);
 }
 

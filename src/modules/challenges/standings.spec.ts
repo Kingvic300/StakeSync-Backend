@@ -25,13 +25,13 @@ describe('standingCompare (days)', () => {
     expect(rows.map((r) => r.id)).toEqual(['early', 'late']);
   });
 
-  it('puts fewer misses ahead of submission time', () => {
+  it('puts submission time ahead of fewer misses', () => {
     const reached = new Map([
       ['clean', Date.parse('2026-02-03T18:00:00Z')],
       ['missed', Date.parse('2026-02-03T09:00:00Z')],
     ]);
-    const rows = [s('missed', 4, 1, '2026-01-01'), s('clean', 4, 0, '2026-01-20')].sort(standingCompare('days', reached));
-    expect(rows.map((r) => r.id)).toEqual(['clean', 'missed']);
+    const rows = [s('clean', 4, 0, '2026-01-20'), s('missed', 4, 1, '2026-01-01')].sort(standingCompare('days', reached));
+    expect(rows.map((r) => r.id)).toEqual(['missed', 'clean']);
   });
 
   it('falls back to join order when no submission time is known', () => {
