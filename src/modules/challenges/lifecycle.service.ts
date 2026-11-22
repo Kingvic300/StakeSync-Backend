@@ -287,7 +287,7 @@ export class LifecycleService {
         for (const part of ps) {
           await this.notifications.notify(part.userId, {
             kind: 'deadline',
-            title: qs.length === 1 ? `Day ${p + 1}: ${qs[0].title}` : `Day ${p + 1}: ${qs.length} problems to solve`,
+            title: qs.length === 1 ? `Day ${p + 1} of ${c.durationDays}: ${qs[0].title}` : `Day ${p + 1} of ${c.durationDays}: ${qs.length} problems to solve`,
             body: `${c.title}. Solve ${qs.length === 1 ? 'this' : 'these'} on LeetCode today:\n${list}`,
             href: `/c/${c.slug}`,
             email: true,
@@ -319,7 +319,7 @@ export class LifecycleService {
         const hours = Math.max(1, Math.round(left / 3600_000));
         await this.notifications.notify(part.userId, {
           kind: 'deadline',
-          title: `Day ${p + 1} closes in about ${hours} hour${hours === 1 ? '' : 's'}`,
+          title: `Day ${p + 1} of ${c.durationDays} closes in about ${hours} hour${hours === 1 ? '' : 's'}`,
           body: `${c.title}. ${c.requirement.split(' on at least')[0]}.`,
           href: `/c/${c.slug}`,
           dedupeKey: `deadline:${c.id}:${p}`,

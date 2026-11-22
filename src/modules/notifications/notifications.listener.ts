@@ -169,7 +169,7 @@ export class NotificationsListener {
     const before = penalty(p.stake, nth - 1, c.freeStrikes, ladder);
     return this.notifications.notify(p.userId, {
       kind: 'penalty',
-      title: `Day ${e.period + 1} missed: ${usd(now - before)} penalty`,
+      title: `Day ${e.period + 1} of ${c.durationDays} missed: ${usd(now - before)} penalty`,
       body: `${c.title}. Total penalty so far ${usd(now)} of your ${usd(p.stake)} stake. ${allowed - nth} more miss${allowed - nth === 1 ? '' : 'es'} allowed. Wrong? Dispute it.`,
       href,
       dedupeKey: key,
