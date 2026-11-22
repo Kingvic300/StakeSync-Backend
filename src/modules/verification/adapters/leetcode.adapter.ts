@@ -6,6 +6,8 @@ import { assignedProblems } from '../leetcode-assigned.js';
 import { plural, type AdapterContext, type CountResult, type DayResult, type VerificationAdapter } from './adapter.js';
 
 const RANK = { Easy: 0, Medium: 1, Hard: 2 } as const;
+/** How long a new accepted submission waits for LeetCode's solved total to catch up. */
+const LAG_GRACE_MS = 6 * 3600_000;
 
 /**
  * Accepted submissions. "Previously unsolved" is enforced by counting growth in distinct solved
@@ -42,11 +44,15 @@ export class LeetcodeAdapter implements VerificationAdapter {
       solvedNow = profile.solved.All;
       const last = (ctx.participant.baseline.leetcodeLastAll as number | undefined) ?? (ctx.participant.baseline.leetcode as { All?: number } | undefined)?.All ?? solvedNow;
       if (solvedNow <= last && qualifying.length) {
-        // LeetCode's total can lag its submission list by a while. A new accepted problem that the
-        // total hasn't caught up with yet is still pending, not missed: check again later.
-        return { outcome: 'waiting', detail: `${plural(qualifying.length, 'accepted submission')} found; waiting for LeetCode's total to update` };
+        // LeetCode's total can lag its submission list. Give it a while; after that the submission
+        // list is trusted, so a stuck total can't block a day forever.
+        const oldest = Math.min(...qualifying.map((x) => x.at.getTime()));
+        if (Date.now() - oldest < LAG_GRACE_MS) {
+          return { outcome: 'waiting', detail: `${plural(qualifying.length, 'accepted submission')} found; waiting for LeetCode's total to update` };
+        }
+      } else if (solvedNow <= last) {
+        qualifying = [];
       }
-      if (solvedNow <= last) qualifying = [];
     }
     if (qualifying.length) {
       return {
