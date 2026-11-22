@@ -41,6 +41,11 @@ export class LeetcodeAdapter implements VerificationAdapter {
       // Only problems never solved before count: the distinct-solved total has to have grown.
       solvedNow = profile.solved.All;
       const last = (ctx.participant.baseline.leetcodeLastAll as number | undefined) ?? (ctx.participant.baseline.leetcode as { All?: number } | undefined)?.All ?? solvedNow;
+      if (solvedNow <= last && qualifying.length) {
+        // LeetCode's total can lag its submission list by a while. A new accepted problem that the
+        // total hasn't caught up with yet is still pending, not missed: check again later.
+        return { outcome: 'waiting', detail: `${plural(qualifying.length, 'accepted submission')} found; waiting for LeetCode's total to update` };
+      }
       if (solvedNow <= last) qualifying = [];
     }
     if (qualifying.length) {
