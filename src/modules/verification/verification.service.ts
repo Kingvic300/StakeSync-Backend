@@ -12,7 +12,7 @@ import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
 import { CryptoService } from '../../core/crypto.service.js';
 import { OAuthService } from '../auth/oauth.service.js';
 import { Challenge, Participant, type ProviderKey } from '../challenges/entities/challenge.entities.js';
-import { endedPeriods, periodEnd, periodStart, settleAfter } from '../challenges/schedule.js';
+import { currentPeriod, endedPeriods, periodEnd, periodStart, settleAfter } from '../challenges/schedule.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { RiskService } from '../risk/risk.service.js';
 import { ConnectedAccount, User, Wallet } from '../users/entities/user.entities.js';
@@ -338,6 +338,43 @@ export class VerificationService {
       ctx.proofs = await this.proofs.findBy({ participantId: p.id, kind, ...(period !== null ? { period } : {}) });
     }
     return ctx;
+  }
+
+  // ---------- auto-tick: a day counts the moment the work shows up ----------
+
+  /**
+   * Any single-provider day verifies as soon as the provider shows the work, instead of waiting for
+   * the day to end. Only a verified result is recorded here; anything else waits for the day's end.
+   * Batched and staggered like every provider ping.
+   */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async autoTick() {
+    const now = new Date();
+    // Single-provider day challenges: a verified result counts now. Two-provider days still wait for both.
+    const list = (await this.challenges.findBy({ status: 'live', mode: 'days' })).filter((c) => c.providers.length === 1);
+    for (const c of list) {
+      const period = currentPeriod(c, now);
+      if (period === null) continue;
+      const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+      const rows = await this.verifications.findBy({ challengeId: c.id, period });
+      const byPerson = new Map(rows.map((r) => [r.participantId, r]));
+      const todo = ps.filter((p) => {
+        const row = byPerson.get(p.id);
+        if (row && !['pending', 'unavailable'].includes(row.state)) return false;
+        return !(p.freezeFrom !== null && period >= p.freezeFrom && period < p.freezeFrom + c.freezePeriods);
+      });
+      await inBatches(todo, PING_BATCH, PING_PAUSE_MS, (p) =>
+        this.tickOne(c, p, period, byPerson.get(p.id)).catch((e) => this.log.error(`auto-tick ${p.id}/${period}`, e instanceof Error ? e.stack : e)),
+      );
+    }
+  }
+
+  private async tickOne(c: Challenge, p: Participant, period: number, existing?: Verification) {
+    const combined = await this.runAdapters(c, p, periodStart(c, period), new Date(), period);
+    if (combined.kind !== 'result' || combined.result.outcome !== 'verified') return;
+    const row =
+      existing ?? this.verifications.create({ participantId: p.id, challengeId: c.id, userId: p.userId, period, provider: c.providers[0], state: 'pending', attempts: 0 });
+    await this.verifiedOrReview(c, p, row, combined.result);
   }
 
   // ---------- count challenges ----------
