@@ -320,7 +320,7 @@ export class CommunityService {
   async edit(userId: string, id: string, body: string) {
     const m = await this.messages.findOneBy({ id, authorId: userId, hiddenAt: IsNull() });
     if (!m) throw notFound('message');
-    if (Date.now() - m.createdAt.getTime() > 15 * 60_000) throw conflict('edit_window', 'Messages can be edited for 15 minutes after posting.');
+    if (Date.now() - m.createdAt.getTime() > 30 * 60_000) throw conflict('edit_window', 'Messages can be edited for 30 minutes after posting.');
     await this.checkWords(userId, m.challengeId, body);
     m.body = body.trim();
     m.editedAt = new Date();
