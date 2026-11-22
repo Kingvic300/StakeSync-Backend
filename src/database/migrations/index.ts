@@ -35,6 +35,7 @@ import { LeaveAndFreezeFees1795300000000 } from './1795300000000-LeaveAndFreezeF
 import { ReportThreads1795400000000 } from './1795400000000-ReportThreads.js';
 import { FeedIndexes1795500000000 } from './1795500000000-FeedIndexes.js';
 import { SocialHandles1795600000000 } from './1795600000000-SocialHandles.js';
+import { MessageHides1795700000000 } from './1795700000000-MessageHides.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -73,4 +74,5 @@ export const MIGRATIONS = [
   ReportThreads1795400000000,
   FeedIndexes1795500000000,
   SocialHandles1795600000000,
+  MessageHides1795700000000,
 ];

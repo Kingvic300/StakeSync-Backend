@@ -13,7 +13,7 @@ import { Challenge, Participant } from '../challenges/entities/challenge.entitie
 import { person } from '../challenges/views.js';
 import { OrgMember } from '../organizations/entities/organization.entities.js';
 import { User } from '../users/entities/user.entities.js';
-import { ChatMute, FeedItem, Message, Reaction, Report, type ReportThread } from './entities/community.entities.js';
+import { ChatMute, FeedItem, Message, MessageHide, Reaction, Report, type ReportThread } from './entities/community.entities.js';
 import { decodeKey, encodeKey, pageLimit, stampSql } from '../../common/cursor.js';
 /** The most messages a report's chat snapshot keeps (the newest). */
 const THREAD_MAX = 3000;
@@ -31,6 +31,7 @@ export class CommunityService {
     @InjectRepository(Report) private readonly reports: Repository<Report>,
     @InjectRepository(FeedItem) private readonly feed: Repository<FeedItem>,
     @InjectRepository(ChatMute) private readonly mutes: Repository<ChatMute>,
+    @InjectRepository(MessageHide) private readonly hides: Repository<MessageHide>,
     @InjectRepository(Participant) private readonly participants: Repository<Participant>,
     @InjectRepository(Challenge) private readonly challenges: Repository<Challenge>,
     @InjectRepository(OrgMember) private readonly members: Repository<OrgMember>,
@@ -183,13 +184,25 @@ export class CommunityService {
 
   async list(slug: string, userId: string, before?: string) {
     const { c } = await this.access(slug, userId);
+    // Messages this person deleted for themselves are left out of their view only.
+    const hiddenForMe = 'NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.message_id = m.id AND h.user_id = :viewer)';
     const [rows, pinned] = await Promise.all([
-      this.messages.find({
-        where: { challengeId: c.id, hiddenAt: IsNull(), ...(before ? { createdAt: LessThan(new Date(before)) } : {}) },
-        order: { createdAt: 'DESC' },
-        take: 50,
-      }),
-      before ? [] : this.messages.find({ where: { challengeId: c.id, pinned: true, hiddenAt: IsNull() }, order: { createdAt: 'DESC' }, take: 5 }),
+      (() => {
+        const qb = this.messages.createQueryBuilder('m').where('m.challengeId = :cid', { cid: c.id }).andWhere('m.hiddenAt IS NULL').andWhere(hiddenForMe, { viewer: userId });
+        if (before) qb.andWhere('m.createdAt < :before', { before: new Date(before) });
+        return qb.orderBy('m.createdAt', 'DESC').take(50).getMany();
+      })(),
+      before
+        ? []
+        : this.messages
+            .createQueryBuilder('m')
+            .where('m.challengeId = :cid', { cid: c.id })
+            .andWhere('m.pinned = true')
+            .andWhere('m.hiddenAt IS NULL')
+            .andWhere(hiddenForMe, { viewer: userId })
+            .orderBy('m.createdAt', 'DESC')
+            .take(5)
+            .getMany(),
     ]);
     const all = [...new Map([...pinned, ...rows].map((m) => [m.id, m])).values()];
     return { items: await this.views(all, userId), hasMore: rows.length === 50 };
@@ -317,9 +330,17 @@ export class CommunityService {
     return view;
   }
 
-  async remove(userId: string, id: string, reason = 'Deleted by author') {
+  /**
+   * "me": hides the message from this person's view only (anyone in the chat can do that).
+   * "everyone": removes it for all: the author, or a moderator.
+   */
+  async remove(userId: string, id: string, reason = 'Deleted by author', scope: 'me' | 'everyone' = 'everyone') {
     const m = await this.messages.findOneBy({ id });
     if (!m) throw notFound('message');
+    if (scope === 'me') {
+      await this.hides.createQueryBuilder().insert().values({ messageId: id, userId }).orIgnore().execute();
+      return;
+    }
     const c = await this.challenges.findOneByOrFail({ id: m.challengeId });
     const mod = m.authorId !== userId && (await this.isModerator(c, userId));
     if (m.authorId !== userId && !mod) throw forbidden();

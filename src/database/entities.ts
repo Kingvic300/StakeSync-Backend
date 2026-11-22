@@ -2,7 +2,7 @@ import { ErrorGroup, ServerLog } from '../core/logs/log.entities.js';
 import { AuditEntry, Approval } from '../modules/admin/entities/admin.entities.js';
 import { AuthToken, Session } from '../modules/auth/entities/auth.entities.js';
 import { Challenge, ChallengeRule, Participant } from '../modules/challenges/entities/challenge.entities.js';
-import { ChatMute, FeedItem, Message, Reaction, Report } from '../modules/community/entities/community.entities.js';
+import { ChatMute, FeedItem, Message, MessageHide, Reaction, Report } from '../modules/community/entities/community.entities.js';
 import { Dispute } from '../modules/disputes/entities/dispute.entity.js';
 import { Notification, PushSubscription } from '../modules/notifications/entities/notification.entities.js';
 import { Announcement, OrgMember, OrgThread, OrgThreadMessage, Organization } from '../modules/organizations/entities/organization.entities.js';
@@ -66,6 +66,7 @@ export const ENTITIES = [
   Report,
   FeedItem,
   ChatMute,
+  MessageHide,
   Dispute,
   Notification,
   PushSubscription,

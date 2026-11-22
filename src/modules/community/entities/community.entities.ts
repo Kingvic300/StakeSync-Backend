@@ -62,6 +62,19 @@ export class Reaction extends BaseEntity {
   emoji: string;
 }
 
+/** "Delete for me": a message hidden from one person's view only. The message stays for everyone else. */
+@Entity('message_hides')
+@Unique(['messageId', 'userId'])
+export class MessageHide extends BaseEntity {
+  @Index()
+  @Column('uuid')
+  messageId: string;
+
+  @Index()
+  @Column('uuid')
+  userId: string;
+}
+
 @Entity('reports')
 @Unique(['kind', 'targetId', 'reporterId'])
 export class Report extends BaseEntity {

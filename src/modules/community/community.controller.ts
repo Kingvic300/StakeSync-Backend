@@ -138,8 +138,8 @@ export class CommunityController {
 
   @Delete('messages/:messageId')
   @HttpCode(204)
-  remove(@CurrentUser() user: AuthUser, @Param('messageId', ParseUUIDPipe) messageId: string) {
-    return this.community.remove(user.id, messageId);
+  remove(@CurrentUser() user: AuthUser, @Param('messageId', ParseUUIDPipe) messageId: string, @Query('scope') scope?: string) {
+    return this.community.remove(user.id, messageId, undefined, scope === 'me' ? 'me' : 'everyone');
   }
 
   @Post('messages/:messageId/pin')
