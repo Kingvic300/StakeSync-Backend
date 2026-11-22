@@ -386,7 +386,7 @@ export class Withdrawal extends BaseEntity {
  * usdc: Solana USDC to a derived address. stellar: Stellar USDC to the treasury with a personal memo.
  * A chain id (solana, base, ...): USDC from the person's wallet on that chain, tagged with their memo.
  */
-export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar' | TopupChainId;
+export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar' | 'veil' | TopupChainId;
 
 /**
  * Where a member sends money to buy credits: their own Rubies account number (naira by bank

@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, HttpCode, Param, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsString, Length } from 'class-validator';
+import { IsIn, IsString, Length, Matches } from 'class-validator';
 import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { AppError } from '../../common/errors.js';
 import { DepositsService } from './deposits.service.js';
@@ -8,6 +8,18 @@ import { paystackEnabled, PaystackService } from './paystack.service.js';
 import { RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { NIGERIAN_BANKS } from './banks.js';
 import { TOPUP_CHAINS } from './wallet-topups.js';
+
+class VeilWalletDto {
+  @IsString()
+  @Length(56, 56)
+  address: string;
+}
+
+class VeilConfirmDto {
+  @IsString()
+  @Matches(/^[0-9a-fA-F]{64}$/)
+  hash: string;
+}
 
 class WalletTopupDto {
   @IsIn(TOPUP_CHAINS.map((c) => c.id))
@@ -74,6 +86,28 @@ export class DepositsController {
   @HttpCode(200)
   confirmWallet(@CurrentUser() user: AuthUser, @Body() dto: WalletTopupDto) {
     return this.deposits.confirmWalletTopup(user.id, dto.chain, dto.tx);
+  }
+
+  /** Veil Connect: whether Pay is on, and the account and limits the app needs. */
+  @Get('deposit/veil')
+  veilConfig() {
+    return this.deposits.veilConfig();
+  }
+
+  /** Links this person's Veil wallet address, before a Veil payment. */
+  @Throttle({ default: { limit: 10, ttl: 3600_000 } })
+  @Post('deposit/veil/wallet')
+  @HttpCode(200)
+  veilWallet(@CurrentUser() user: AuthUser, @Body() dto: VeilWalletDto) {
+    return this.deposits.linkVeilWallet(user.id, dto.address);
+  }
+
+  /** The app reports the hash of a Veil payment. Asked again while Stellar confirms it. */
+  @Throttle({ default: { limit: 60, ttl: 600_000 } })
+  @Post('deposit/veil/confirm')
+  @HttpCode(200)
+  confirmVeil(@CurrentUser() user: AuthUser, @Body() dto: VeilConfirmDto) {
+    return this.deposits.confirmVeil(user.id, dto.hash);
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */
