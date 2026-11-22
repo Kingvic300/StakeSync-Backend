@@ -328,6 +328,74 @@ export class LifecycleService {
     }
   }
 
+  /** Every 5 hours: re-read live progress from the providers, then update people who are behind (in the app). */
+  @Cron('0 0 */5 * * *')
+  async progressCheckIn() {
+    try {
+      await this.verification.refreshProgressNow();
+    } catch (e) {
+      this.log.warn(`Progress ping failed: ${e instanceof Error ? e.message : e}`);
+    }
+    await this.nudgeBehind(5, false);
+  }
+
+  /** Every 10 hours: the same nudge for people who are behind, also by email. */
+  @Cron('0 0 */10 * * *')
+  async progressEmail() {
+    await this.nudgeBehind(10, true);
+  }
+
+  /**
+   * Tells each active participant who isn't on track: count challenges below target, day challenges
+   * whose current day isn't verified yet. One notice per person per window, so a window can't repeat it.
+   */
+  private async nudgeBehind(everyHours: number, email: boolean) {
+    const now = new Date();
+    const window = Math.floor(now.getTime() / (everyHours * 3600_000));
+    const live = await this.challenges.findBy({ status: 'live' });
+    for (const c of live) {
+      if (now >= c.endsAt) continue;
+      const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+      if (!ps.length) continue;
+      const href = `/c/${c.slug}`;
+      if (c.mode === 'count') {
+        const target = c.targetCount ?? 1;
+        for (const p of ps) {
+          if (p.progress >= target) continue;
+          await this.notifications.notify(p.userId, {
+            kind: 'deadline',
+            title: `${c.title}: ${target - p.progress} to go`,
+            body: `You're at ${p.progress} of ${target}. ${c.requirement}.`,
+            href,
+            quiet: !email,
+            email,
+            emailAction: 'Open the challenge',
+            dedupeKey: `nudge:${everyHours}:${c.id}:${p.id}:${window}`,
+          });
+        }
+        continue;
+      }
+      const period = currentPeriod(c, now);
+      if (period === null) continue;
+      const done = new Set((await this.verifications.findBy({ challengeId: c.id, period, state: 'verified' })).map((v) => v.participantId));
+      const hours = Math.max(1, Math.round((periodEnd(c, period).getTime() - now.getTime()) / 3600_000));
+      for (const p of ps) {
+        if (done.has(p.id)) continue;
+        if (p.freezeFrom !== null && period >= p.freezeFrom && period < p.freezeFrom + c.freezePeriods) continue;
+        await this.notifications.notify(p.userId, {
+          kind: 'deadline',
+          title: `${c.title}: day ${period + 1} of ${c.durationDays} isn't verified yet`,
+          body: `${c.requirement}. Day ${period + 1} closes in about ${hours} hour${hours === 1 ? '' : 's'}.`,
+          href,
+          quiet: !email,
+          email,
+          emailAction: 'Open the challenge',
+          dedupeKey: `nudge:${everyHours}:${c.id}:${p.id}:${window}`,
+        });
+      }
+    }
+  }
+
   @OnEvent(Events.PeriodDecided, { async: true, promisify: true })
   async onDecided(e: { challengeId: string; userId: string; period: number; state: string }) {
     if (e.state !== 'verified') return;
