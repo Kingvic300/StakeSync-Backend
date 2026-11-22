@@ -367,7 +367,9 @@ export class CommunityService {
     // Toggle, so a second tap removes it.
     const existing = await this.reactions.findOneBy({ messageId: id, userId, emoji });
     if (existing) await this.reactions.delete({ id: existing.id });
-    else await this.reactions.save(this.reactions.create({ messageId: id, userId, emoji }));
+    else
+      // Ignore a conflict: two quick taps can both see "no reaction yet", and the second insert is a no-op.
+      await this.reactions.createQueryBuilder().insert().into(Reaction).values({ messageId: id, userId, emoji }).orIgnore().execute();
     const [view] = await this.views([m], userId);
     this.events.emit('community.live', { room: `challenge:${m.challengeId}`, event: 'reaction', payload: { id, reactions: view.reactions.map((r) => ({ emoji: r.emoji, count: r.count })) } });
     return view.reactions;
