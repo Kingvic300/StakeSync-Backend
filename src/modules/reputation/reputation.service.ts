@@ -115,13 +115,12 @@ export class ReputationService {
         (streaks.get(b.id) ?? 0) - (streaks.get(a.id) ?? 0) ||
         b.score - a.score,
     );
-    users.splice(100);
     // Finished challenges set the completion numbers; everything they've joined (running too) says what they're best at.
     const parts = await this.participants.find({ where: { userId: In(ids), status: In(['active', 'completed', 'failed']) }, relations: { challenge: true } });
     const memberships = await this.members.findBy({ userId: In(ids) });
     const orgs = memberships.length ? await this.orgs.findBy({ id: In(memberships.map((m) => m.orgId)), verification: 'verified' }) : [];
     const prev = (await this.settings.get<Record<string, number> | undefined>('leaderboard_prev')) ?? {};
-    return users.map((u, i) => {
+    const built = (u: (typeof users)[number], i: number) => {
       const joined = parts.filter((p) => p.userId === u.id);
       const mine = joined.filter((p) => p.status !== 'active');
       const done = mine.filter((p) => p.completed);
@@ -144,8 +143,16 @@ export class ReputationService {
         org: org?.name,
         change: prev[u.id] ? prev[u.id] - (i + 1) : 0,
         you: u.id === viewerId || undefined,
+        /** Place on the whole board, not just the rows shown. */
+        rank: i + 1,
+        outside: undefined as true | undefined,
       };
-    });
+    };
+    // The top 100 are listed. A signed-in person ranked further down gets their own row, flagged outside.
+    const shown = users.slice(0, 100).map(built);
+    const me = viewerId ? users.findIndex((u) => u.id === viewerId) : -1;
+    if (me >= 100) shown.push({ ...built(users[me], me), outside: true });
+    return shown;
   }
 
   /**

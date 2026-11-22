@@ -9,6 +9,6 @@ import { ParticipationService } from './participation.service.js';
   imports: [CreditsModule],
   controllers: [ChallengesController],
   providers: [ChallengesService, ParticipationService, LifecycleService],
-  exports: [ChallengesService, ParticipationService],
+  exports: [ChallengesService, ParticipationService, LifecycleService],
 })
 export class ChallengesModule {}

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -24,6 +24,8 @@ import { Admin, ADMIN_ROLES, CurrentUser, Public, type AdminRole, type AuthUser 
 import { realMoneyEnabled, USDC } from '../../common/money.js';
 import { PROVIDERS, type ProviderKey } from '../challenges/entities/challenge.entities.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
+import { LifecycleService } from '../challenges/lifecycle.service.js';
+import { AuditService } from '../../core/audit.service.js';
 import { CommunityService } from '../community/community.service.js';
 import { DisputesService } from '../disputes/disputes.service.js';
 import { OrganizationsService } from '../organizations/organizations.service.js';
@@ -219,7 +221,21 @@ export class AdminController {
     private readonly verification: VerificationService,
     private readonly settings: SettingsService,
     private readonly logs: AdminLogsService,
+    private readonly lifecycle: LifecycleService,
+    private readonly audits: AuditService,
   ) {}
+
+  private readonly pingLog = new Logger('AdminProgressPing');
+
+  /** Runs the 5-hour progress ping now: re-reads providers, then nudges people who are behind. Returns at once. */
+  @Admin('manage_challenges')
+  @Post('progress-ping')
+  @HttpCode(202)
+  async progressPing(@CurrentUser() user: AuthUser, @Body() dto: ReasonDto) {
+    await this.audits.log(user.id, 'Ran the progress ping now', 'progress', dto.reason);
+    this.lifecycle.progressCheckIn().catch((e) => this.pingLog.error('Manual progress ping failed', e instanceof Error ? e.stack : e));
+    return { started: true };
+  }
 
   @Admin()
   @Get('overview')
