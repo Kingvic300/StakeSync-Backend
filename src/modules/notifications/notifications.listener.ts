@@ -204,6 +204,7 @@ export class NotificationsListener {
         email: true,
         emailAction: credits ? 'See your balance' : 'Claim your money',
         dedupeKey: `completed:${p.id}`,
+        rank: p.rank && p.rank >= 1 ? p.rank : undefined,
       });
     } else {
       await this.notifications.notify(p.userId, {

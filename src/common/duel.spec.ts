@@ -4,6 +4,12 @@ import { duelOutcome } from './settlement-math.js';
 const side = (score: number, stake: bigint, left = false) => ({ score, stake, left });
 
 describe('duelOutcome', () => {
+  it('returns each stake less 30% when both lost, whatever the scores', () => {
+    const lost = (score: number, stake: bigint) => ({ ...side(score, stake), lost: true });
+    // 100 each: each gets 70 back, the platform keeps 30 from each.
+    expect(duelOutcome(lost(20, 100n), lost(3, 100n))).toEqual({ winner: null, payouts: [70n, 70n], fee: 60n });
+    expect(duelOutcome(lost(5, 100n), lost(9, 100n))).toEqual({ winner: null, payouts: [70n, 70n], fee: 60n });
+  });
   it('pays the more consistent person both stakes, less 20% of what they won', () => {
     // Both stake 50: winner gets 50 back + 50 won − 10 fee = 90.
     expect(duelOutcome(side(20, 50n), side(17, 50n))).toEqual({ winner: 0, payouts: [90n, 0n], fee: 10n });

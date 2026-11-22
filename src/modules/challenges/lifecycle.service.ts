@@ -176,6 +176,7 @@ export class LifecycleService {
         body: `${leaver ? `@${leaver.handle}` : 'The other person'} forfeited, so the 1-on-1 has ended.${won > 0n ? ` You get your stake back plus ${toUsd(won).toFixed(2)} credits.` : ' Your stake is back.'}`,
         href: `/c/${c.slug}`,
         dedupeKey: `duel-forfeit:${c.id}`,
+        rank: 1,
       });
     }
   }
@@ -197,11 +198,21 @@ export class LifecycleService {
       await pay(ps[0], ps[0].stake, true);
     } else if (ps.length === 2) {
       const [a, b] = ps;
-      const r = duelOutcome({ score: score(a), stake: a.stake, left: Boolean(a.leftAt) }, { score: score(b), stake: b.stake, left: Boolean(b.leftAt) });
+      // Lost: left early, or short of the requirement (days missed too often, or count below target).
+      const lost = (p: Participant) => {
+        if (p.leftAt) return true;
+        return c.mode === 'days' ? !completed(p.missedCount, c.periodCount, c.requiredPeriods) : p.progress < (c.targetCount ?? 1);
+      };
+      const r = duelOutcome(
+        { score: score(a), stake: a.stake, left: Boolean(a.leftAt), lost: lost(a) },
+        { score: score(b), stake: b.stake, left: Boolean(b.leftAt), lost: lost(b) },
+      );
       winner = r.winner === null ? null : ps[r.winner];
-      // A draw counts as done for both: nobody lost.
-      await pay(a, r.payouts[0], r.winner === null ? !(a.leftAt && b.leftAt) : r.winner === 0);
-      await pay(b, r.payouts[1], r.winner === null ? !(a.leftAt && b.leftAt) : r.winner === 1);
+      // Both lost: nobody wins, each takes back their stake less the fee. A draw counts as done for both.
+      const bothLost = lost(a) && lost(b);
+      const done = (p: Participant) => !bothLost && (r.winner === null ? !(a.leftAt && b.leftAt) : ps[r.winner] === p);
+      await pay(a, r.payouts[0], done(a));
+      await pay(b, r.payouts[1], done(b));
     }
     await m.update(Challenge, { id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: winner ? 1 : ps.length, rewardPerFinisher: 0n });
     return ps;

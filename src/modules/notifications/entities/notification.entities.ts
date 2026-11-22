@@ -36,6 +36,10 @@ export class Notification extends BaseEntity {
   @Column({ type: 'varchar', length: 200 })
   href: string;
 
+  /** Final place on a finished challenge, for the finish pop-up. Null for everything else. */
+  @Column({ type: 'int', nullable: true })
+  rank: number | null;
+
   @Index()
   @Column({ type: 'timestamptz', nullable: true })
   readAt: Date | null;

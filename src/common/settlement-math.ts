@@ -50,6 +50,8 @@ export function ladderBps(percent: number[]): [number, number, number] {
 
 /** Stake-Sync's cut of what a 1-on-1 winner wins (not of their own stake): 20%. */
 export const DUEL_FEE_BPS = 2000;
+/** When both people lose a duel, each gets back their stake less this share. */
+export const DUEL_BOTH_LOST_FEE_BPS = 3000;
 
 /** A 1-on-1 is two people in a private challenge capped at two. */
 export const isDuel = (c: { participantLimit: number | null; privacy: string }) => c.participantLimit === 2 && c.privacy === 'private';
@@ -60,6 +62,8 @@ export interface DuelSide {
   stake: bigint;
   /** Left early, which forfeits however the days went */
   left: boolean;
+  /** Didn't finish the challenge (missed too many days, or short of the target) */
+  lost?: boolean;
 }
 
 /**
@@ -68,6 +72,12 @@ export interface DuelSide {
  * goes back. A draw returns both stakes with no fee. Leaving early loses; if both left, nobody is paid.
  */
 export function duelOutcome(a: DuelSide, b: DuelSide): { winner: 0 | 1 | null; payouts: [bigint, bigint]; fee: bigint } {
+  // Both lost: each gets their stake back less the 30% fee, whatever the scores were.
+  if (a.lost && b.lost) {
+    const feeA = (a.stake * BigInt(DUEL_BOTH_LOST_FEE_BPS)) / BPS;
+    const feeB = (b.stake * BigInt(DUEL_BOTH_LOST_FEE_BPS)) / BPS;
+    return { winner: null, payouts: [a.stake - feeA, b.stake - feeB], fee: feeA + feeB };
+  }
   if (a.left && b.left) return { winner: null, payouts: [0n, 0n], fee: (a.stake + b.stake) };
   const winner: 0 | 1 | null = a.left ? 1 : b.left ? 0 : a.score === b.score ? null : a.score > b.score ? 0 : 1;
   if (winner === null) return { winner, payouts: [a.stake, b.stake], fee: 0n };

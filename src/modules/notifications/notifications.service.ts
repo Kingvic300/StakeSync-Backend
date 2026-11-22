@@ -19,6 +19,8 @@ export interface NotifyInput {
   emailAction?: string;
   /** In-app only, no push: routine updates that shouldn't buzz a phone. */
   quiet?: boolean;
+  /** Final place on a finished challenge: the finish pop-up shows it. */
+  rank?: number;
 }
 
 /** Kinds people can't mute: they're about their money or a problem that needs them. */
@@ -44,7 +46,7 @@ export class NotificationsService {
     let saved: Notification;
     try {
       saved = await this.repo.save(
-        this.repo.create({ userId, kind: n.kind, title: n.title, body: n.body, href: n.href, dedupeKey: n.dedupeKey ?? null }),
+        this.repo.create({ userId, kind: n.kind, title: n.title, body: n.body, href: n.href, dedupeKey: n.dedupeKey ?? null, rank: n.rank && n.rank >= 1 ? n.rank : null }),
       );
     } catch {
       return null; // lost a dedupe race
@@ -91,6 +93,6 @@ export class NotificationsService {
   }
 
   view(n: Notification) {
-    return { id: n.id, kind: n.kind, at: n.createdAt.toISOString(), title: n.title, body: n.body, href: n.href, unread: !n.readAt };
+    return { id: n.id, kind: n.kind, at: n.createdAt.toISOString(), title: n.title, body: n.body, href: n.href, unread: !n.readAt, rank: n.rank ?? null, challenge: null };
   }
 }
