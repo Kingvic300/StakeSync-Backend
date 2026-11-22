@@ -4,6 +4,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, LessThanOrEqual, Repository, type EntityManager } from 'typeorm';
 import { Events, type ChallengeEvent, type ParticipantEvent } from '../../common/events.js';
+import { inBatches } from '../../common/batch.js';
 import { toUsd } from '../../common/money.js';
 import { completed, distribute, duelOutcome, forfeit, isDuel, penalty } from '../../common/settlement-math.js';
 import { CreditsService } from '../credits/credits.service.js';
@@ -336,20 +337,20 @@ export class LifecycleService {
     } catch (e) {
       this.log.warn(`Progress ping failed: ${e instanceof Error ? e.message : e}`);
     }
-    await this.nudgeBehind(5, false);
+    await this.nudgeBehind(5, false, true);
   }
 
   /** Every 10 hours: the same nudge for people who are behind, also by email. */
   @Cron('0 0 */10 * * *')
   async progressEmail() {
-    await this.nudgeBehind(10, true);
+    await this.nudgeBehind(10, true, false);
   }
 
   /**
    * Tells each active participant who isn't on track: count challenges below target, day challenges
    * whose current day isn't verified yet. One notice per person per window, so a window can't repeat it.
    */
-  private async nudgeBehind(everyHours: number, email: boolean) {
+  private async nudgeBehind(everyHours: number, email: boolean, probe: boolean) {
     const now = new Date();
     const window = Math.floor(now.getTime() / (everyHours * 3600_000));
     const live = await this.challenges.findBy({ status: 'live' });
@@ -379,9 +380,16 @@ export class LifecycleService {
       if (period === null) continue;
       const done = new Set((await this.verifications.findBy({ challengeId: c.id, period, state: 'verified' })).map((v) => v.participantId));
       const hours = Math.max(1, Math.round((periodEnd(c, period).getTime() - now.getTime()) / 3600_000));
-      for (const p of ps) {
-        if (done.has(p.id)) continue;
-        if (p.freezeFrom !== null && period >= p.freezeFrom && period < p.freezeFrom + c.freezePeriods) continue;
+      const todo = ps.filter((p) => !done.has(p.id) && !(p.freezeFrom !== null && period >= p.freezeFrom && period < p.freezeFrom + c.freezePeriods));
+      // The 5-hour ping re-reads each person's provider for today, batched and staggered, before anyone is nudged.
+      const probed = new Set<string>();
+      if (probe) {
+        await inBatches(todo, 5, 2000, async (p) => {
+          if (await this.verification.probeToday(c, p, period)) probed.add(p.id);
+        });
+      }
+      for (const p of todo) {
+        if (probed.has(p.id)) continue;
         await this.notifications.notify(p.userId, {
           kind: 'deadline',
           title: `${c.title}: day ${period + 1} of ${c.durationDays} isn't verified yet`,

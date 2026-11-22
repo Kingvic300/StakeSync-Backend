@@ -7,6 +7,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Like, Not, Repository } from 'typeorm';
 import { Events, type AccountRefreshedEvent, type ChallengeEvent, type LinkedEvent, type PeriodDecidedEvent, type WalletLinkedEvent } from '../../common/events.js';
 import { ProviderAuthError, ProviderUnavailable } from '../../common/http.js';
+import { inBatches } from '../../common/batch.js';
 import { isAccountProvider, PROVIDER_LABELS } from '../../common/providers.js';
 import { CryptoService } from '../../core/crypto.service.js';
 import { OAuthService } from '../auth/oauth.service.js';
@@ -37,6 +38,10 @@ const NO_CONNECTION = "We couldn't check this day because your";
 const BACKOFF = [10, 30, 60, 120, 240, 480].map((m) => m * MIN);
 const MAX_JOBS_PER_TICK = 300;
 /** How often live progress is re-read for count challenges. LeetCode is unofficial and rate-sensitive, so hourly. */
+/** Provider pings go out this many at a time, with a pause between batches. */
+const PING_BATCH = 5;
+const PING_PAUSE_MS = 2000;
+
 const PROGRESS_EVERY: Partial<Record<ProviderKey, number>> = { leetcode: 60 * MIN };
 
 type Combined = { kind: 'result'; result: DayResult } | { kind: 'unavailable'; auth: boolean; reason: string };
@@ -369,16 +374,34 @@ export class VerificationService {
   async refreshProgressNow() {
     const now = new Date();
     const list = await this.challenges.findBy({ status: In(['live', 'settling']), mode: 'count' });
-    let participants = 0;
+    const jobs: { c: Challenge; p: Participant }[] = [];
     for (const c of list) {
       if (now >= c.endsAt) continue;
       const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
-      for (const p of ps) {
-        await this.countOne(c, p, false).catch((e) => this.log.error(`refresh ${p.id}`, e instanceof Error ? e.stack : e));
-        participants++;
-      }
+      for (const p of ps) jobs.push({ c, p });
     }
-    return { challenges: list.length, participants };
+    // Batched and staggered: five at a time, a pause between batches, so provider APIs aren't hit at once.
+    await inBatches(jobs, PING_BATCH, PING_PAUSE_MS, ({ c, p }) =>
+      this.countOne(c, p, false).catch((e) => this.log.error(`refresh ${p.id}`, e instanceof Error ? e.stack : e)),
+    );
+    return { challenges: list.length, participants: jobs.length };
+  }
+
+  /**
+   * Read-only check for the 5-hour ping: asks a single-provider day challenge's adapter whether the
+   * current period already verifies. Writes nothing; the day's real decision is still made at the end.
+   */
+  async probeToday(c: Challenge, p: Participant, period: number): Promise<boolean> {
+    if (c.providers.length !== 1) return false;
+    const key = c.providers[0];
+    const adapter = this.adapters.get(key);
+    if (!adapter) return false;
+    try {
+      const ctx = await this.context(c, p, key, periodStart(c, period), new Date(), period);
+      return (await adapter.day(ctx)).outcome === 'verified';
+    } catch {
+      return false;
+    }
   }
 
   private async countOne(c: Challenge, p: Participant, ended: boolean, existing?: Verification) {
