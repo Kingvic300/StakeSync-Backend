@@ -107,7 +107,7 @@ export class NotificationsListener {
     const [c, p] = await Promise.all([this.challenges.findOneBy({ id: e.challengeId }), this.participants.findOneBy({ id: e.participantId })]);
     if (!c || !p) return;
     const v = await this.verifications.findOneBy({ id: e.verificationId });
-    const day = c.mode === 'days' ? `Day ${e.period + 1}` : 'Your final total';
+    const day = c.mode === 'days' ? `Day ${e.period + 1} of ${c.durationDays}` : 'Your final total';
     const href = `/c/${c.slug}`;
     const key = `period:${e.verificationId}:${e.state}`;
     if (e.state === 'verified') {
@@ -159,7 +159,7 @@ export class NotificationsListener {
       const left = c.freeStrikes - nth;
       return this.notifications.notify(p.userId, {
         kind: 'strike',
-        title: `You used a strike on day ${e.period + 1}`,
+        title: `You used a strike on day ${e.period + 1}${c.mode === 'days' ? ` of ${c.durationDays}` : ''}`,
         body: `${c.title}. ${left ? `${left} strike${left === 1 ? '' : 's'} left${c.stakeMode === 'none' ? '' : ' before penalties start'}.` : c.stakeMode === 'none' ? 'No strikes left: the next miss takes you out.' : 'No strikes left: the next miss costs part of your stake.'} Wrong? Dispute it.`,
         href: dispute,
         dedupeKey: key,
@@ -279,9 +279,10 @@ export class NotificationsListener {
   async disputeOpened(e: DisputeEvent) {
     const d = await this.disputes.findOneBy({ id: e.disputeId });
     if (!d) return;
+    const c = await this.challenges.findOneByOrFail({ id: d.challengeId });
     await this.notifications.notify(e.userId, {
       kind: 'dispute',
-      title: `Dispute received for day ${d.period + 1}`,
+      title: `Dispute received for day ${d.period + 1}${c.mode === 'days' ? ` of ${c.durationDays}` : ''}`,
       body: `A moderator will review it by ${d.dueAt.toUTCString().slice(0, 22)} UTC. ${usd(d.lockedAmount)} stays locked until then.`,
       href: '/disputes',
       dedupeKey: `dispute-open:${d.id}`,
@@ -293,10 +294,11 @@ export class NotificationsListener {
     const d = await this.disputes.findOneBy({ id: e.disputeId });
     if (!d) return;
     const c = await this.challenges.findOneByOrFail({ id: d.challengeId });
+    const day = `Day ${d.period + 1}${c.mode === 'days' ? ` of ${c.durationDays}` : ''}`;
     const msg = {
-      waiting_on_user: { title: 'Your dispute needs more evidence', body: `${c.title}, day ${d.period + 1}. ${d.timeline[d.timeline.length - 1]?.text.replace('Asked for more evidence: ', '') ?? ''}` },
-      approved: { title: `Day ${d.period + 1} now counts`, body: `${c.title}. Your dispute was approved: ${d.decisionReason ?? ''}` },
-      failure_confirmed: { title: `Day ${d.period + 1} stays missed`, body: `${c.title}. ${d.decisionReason ?? ''} Reply to our email if you have new evidence.` },
+      waiting_on_user: { title: 'Your dispute needs more evidence', body: `${c.title}, ${day.toLowerCase()}. ${d.timeline[d.timeline.length - 1]?.text.replace('Asked for more evidence: ', '') ?? ''}` },
+      approved: { title: `${day} now counts`, body: `${c.title}. Your dispute was approved: ${d.decisionReason ?? ''}` },
+      failure_confirmed: { title: `${day} stays missed`, body: `${c.title}. ${d.decisionReason ?? ''} Reply to our email if you have new evidence.` },
     } as const;
     const m = msg[d.status as keyof typeof msg];
     if (!m) return;
