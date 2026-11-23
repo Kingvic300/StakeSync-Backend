@@ -1,5 +1,6 @@
 import { ErrorGroup, ServerLog } from '../core/logs/log.entities.js';
 import { AuditEntry, Approval } from '../modules/admin/entities/admin.entities.js';
+import { StellarPayout } from '../modules/payouts/payout.entities.js';
 import { AuthToken, Session } from '../modules/auth/entities/auth.entities.js';
 import { Challenge, ChallengeRule, Participant } from '../modules/challenges/entities/challenge.entities.js';
 import { ChatMute, FeedItem, Message, MessageHide, Reaction, Report } from '../modules/community/entities/community.entities.js';
@@ -58,6 +59,7 @@ export const ENTITIES = [
   Deposit,
   PendingTopup,
   VeilIntent,
+  StellarPayout,
   RefundCase,
   DepositAccount,
   SponsorContribution,

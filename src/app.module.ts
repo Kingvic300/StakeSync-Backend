@@ -11,6 +11,7 @@ import configuration from './config/configuration.js';
 import { CoreModule } from './core/core.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
+import { PayoutsModule } from './modules/payouts/payouts.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { ChallengesModule } from './modules/challenges/challenges.module.js';
 import { CommunityModule } from './modules/community/community.module.js';
@@ -57,6 +58,7 @@ import { VerificationModule } from './modules/verification/verification.module.j
     DisputesModule,
     ReputationModule,
     AdminModule,
+    PayoutsModule,
     ReadingModule,
     PreviewsModule,
     AssistantModule,
