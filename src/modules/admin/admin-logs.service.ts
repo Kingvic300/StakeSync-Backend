@@ -143,7 +143,8 @@ export class AdminLogsService {
     if (opts.id) qb.andWhere('g.id = :gid', { gid: opts.id });
     if (status === 'open' || status === 'resolved') qb.andWhere('g.status = :status', { status });
     if (q) qb.andWhere('(g.message ILIKE :t OR g.context ILIKE :t OR g."where" ILIKE :t)', { t: `%${q.replace(/[%_\\]/g, '')}%` });
-    const { rows, next } = await keysetPage(qb, { key: 'g.last_seen', id: 'g.id', ...opts });
+    // Pass only paging options: spreading `opts` would overwrite the `id` column with the group id being looked up.
+    const { rows, next } = await keysetPage(qb, { key: 'g.last_seen', id: 'g.id', cursor: opts.cursor, limit: opts.limit });
     const affected: { gid: string; users: number; last24: number }[] = rows.length
       ? await this.logs.query(
           `SELECT error_group_id AS gid, COUNT(DISTINCT user_id)::int AS users, COUNT(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS last24
