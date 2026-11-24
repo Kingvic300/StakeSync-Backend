@@ -36,7 +36,11 @@ export const CREDIT_LABEL: Record<CreditKind, string> = {
  */
 export const CARD_HOLD_DAYS = 14;
 export const BANK_HOLD_DAYS = 7;
+/** Accounts younger than this can only withdraw bought credits this many hours after buying them. */
+export const NEW_ACCOUNT_DAYS = 10;
+export const NEW_ACCOUNT_HOLD_HOURS = 5;
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
 /** Days a purchase's credits are held, from its credit entry's ref. */
 export function holdDays(ref: string) {
@@ -46,16 +50,22 @@ export function holdDays(ref: string) {
   return 0;
 }
 
+/** How long a purchase is held: its card or bank hold, and for accounts under NEW_ACCOUNT_DAYS old, at least a short hold. */
+export function holdMs(ref: string, accountAgeMs: number) {
+  const base = holdDays(ref) * DAY_MS;
+  return accountAgeMs < NEW_ACCOUNT_DAYS * DAY_MS ? Math.max(base, NEW_ACCOUNT_HOLD_HOURS * HOUR_MS) : base;
+}
+
 /**
  * How much of `rows` (purchase entries) is still on hold at `now`, and when the last of it frees up.
  * A purchase already taken back (`reversed` holds its ref) isn't held twice.
  */
-export function heldCredits(rows: { ref: string; amount: bigint; createdAt: Date }[], reversed: Set<string>, now = Date.now()) {
+export function heldCredits(rows: { ref: string; amount: bigint; createdAt: Date }[], reversed: Set<string>, now = Date.now(), accountAgeMs = Infinity) {
   let held = 0n;
   let until: Date | null = null;
   for (const r of rows) {
     if (r.amount <= 0n || reversed.has(r.ref)) continue;
-    const release = r.createdAt.getTime() + holdDays(r.ref) * DAY_MS;
+    const release = r.createdAt.getTime() + holdMs(r.ref, accountAgeMs);
     if (release <= now) continue;
     held += r.amount;
     if (!until || release > until.getTime()) until = new Date(release);
@@ -243,10 +253,12 @@ export class CreditsService {
 
   /** Recent card and bank purchases still inside their hold. */
   async holds(userId: string, manager: EntityManager = this.entries.manager) {
-    const since = new Date(Date.now() - Math.max(CARD_HOLD_DAYS, BANK_HOLD_DAYS) * DAY_MS);
+    const since = new Date(Date.now() - Math.max(CARD_HOLD_DAYS, BANK_HOLD_DAYS, NEW_ACCOUNT_HOLD_HOURS / 24) * DAY_MS);
+    const [user] = (await manager.query('SELECT created_at FROM users WHERE id = $1', [userId])) as { created_at: Date }[];
+    const accountAgeMs = user ? Date.now() - new Date(user.created_at).getTime() : 0;
     const rows = await manager.find(CreditEntry, { where: { userId, bucket: 'bought', kind: In(['purchase', 'chargeback']), createdAt: MoreThan(since) } });
     const reversed = new Set(rows.filter((r) => r.kind === 'chargeback').map((r) => r.ref.replace(/^chargeback:/, '')));
-    return heldCredits(rows.filter((r) => r.kind === 'purchase'), reversed);
+    return heldCredits(rows.filter((r) => r.kind === 'purchase'), reversed, Date.now(), accountAgeMs);
   }
 
   staked(ref: string) {

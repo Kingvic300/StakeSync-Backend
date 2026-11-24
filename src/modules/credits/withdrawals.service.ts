@@ -29,6 +29,7 @@ import { keysetPage } from '../../common/cursor.js';
  * Naira (bank) payouts work either way.
  */
 export const usdcPayoutsEnabled = () => (process.env.USDC_PAYOUTS_ENABLED ? process.env.USDC_PAYOUTS_ENABLED === 'true' : stellarDepositsEnabled());
+const VEIL_ONLY = 'Withdrawals go to your Veil wallet. Pay with Veil first, then withdraw to that wallet.';
 const USDC_OFF = 'USDC withdrawals are coming soon. Withdraw to a Nigerian bank account for now.';
 
 /** Payout accounts a person can keep at once. */
@@ -136,7 +137,7 @@ export class WithdrawalsService {
       fee: { bps: limits.feeBps, minUsd: limits.feeMinUsd },
       rates: { NGN: rates.ngnPerCreditSell, USDC: 1 },
       /** Payout types open right now. */
-      currencies: usdcPayoutsEnabled() ? ['NGN', 'USDC'] : ['NGN'],
+      currencies: usdcPayoutsEnabled() ? ['USDC'] : [],
       limits: { minUsd: limits.minUsd, dailyMaxUsd: limits.dailyMaxUsd, cooldownHours: limits.cooldownHours },
       accounts: accounts.map((a) => this.accountView(a, limits.cooldownHours)),
       withdrawals: recent.map((w) => this.memberView(w)),
@@ -149,33 +150,15 @@ export class WithdrawalsService {
     const count = await this.accounts.countBy({ userId, removedAt: IsNull() });
     if (count >= MAX_PAYOUT_ACCOUNTS) throw new AppError('too_many_accounts', `You can keep up to ${MAX_PAYOUT_ACCOUNTS} payout accounts. Remove one first.`);
     let row: Partial<PayoutAccount>;
-    if (dto.currency === 'NGN') {
-      const number = (dto.accountNumber ?? '').trim();
-      if (!/^\d{10}$/.test(number)) throw new AppError('invalid_account', 'Enter the 10-digit account number (NUBAN).');
-      if (!dto.bankCode?.trim() || !dto.bankName?.trim()) throw new AppError('invalid_account', 'Choose your bank.');
-      const name = (dto.accountName ?? '').trim().replace(/\s+/g, ' ');
-      if (name.length < 3) throw new AppError('invalid_account', 'Enter the name on the account.');
-      row = { currency: 'NGN', bankCode: dto.bankCode.trim(), bankName: dto.bankName.trim(), accountNumber: number, accountName: name.slice(0, 120) };
-      // The bank tells us the real name on the account, so a typo can't send money to a stranger.
-      const bankName = await this.lookUpName(number, dto.bankCode.trim());
-      if (bankName === false) throw new AppError('account_not_found', 'The bank couldn’t find that account. Check the number and the bank.');
-      if (bankName) row = { ...row, accountName: bankName.slice(0, 120), nameVerified: true };
-    } else {
-      if (!usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
-      const address = (dto.address ?? '').trim();
-      if (StrKey.isValidContract(address)) {
-        // A Veil wallet is a contract. Only the wallet this person linked for deposits can take a withdrawal,
-        // so a mistyped contract address can't be paid to.
-        const veil = await this.data.getRepository(DepositAccount).findOneBy({ userId, provider: 'veil', address });
-        if (!veil) throw new AppError('invalid_address', 'That Veil wallet isn’t linked to your account. Link it by paying with Veil first, or use a Stellar address that starts with G.');
-        row = { currency: 'USDC', address, memo: null };
-      } else {
-        if (!isStellarAddress(address)) throw new AppError('invalid_address', 'That isn’t a Stellar address. It starts with G (or your Veil wallet, which starts with C) and is 56 characters. Copy it again from your exchange or wallet, on the Stellar network.');
-        const memo = cleanMemo(dto.memo);
-        if (memo === undefined) throw new AppError('invalid_memo', 'That memo isn’t valid. Use the number or short text your exchange shows (up to 28 characters).');
-        row = { currency: 'USDC', address, memo };
-      }
-    }
+    // Withdrawals go to the Veil wallet only, the same way deposits come in.
+    if (dto.currency !== 'USDC') throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
+    if (!usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
+    const address = (dto.address ?? '').trim();
+    if (!StrKey.isValidContract(address)) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
+    // Only the Veil wallet this person linked for deposits can take a withdrawal, so a mistyped address can't be paid to.
+    const veil = await this.data.getRepository(DepositAccount).findOneBy({ userId, provider: 'veil', address });
+    if (!veil) throw new AppError('invalid_address', 'That Veil wallet isn’t linked to your account. Pay with Veil first to link it.');
+    row = { currency: 'USDC', address, memo: null };
     const saved = await this.accounts.save(this.accounts.create({ ...row, userId }));
     const limits = await this.settings.withdrawalLimits();
     await this.notifications.notify(userId, {
@@ -199,6 +182,7 @@ export class WithdrawalsService {
     if (user.status !== 'active') throw new AppError('account_restricted', 'Your account is under review, so withdrawals are paused.', HttpStatus.FORBIDDEN);
     const account = await this.accounts.findOneBy({ id: accountId, userId, removedAt: IsNull() });
     if (!account) throw notFound('payout account');
+    if (account.currency !== 'USDC' || !StrKey.isValidContract(account.address ?? '')) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
 
     const [limits, rates] = await Promise.all([this.settings.withdrawalLimits(), this.settings.rates()]);
     const opensAt = new Date(account.createdAt.getTime() + limits.cooldownHours * HOUR);
@@ -210,14 +194,6 @@ export class WithdrawalsService {
     const credits = toUnits(amountUsd);
     if (credits < toUnits(limits.minUsd)) throw new AppError('below_minimum', `The smallest withdrawal is $${limits.minUsd}.`);
     if (account.currency === 'USDC' && !usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
-    if (account.currency === 'NGN' && rates.ngnPerCreditSell) {
-      const market = await this.fx.market();
-      const problem = sellRateProblem(rates.ngnPerCreditSell, market);
-      if (problem) {
-        this.fx.alert('sell', problem, rates.ngnPerCreditSell, market);
-        throw new AppError('rates_paused', 'Naira withdrawals are paused while we update the exchange rate. Try USDC, or try again later.', HttpStatus.SERVICE_UNAVAILABLE);
-      }
-    }
     const fee = withdrawalFee(credits, limits.feeBps, limits.feeMinUsd);
     const payout = payoutFor(credits - fee, account.currency, rates.ngnPerCreditSell);
     if (!payout) throw new AppError('rates_unset', 'Naira withdrawals are being set up. Try USDC, or try again later.', HttpStatus.SERVICE_UNAVAILABLE);

@@ -34,6 +34,19 @@ describe('Hold on bought credits before withdrawal', () => {
     expect(until).toEqual(new Date(now + 11 * DAY));
   });
 
+  it("holds a new account's purchases for 5 hours, and not an account 10 days old or more", () => {
+    const now = Date.UTC(2026, 10, 24, 12);
+    const crypto = [{ ref: 'deposit:veil:x', amount: 20n * USDC, createdAt: new Date(now - 3 * 3600_000) }];
+    // Under 10 days old: bought 3 hours ago is still held until 5 hours have passed.
+    const young = heldCredits(crypto, new Set(), now, 2 * DAY);
+    expect(young.held).toBe(20n * USDC);
+    expect(young.until).toEqual(new Date(now - 3 * 3600_000 + 5 * 3600_000));
+    // Bought 6 hours ago: free.
+    expect(heldCredits([{ ...crypto[0], createdAt: new Date(now - 6 * 3600_000) }], new Set(), now, 2 * DAY).held).toBe(0n);
+    // 10 days old or more: no 5-hour hold, even for a fresh purchase.
+    expect(heldCredits(crypto, new Set(), now, 10 * DAY).held).toBe(0n);
+  });
+
   it("doesn't hold a purchase that was already taken back", () => {
     const now = Date.now();
     const { held, until } = heldCredits([{ ref: 'paystack:a', amount: 10n * USDC, createdAt: new Date(now - DAY) }], new Set(['paystack:a']), now);

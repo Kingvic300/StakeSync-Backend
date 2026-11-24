@@ -65,7 +65,7 @@ const DEFAULTS: Record<string, unknown> = {
   banner: null,
   limits: { maxStakeUsd: 500, maxSponsorUsd: 100_000, maxParticipants: 10_000, maxDurationDays: 128 },
   rates: { ngnPerCreditSell: null, ngnPerCreditBuy: null } satisfies CreditRates,
-  withdrawal_limits: { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 200, cooldownHours: 24, feeBps: 150, feeMinUsd: 0.5 } satisfies WithdrawalLimits,
+  withdrawal_limits: { minUsd: 5, dailyMaxUsd: 500, dualApprovalUsd: 200, cooldownHours: 0, feeBps: 150, feeMinUsd: 0.5 } satisfies WithdrawalLimits,
 };
 
 @Injectable()
