@@ -157,7 +157,7 @@ export class WithdrawalsService {
     if (!StrKey.isValidContract(address)) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
     // Only the Veil wallet this person linked for deposits can take a withdrawal, so a mistyped address can't be paid to.
     const veil = await this.data.getRepository(DepositAccount).findOneBy({ userId, provider: 'veil', address });
-    if (!veil) throw new AppError('invalid_address', 'That Veil wallet isn’t linked to your account. Pay with Veil first to link it.');
+    if (!veil) throw new AppError('invalid_address', 'That Veil wallet isn’t linked to your account. Tap Connect my Veil wallet to link it.');
     row = { currency: 'USDC', address, memo: null };
     const saved = await this.accounts.save(this.accounts.create({ ...row, userId }));
     const limits = await this.settings.withdrawalLimits();
