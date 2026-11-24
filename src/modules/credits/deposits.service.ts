@@ -668,20 +668,26 @@ export class DepositsService {
     const wallet = await this.accounts.findOneBy({ userId, provider: 'veil' });
     let check;
     try {
-      check = await checkVeilPayment(id, account, wallet?.address);
+      check = await checkVeilPayment(id, account, wallet?.address, reference);
     } catch (e) {
       this.log.warn(`Veil check failed: ${e instanceof Error ? e.message : String(e)}`);
       return { status: 'pending' as const, credits: 0 };
     }
     if (check.status === 'pending') return { status: 'pending' as const, credits: 0 };
     if (check.status === 'invalid') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
-    if (!wallet) {
-      // First payment: the sender becomes this account's Veil wallet, unless another account already has it.
-      const owner = await this.accounts.findOneBy({ provider: 'veil', address: check.from });
-      if (owner && owner.userId !== userId) throw new AppError('wallet_taken', 'That wallet is linked to another account.', HttpStatus.CONFLICT);
-      await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'veil', address: check.from }).orIgnore().execute();
-    } else if (wallet.address !== check.from) {
-      throw new AppError('invalid_topup', 'That payment came from a different Veil wallet than the one linked to your account.', HttpStatus.BAD_REQUEST);
+    if (check.byReference && check.units !== intent.amountUnits) {
+      throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Veil to send. Start it again.', HttpStatus.BAD_REQUEST);
+    }
+    // A payment matched by reference doesn't bind or check the sender: the reference already proves whose it is.
+    if (!check.byReference) {
+      if (!wallet) {
+        // First payment: the sender becomes this account's Veil wallet, unless another account already has it.
+        const owner = await this.accounts.findOneBy({ provider: 'veil', address: check.from });
+        if (owner && owner.userId !== userId) throw new AppError('wallet_taken', 'That wallet is linked to another account.', HttpStatus.CONFLICT);
+        await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'veil', address: check.from }).orIgnore().execute();
+      } else if (wallet.address !== check.from) {
+        throw new AppError('invalid_topup', 'That payment came from a different Veil wallet than the one linked to your account.', HttpStatus.BAD_REQUEST);
+      }
     }
     if (check.units < USDC) {
       await this.cases.open({ provider: 'veil', externalId: id, userId, amount: toUsd(check.units).toFixed(6), asset: 'USDC', sender: check.from, memo: null, reason: 'Under the 1-credit minimum on Veil; not credited.' });

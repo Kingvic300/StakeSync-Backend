@@ -37,7 +37,11 @@ export interface VeilOperation {
   asset_balance_changes?: VeilMovement[];
 }
 
-export type VeilCheck = { status: 'pending'; reason: string } | { status: 'ok'; units: bigint; from: string } | { status: 'invalid'; reason: string };
+export type VeilCheck =
+  | { status: 'pending'; reason: string }
+  /** `byReference`: the transaction's memo is our reference, so the sender isn't checked. */
+  | { status: 'ok'; units: bigint; from: string; byReference: boolean }
+  | { status: 'invalid'; reason: string };
 
 /**
  * The USDC that moved from `wallet` to `account` in these operations, in app units. Null when none did.
@@ -94,24 +98,31 @@ export function veilUsdcSender(ops: VeilOperation[], account: string): { units: 
 }
 
 /** Looks the hash up on Stellar and checks it. 404 from Horizon means "not on the ledger yet": pending. */
-export async function checkVeilPayment(hash: string, account: string, wallet?: string): Promise<VeilCheck> {
+export async function checkVeilPayment(hash: string, account: string, wallet?: string, reference?: string): Promise<VeilCheck> {
   if (!/^[0-9a-f]{64}$/.test(hash)) return { status: 'invalid', reason: 'That doesn’t look like a Stellar transaction hash.' };
   if (horizonUrl() !== 'https://horizon.stellar.org') return { status: 'invalid', reason: 'Veil payments are only accepted on Stellar mainnet.' };
   const base = `${horizonUrl()}/transactions/${hash}`;
   const tx = await fetch(base, { signal: AbortSignal.timeout(15_000) });
   if (tx.status === 404) return { status: 'pending', reason: 'Not on Stellar yet. Try again in a moment.' };
   if (!tx.ok) throw new Error(`Horizon ${tx.status} for transaction ${hash}`);
-  const t = (await tx.json()) as { successful?: boolean };
+  const t = (await tx.json()) as { successful?: boolean; memo_type?: string; memo?: string };
   if (t.successful !== true) return { status: 'invalid', reason: 'That payment failed on Stellar, so nothing was sent.' };
   const opsRes = await fetch(`${base}/operations?limit=200`, { signal: AbortSignal.timeout(15_000) });
   if (!opsRes.ok) throw new Error(`Horizon ${opsRes.status} for operations of ${hash}`);
   const ops = ((await opsRes.json()) as { _embedded?: { records?: VeilOperation[] } })._embedded?.records ?? [];
+  // Veil puts our one-time reference in the memo. Only the person who asked for that reference holds it, so
+  // the memo proves the payment is theirs and the sender doesn't need to match a linked wallet.
+  if (reference && t.memo_type === 'text' && t.memo === reference) {
+    const sent = veilUsdcSender(ops, account);
+    if (!sent) return { status: 'invalid', reason: 'That transaction doesn’t hold a single USDC payment to Stake-Sync.' };
+    return { status: 'ok', units: sent.units, from: sent.from, byReference: true };
+  }
   if (wallet) {
     const units = veilUsdcFrom(ops, wallet, account);
     if (units === null) return { status: 'invalid', reason: 'No USDC payment from your Veil wallet to Stake-Sync is in that transaction.' };
-    return { status: 'ok', units, from: wallet };
+    return { status: 'ok', units, from: wallet, byReference: false };
   }
   const sent = veilUsdcSender(ops, account);
   if (!sent) return { status: 'invalid', reason: 'That transaction doesn’t hold a single USDC payment to Stake-Sync.' };
-  return { status: 'ok', units: sent.units, from: sent.from };
+  return { status: 'ok', units: sent.units, from: sent.from, byReference: false };
 }
