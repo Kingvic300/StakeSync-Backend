@@ -4,7 +4,7 @@ import { Connection, PublicKey, type ParsedTransactionWithMeta } from '@solana/w
  * Buying credits from a wallet on another chain. The person's own wallet swaps whatever they hold
  * into USDC on that chain (in the app), then sends USDC to the company wallet for that chain with
  * their tag attached. Every chain's company wallet holds USDC only, so a price crash in any other
- * coin never touches us. 1 USDC = 1 credit, at least 1.
+ * coin never touches us. 1 USDC = 10 credits, at least 1.
  *
  * The tag is the person's deposit memo number. It is part of the transaction they signed, so
  * nobody else can claim their payment by quoting its id:

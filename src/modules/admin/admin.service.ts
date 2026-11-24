@@ -888,7 +888,7 @@ export class AdminService {
   /**
    * Credit challenges and where each one is in settlement: running, in its dispute window, waiting
    * on something (and what), ready, or settled in the last 14 days. Settlement itself runs every
-   * minute (LifecycleService); this only reports. Amounts are credits (1 credit = $1).
+   * minute (LifecycleService); this only reports. Amounts are credits (1 credit = $0.10).
    */
   async creditSettlements() {
     const recent = new Date(Date.now() - 14 * DAY);

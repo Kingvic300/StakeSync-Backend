@@ -295,10 +295,10 @@ export class PaymentsService {
     if (isDuel(c)) throw new AppError('not_sponsorable', '1-on-1s don’t have sponsor pools: the winner takes the other person’s stake.');
     if (!['open', 'live'].includes(c.status) || new Date() >= c.endsAt) throw conflict('sponsorship_closed', 'Sponsorship is closed for this challenge.');
     const limits = await this.settings.limits();
-    if (!Number.isInteger(amountUsd) || amountUsd < 1) throw new AppError('invalid_amount', 'Sponsor at least 1 credit, in whole credits.');
+    if (!Number.isInteger(amountUsd) || amountUsd < 1) throw new AppError('invalid_amount', 'Sponsor at least $1 (10 credits), in whole dollars.');
     const room = limits.maxSponsorUsd - Math.floor(toUsd(c.sponsorPool));
     if (amountUsd > room) {
-      throw new AppError('invalid_amount', room > 0 ? `This pool can take up to ${room.toLocaleString('en')} more credits.` : 'This sponsor pool is full.');
+      throw new AppError('invalid_amount', room > 0 ? `This pool can take up to ${(room * 10).toLocaleString('en')} more credits.` : 'This sponsor pool is full.');
     }
     const orgId = await this.sponsoringOrg(userId, orgSlug);
     const amount = toUnits(amountUsd);

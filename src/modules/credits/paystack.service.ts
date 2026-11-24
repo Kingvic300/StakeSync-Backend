@@ -21,7 +21,7 @@ import { RefundCasesService } from './refund-cases.service.js';
 const EXPIRE_AFTER_MS = 48 * 3600_000;
 
 const BASE = 'https://api.paystack.co';
-/** Smallest and largest card top-up, in credits (1 credit = $1). */
+/** Smallest and largest card top-up, in credits (1 credit = $0.10). */
 export const MIN_PURCHASE = 1;
 export const MAX_PURCHASE = 500;
 

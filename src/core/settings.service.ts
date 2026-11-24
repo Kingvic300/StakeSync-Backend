@@ -36,7 +36,7 @@ export interface PlatformFees {
  * What one credit is worth in naira when it's withdrawn. Set by a Super admin; until it's set,
  * naira withdrawals stay closed. Deposits use their own price (CREDIT_PRICE), and the gap between
  * the two covers conversion when someone takes out a different currency than they put in.
- * USDC is always 1 credit = 1 USDC.
+ * USDC is always 10 credits = 1 USDC.
  */
 export interface CreditRates {
   ngnPerCreditSell: number | null;

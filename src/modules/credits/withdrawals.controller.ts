@@ -49,7 +49,7 @@ class WithdrawDto {
   @IsUUID()
   accountId: string;
 
-  /** Credits to withdraw (1 credit = $1), up to 2 decimals. */
+  /** Credits to withdraw (1 credit = $0.10), up to 2 decimals. */
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(1)
   @Max(100_000)
