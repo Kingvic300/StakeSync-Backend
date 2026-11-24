@@ -12,10 +12,12 @@ import { AuditService } from '../../core/audit.service.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { person } from '../challenges/views.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { CreditEntry, PayoutAccount, Withdrawal, type PayoutCurrency, type WithdrawalStatus } from '../payments/entities/payment.entities.js';
+import { CreditEntry, DepositAccount, PayoutAccount, Withdrawal, type PayoutCurrency, type WithdrawalStatus } from '../payments/entities/payment.entities.js';
 import { User } from '../users/entities/user.entities.js';
 import { BANK_HOLD_DAYS, CARD_HOLD_DAYS, CreditsService } from './credits.service.js';
 import { FxService, sellRateProblem } from './fx.service.js';
+import { PayoutsService, SubmitError } from '../payouts/payouts.service.js';
+import { veilAutoCheck } from './veil-auto.js';
 import { PAYSTACK_REVERSAL, PAYSTACK_TRANSFER, paystackEnabled, PaystackService, paystackTransfersEnabled, type ReversalEvent, upstreamStatus } from './paystack.service.js';
 import { RubiesService, rubiesEnabled } from './rubies.service.js';
 import { plural } from '../../common/plural.js';
@@ -111,6 +113,7 @@ export class WithdrawalsService {
     private readonly notifications: NotificationsService,
     private readonly data: DataSource,
     private readonly fx: FxService,
+    private readonly payouts: PayoutsService,
   ) {}
 
   // ---------- members ----------
@@ -160,10 +163,18 @@ export class WithdrawalsService {
     } else {
       if (!usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
       const address = (dto.address ?? '').trim();
-      if (!isStellarAddress(address)) throw new AppError('invalid_address', 'That isn’t a Stellar address. It starts with G and is 56 characters. Copy it again from your exchange or wallet, on the Stellar network.');
-      const memo = cleanMemo(dto.memo);
-      if (memo === undefined) throw new AppError('invalid_memo', 'That memo isn’t valid. Use the number or short text your exchange shows (up to 28 characters).');
-      row = { currency: 'USDC', address, memo };
+      if (StrKey.isValidContract(address)) {
+        // A Veil wallet is a contract. Only the wallet this person linked for deposits can take a withdrawal,
+        // so a mistyped contract address can't be paid to.
+        const veil = await this.data.getRepository(DepositAccount).findOneBy({ userId, provider: 'veil', address });
+        if (!veil) throw new AppError('invalid_address', 'That Veil wallet isn’t linked to your account. Link it by paying with Veil first, or use a Stellar address that starts with G.');
+        row = { currency: 'USDC', address, memo: null };
+      } else {
+        if (!isStellarAddress(address)) throw new AppError('invalid_address', 'That isn’t a Stellar address. It starts with G (or your Veil wallet, which starts with C) and is 56 characters. Copy it again from your exchange or wallet, on the Stellar network.');
+        const memo = cleanMemo(dto.memo);
+        if (memo === undefined) throw new AppError('invalid_memo', 'That memo isn’t valid. Use the number or short text your exchange shows (up to 28 characters).');
+        row = { currency: 'USDC', address, memo };
+      }
     }
     const saved = await this.accounts.save(this.accounts.create({ ...row, userId }));
     const limits = await this.settings.withdrawalLimits();
@@ -256,7 +267,40 @@ export class WithdrawalsService {
       await m.createQueryBuilder().insert().into(CreditEntry).values({ userId, challengeId: null, kind: 'cashout', bucket: 'bought', amount: -credits, ref: `cashout:${row.id}` }).execute();
       return row;
     });
+
+    // A Veil withdrawal inside the automatic limits goes out now, with no admin approval. Anything else
+    // waits in the approval queue as before.
+    if (account.currency === 'USDC' && account.address) {
+      const lastAuto = await this.withdrawals.findOne({ where: { userId, currency: 'USDC', status: 'paid', decidedById: IsNull() }, order: { paidAt: 'DESC' } });
+      const check = veilAutoCheck({ address: account.address, amountUsd: Number(payout.payoutMinor) / 1e6, lastAutoAt: lastAuto?.paidAt ?? null });
+      if (check.ok) {
+        await this.sendVeilAutomatically(w.id, payout.payoutMinor, account.address);
+        return this.memberView(await this.withdrawals.findOneByOrFail({ id: w.id }));
+      }
+    }
     return this.memberView(w);
+  }
+
+  /**
+   * Sends an automatic Veil withdrawal. A send that didn't reach the network goes back to the approval queue.
+   * One that may have reached it stays in 'sending', for someone to check on Stellar, never resent blind.
+   */
+  private async sendVeilAutomatically(id: string, units: bigint, to: string) {
+    await this.withdrawals.update({ id, status: 'requested' }, { status: 'sending', note: 'Sending automatically to your Veil wallet.' });
+    try {
+      const hash = await this.payouts.sendVeilAuto(to, units, id);
+      await this.withdrawals.update({ id, status: 'sending' }, { status: 'paid', payoutRef: hash, paidAt: new Date(), note: null });
+      await this.audit.log(null, 'Sent withdrawal to Veil automatically', `${to.slice(0, 8)}…${to.slice(-4)}`, `Withdrawal ${id}`, { withdrawalId: id, stellarHash: hash });
+    } catch (e) {
+      if (e instanceof SubmitError && e.sent) {
+        await this.withdrawals.update({ id, status: 'sending' }, { note: `Automatic Veil send may have gone through (${e.hash ?? 'no hash'}). Check Stellar before doing anything else.` });
+        this.log.error(`automatic Veil withdrawal ${id} needs checking: ${e.message}`);
+        return;
+      }
+      const reason = e instanceof Error ? e.message : String(e);
+      await this.withdrawals.update({ id, status: 'sending' }, { status: 'requested', note: `Automatic Veil send didn't go through (${reason}). An admin can approve it.` });
+      this.log.warn(`automatic Veil withdrawal ${id} not sent: ${reason}`);
+    }
   }
 
   /** Only while nobody has approved it yet. */

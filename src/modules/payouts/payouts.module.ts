@@ -8,5 +8,6 @@ import { PayoutsService } from './payouts.service.js';
   imports: [TypeOrmModule.forFeature([StellarPayout])],
   controllers: [PayoutsController],
   providers: [PayoutsService],
+  exports: [PayoutsService],
 })
 export class PayoutsModule {}

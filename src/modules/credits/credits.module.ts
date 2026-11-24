@@ -1,3 +1,4 @@
+import { PayoutsModule } from '../payouts/payouts.module.js';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { User } from '../users/entities/user.entities.js';
@@ -14,7 +15,7 @@ import { CreditsService } from './credits.service.js';
 import { PaystackService } from './paystack.service.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User])],
+  imports: [TypeOrmModule.forFeature([User]), PayoutsModule],
   controllers: [CreditsController, AdminCreditRequestsController, WithdrawalsController, AdminWithdrawalsController, AdminRefundCasesController, DepositsController],
   providers: [CreditsService, PaystackService, CreditRequestsService, WithdrawalsService, DepositsService, RubiesService, FxService, RefundCasesService],
   exports: [CreditsService, PaystackService, WithdrawalsService, RefundCasesService],

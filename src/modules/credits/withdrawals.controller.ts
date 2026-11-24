@@ -36,7 +36,7 @@ class PayoutAccountDto {
 
   @ValidateIf((d: PayoutAccountDto) => d.currency === 'USDC')
   @IsString()
-  @Length(56, 56, { message: 'That isn’t a Stellar address. It starts with G and is 56 characters.' })
+  @Length(56, 56, { message: 'That isn’t a Stellar address. It starts with G (or C for a Veil wallet) and is 56 characters.' })
   address?: string;
 
   @IsOptional()

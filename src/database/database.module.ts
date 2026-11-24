@@ -20,6 +20,9 @@ import { SnakeNamingStrategy } from './naming.strategy.js';
         synchronize: config.get<boolean>('database.sync') ?? false,
         migrations: MIGRATIONS,
         migrationsRun: !config.get<boolean>('database.sync'),
+        // A connection that stalls shouldn't hang a request: fail it within 15 s, and keep idle sockets
+        // alive so the hosted pooler doesn't drop them between requests.
+        extra: { connectionTimeoutMillis: 15_000, keepAlive: true },
       }),
     }),
     TypeOrmModule.forFeature(ENTITIES),

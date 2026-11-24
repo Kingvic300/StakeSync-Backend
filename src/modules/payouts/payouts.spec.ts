@@ -1,4 +1,4 @@
-import { Keypair, TransactionBuilder, Transaction, Account, Operation, Asset } from '@stellar/stellar-sdk';
+import { Keypair, TransactionBuilder, Transaction, Account, Operation, Asset, rpc, StrKey } from '@stellar/stellar-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PayoutsService } from './payouts.service.js';
 import { STELLAR_USDC_ISSUER } from '../credits/stellar-deposits.js';
@@ -38,7 +38,7 @@ function service() {
     find: vi.fn(async () => []),
   };
   const audit = { log: vi.fn() };
-  const config = { get: () => PASS };
+  const config = { get: (k: string) => (k === 'stellar.rpcUrl' ? 'https://rpc.example' : PASS) };
   const s = new PayoutsService(repo as never, audit as never, config as never);
   return { s, rows, audit };
 }
@@ -62,6 +62,21 @@ describe('owner payouts', () => {
   afterEach(() => {
     process.env = env;
     vi.unstubAllGlobals();
+  });
+
+  it('pays a Veil wallet (a contract) through the USDC token contract, simulated first', async () => {
+    vi.stubGlobal('fetch', horizon());
+    const veil = StrKey.encodeContract(Buffer.alloc(32, 7));
+    const prepare = vi.spyOn(rpc.Server.prototype, 'prepareTransaction').mockImplementation(async (tx: any) => tx);
+    const { s } = service();
+    const out = await s.prepare('admin1', { to: veil, amount: '12.5', note: 'Veil payout' });
+    expect(prepare).toHaveBeenCalledOnce();
+    prepare.mockRestore();
+    const tx = TransactionBuilder.fromXDR(out.xdr, PASS) as Transaction;
+    const op = tx.operations[0] as any;
+    expect(op.type).toBe('invokeHostFunction');
+    expect(out.to).toBe(veil);
+    expect(out.amount).toBe('12.5000000');
   });
 
   it('prepares an unsigned USDC payment from the treasury at the next sequence', async () => {

@@ -132,7 +132,7 @@ describe('A paid transfer that Paystack later reverses', () => {
     const paystack = { call: vi.fn(async () => ({ status: transferStatus, reference: w.payoutRef, amount: 2_900_000 })) };
     const audit = { log: vi.fn(async () => undefined) };
     const notifications = { notify: vi.fn(async () => undefined) };
-    const s = new WithdrawalsService(withdrawals as never, {} as never, {} as never, {} as never, {} as never, paystack as never, {} as never, audit as never, notifications as never, data as never, {} as never);
+    const s = new WithdrawalsService(withdrawals as never, {} as never, {} as never, {} as never, {} as never, paystack as never, {} as never, audit as never, notifications as never, data as never, {} as never, {} as never as never);
     return { s, w, inserted, notifications };
   }
 
