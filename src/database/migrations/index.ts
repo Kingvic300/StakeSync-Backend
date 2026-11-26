@@ -35,6 +35,7 @@ import { LeaveAndFreezeFees1795300000000 } from './1795300000000-LeaveAndFreezeF
 import { ReportThreads1795400000000 } from './1795400000000-ReportThreads.js';
 import { FeedIndexes1795500000000 } from './1795500000000-FeedIndexes.js';
 import { SocialHandles1795600000000 } from './1795600000000-SocialHandles.js';
+import { BlockedIpLock1796200000000 } from './1796200000000-BlockedIpLock.js';
 import { MessageHides1795700000000 } from './1795700000000-MessageHides.js';
 import { DepositAddressLength1795800000000 } from './1795800000000-DepositAddressLength.js';
 import { VeilIntents1795900000000 } from './1795900000000-VeilIntents.js';
@@ -83,4 +84,5 @@ export const MIGRATIONS = [
   VeilIntents1795900000000,
   StellarPayouts1796100000000,
   NotificationRank1796000000000,
+  BlockedIpLock1796200000000,
 ];

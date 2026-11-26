@@ -49,4 +49,19 @@ export class BlockedIpsController {
   unblock(@CurrentUser() user: AuthUser, @Param('ip') ip: string, @Body() dto: ReasonDto) {
     return this.blocklist.unblock(user.id, ip, dto.reason);
   }
+
+  /** Blocks for good and refuses any unblock until a super admin unlocks it. */
+  @Admin('restrict_accounts')
+  @Post(':ip/lock')
+  @HttpCode(204)
+  lock(@CurrentUser() user: AuthUser, @Param('ip') ip: string, @Body() dto: ReasonDto) {
+    return this.blocklist.lock(user.id, ip, dto.reason);
+  }
+
+  @Admin('unlock_ips')
+  @Post(':ip/unlock')
+  @HttpCode(204)
+  unlock(@CurrentUser() user: AuthUser, @Param('ip') ip: string, @Body() dto: ReasonDto) {
+    return this.blocklist.unlock(user.id, ip, dto.reason);
+  }
 }

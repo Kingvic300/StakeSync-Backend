@@ -25,4 +25,11 @@ export class BlockedIp extends BaseEntity {
 
   @Column({ type: 'uuid', nullable: true })
   createdById: string | null;
+
+  /** Locked: blocked for good, and it can't be unblocked until a super admin takes the lock off. */
+  @Column({ type: 'boolean', default: false })
+  locked: boolean;
+
+  @Column({ type: 'uuid', nullable: true })
+  lockedById: string | null;
 }

@@ -10,6 +10,7 @@ import { requestInfo } from '../logs/request-logger.js';
 import { PROBE, SCANNERS } from '../logs/security-monitor.js';
 import { BlockedIp } from './blocked-ip.entity.js';
 import { keysetPage } from '../../common/cursor.js';
+import { conflict, notFound } from '../../common/errors.js';
 
 const DAY = 24 * 3600_000;
 /** How often each server re-reads the list, so a block or unblock made on another server applies. */
@@ -111,11 +112,13 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
       at: r.createdAt.toISOString(),
       expiresAt: r.expiresAt?.toISOString() ?? null,
       active: !r.expiresAt || r.expiresAt.getTime() > now,
+      locked: r.locked,
     }));
     return { items, next };
   }
 
   async block(adminId: string, ip: string, reason: string, days?: number) {
+    if ((await this.repo.findOneBy({ ip }))?.locked) throw conflict('ip_locked', 'This address is locked and already blocked for good.');
     const expiresAt = days && days > 0 ? new Date(Date.now() + days * DAY) : null;
     await this.repo.upsert({ ip, reason: reason.slice(0, 300), source: 'admin', expiresAt, createdById: adminId }, ['ip']);
     this.blocked.set(ip, expiresAt?.getTime() ?? null);
@@ -123,10 +126,30 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
   }
 
   async unblock(adminId: string, ip: string, reason: string) {
+    if ((await this.repo.findOneBy({ ip }))?.locked) throw conflict('ip_locked', 'This address is locked. A super admin has to unlock it before it can be unblocked.');
     await this.repo.delete({ ip });
     this.blocked.delete(ip);
     this.hits.delete(ip);
     await this.audit.log(adminId, 'Unblocked IP address', ip, reason);
+  }
+
+  /** Blocks the address for good and stops anyone unblocking it until a super admin unlocks it. */
+  async lock(adminId: string, ip: string, reason: string) {
+    const row = await this.repo.findOneBy({ ip });
+    if (!row) throw notFound('blocked address');
+    if (row.locked) return;
+    await this.repo.update({ ip }, { locked: true, lockedById: adminId, expiresAt: null });
+    this.blocked.set(ip, null);
+    await this.audit.log(adminId, 'Locked blocked IP address', ip, reason);
+  }
+
+  /** Takes the lock off. The address stays blocked for good until someone unblocks it. */
+  async unlock(adminId: string, ip: string, reason: string) {
+    const row = await this.repo.findOneBy({ ip });
+    if (!row) throw notFound('blocked address');
+    if (!row.locked) return;
+    await this.repo.update({ ip }, { locked: false, lockedById: null });
+    await this.audit.log(adminId, 'Unlocked blocked IP address', ip, reason);
   }
 
   /**

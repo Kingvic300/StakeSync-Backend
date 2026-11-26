@@ -22,6 +22,8 @@ export const PERMISSIONS = {
   manage_payouts: ['Super admin'],
   manage_team: ['Super admin'],
   manage_settings: ['Super admin'],
+  /** Take the lock off a blocked IP address so it can be unblocked. */
+  unlock_ips: ['Super admin'],
 } as const satisfies Record<string, readonly AdminRole[]>;
 export type Permission = keyof typeof PERMISSIONS;
 
