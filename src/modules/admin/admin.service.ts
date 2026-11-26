@@ -259,6 +259,8 @@ export class AdminService {
       statusReason: u.statusReason,
       accounts: [...conns.map((c) => PROVIDER_LABELS[c.provider]), ...(wallets.length ? ['Solana'] : [])],
       connections: conns.map((c) => ({ provider: PROVIDER_LABELS[c.provider], username: c.username })),
+      /** Social handles the person saved on their profile (bare handle, no @). Null when not given. */
+      socials: { x: u.xHandle, linkedin: u.linkedinHandle, instagram: u.instagramHandle },
     };
   }
 
@@ -333,6 +335,7 @@ export class AdminService {
         acceptedAt: p.acceptedAt.toISOString(),
         activatedAt: p.activatedAt?.toISOString() ?? null,
         connections: u?.connections ?? [],
+        socials: u?.socials ?? { x: null, linkedin: null, instagram: null },
         days: days
           .filter((d) => d.participantId === p.id)
           .map((d) => ({ period: d.period, state: d.state, provider: d.provider, detail: d.detail, units: d.units, attempts: d.attempts, decidedAt: d.decidedAt?.toISOString() ?? null, nextAttemptAt: d.nextAttemptAt?.toISOString() ?? null, evidence: d.evidence ?? {} })),
