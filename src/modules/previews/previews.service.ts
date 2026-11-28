@@ -26,6 +26,8 @@ export interface Preview {
   image: string | null;
 }
 
+const finishId = (path: string) => /[?&]finish=([0-9a-f-]{36})(?:&|$)/i.exec(path)?.[1];
+
 type Target = { kind: 'challenge'; c: Challenge } | { kind: 'org'; o: Organization } | null;
 
 const DEFAULT: Preview = {
@@ -82,8 +84,11 @@ export class PreviewsService {
       const c = t.c;
       const finish = await this.finishOf(path, c);
       if (finish) {
-        // A finish share: who finished where, in which challenge.
-        return { title: `${finish.name} finished ${ordinal(finish.rank)} in ${c.title} · Stake-Sync`, description: `${ordinal(finish.rank)} place. ${c.summary || c.requirement}`, image: c.bannerUrl ? image : null };
+        // A finish share: who finished where, in which challenge. Always has a card (the rank is the point),
+        // and the image link keeps ?finish= so the card shows it.
+        const id = finishId(path)!;
+        const card = `${api}/api/previews/image?path=${encodeURIComponent(`${path.split('?')[0]}?finish=${id}`)}`;
+        return { title: `${finish.name} finished ${ordinal(finish.rank)} in ${c.title} · Stake-Sync`, description: `${ordinal(finish.rank)} place. ${c.summary || c.requirement}`, image: card };
       }
       return { title: `${c.title} · Stake-Sync`, description: c.summary || c.requirement, image: c.bannerUrl ? image : null };
     }
@@ -97,7 +102,7 @@ export class PreviewsService {
 
   /** A finish share: `?finish=<participant id>` on a public challenge, for someone who has a placing there. */
   private async finishOf(path: string, c: Challenge): Promise<{ name: string; rank: number } | null> {
-    const id = /[?&]finish=([0-9a-f-]{36})(?:&|$)/i.exec(path)?.[1];
+    const id = finishId(path);
     if (!id || c.privacy !== 'public') return null;
     const p = await this.participants.findOneBy({ id, challengeId: c.id });
     if (!p || !p.rank || p.rank < 1) return null;
@@ -108,19 +113,35 @@ export class PreviewsService {
   /** A 1200×630 JPEG: the challenge banner, or the organization logo on the brand ground. Null if there's nothing to show. */
   async image(path: string): Promise<Buffer | null> {
     const t = await this.target(path);
-    const url = t?.kind === 'challenge' ? t.c.bannerUrl : t?.kind === 'org' ? t.o.avatarUrl : null;
+    if (t?.kind === 'challenge') {
+      const c = t.c;
+      const src = c.bannerUrl ? await this.load(c.bannerUrl) : null;
+      const banner = src ? await sharp(src, { failOn: 'error' }).rotate().resize(CARD.width, CARD.height, { fit: 'cover', position: 'attention' }).jpeg({ quality: 84, mozjpeg: true }).toBuffer() : null;
+      const finish = await this.finishOf(path, c);
+      if (!finish) return banner;
+      const esc = (x: string) => x.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch);
+      const clip = (x: string, n: number) => (x.length > n ? `${x.slice(0, n - 1)}…` : x);
+      const place = `${ordinal(finish.rank).toUpperCase()} PLACE`;
+      if (banner) {
+        // Finish share on a banner: a band across the bottom with the rank and the name.
+        const band = Buffer.from(`<svg width="${CARD.width}" height="200"><rect width="${CARD.width}" height="200" fill="rgba(20,22,40,0.82)"/><text x="60" y="95" font-family="sans-serif" font-size="64" font-weight="700" fill="#FFD23F">${esc(place)}</text><text x="60" y="160" font-family="sans-serif" font-size="44" fill="#ffffff">${esc(clip(`${finish.name} · ${c.title}`, 46))}</text></svg>`);
+        return sharp(banner).composite([{ input: band, top: CARD.height - 200, left: 0 }]).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+      }
+      // No banner: the rank card on its own.
+      const card = Buffer.from(
+        `<svg width="${CARD.width}" height="${CARD.height}"><rect width="100%" height="100%" fill="#141628"/>` +
+          `<text x="80" y="120" font-family="sans-serif" font-size="40" font-weight="700" fill="#8C93B8">STAKE-SYNC</text>` +
+          `<text x="80" y="300" font-family="sans-serif" font-size="140" font-weight="800" fill="#FFD23F">${esc(place)}</text>` +
+          `<text x="80" y="400" font-family="sans-serif" font-size="54" font-weight="700" fill="#ffffff">${esc(clip(finish.name, 36))}</text>` +
+          `<text x="80" y="470" font-family="sans-serif" font-size="40" fill="#C9CDE3">${esc(clip(`in ${c.title}`, 50))}</text>` +
+          `<text x="80" y="560" font-family="sans-serif" font-size="30" fill="#8C93B8">Verified finish</text></svg>`,
+      );
+      return sharp(card).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+    }
+    const url = t?.kind === 'org' ? t.o.avatarUrl : null;
     if (!url) return null;
     const src = await this.load(url);
     if (!src) return null;
-    if (t!.kind === 'challenge') {
-      const banner = await sharp(src, { failOn: 'error' }).rotate().resize(CARD.width, CARD.height, { fit: 'cover', position: 'attention' }).jpeg({ quality: 84, mozjpeg: true }).toBuffer();
-      const finish = t!.kind === 'challenge' ? await this.finishOf(path, t!.c) : null;
-      if (!finish) return banner;
-      // Finish share: a band across the bottom with the rank and the name.
-      const esc = (x: string) => x.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch);
-      const band = Buffer.from(`<svg width="${CARD.width}" height="200"><rect width="${CARD.width}" height="200" fill="rgba(20,22,40,0.82)"/><text x="60" y="95" font-family="sans-serif" font-size="64" font-weight="700" fill="#FFD23F">${esc(ordinal(finish.rank).toUpperCase())} PLACE</text><text x="60" y="160" font-family="sans-serif" font-size="44" fill="#ffffff">${esc(finish.name)} · ${esc(t!.c.title)}</text></svg>`);
-      return sharp(banner).composite([{ input: band, top: CARD.height - 200, left: 0 }]).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
-    }
     // A logo, rounded, in the middle of the card.
     const size = 380;
     const mask = Buffer.from(`<svg width="${size}" height="${size}"><rect width="${size}" height="${size}" rx="${size * 0.22}" ry="${size * 0.22}"/></svg>`);
