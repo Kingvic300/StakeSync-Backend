@@ -8,6 +8,7 @@ import { inBatches } from '../../common/batch.js';
 import { toUsd } from '../../common/money.js';
 import { completed, distribute, duelOutcome, forfeit, isDuel, penalty } from '../../common/settlement-math.js';
 import { CreditsService } from '../credits/credits.service.js';
+import { CreditEntry } from '../payments/entities/payment.entities.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { EscrowChain } from '../payments/chain/escrow-chain.js';
 import { FeedItem } from '../community/entities/community.entities.js';
@@ -20,6 +21,16 @@ import { reachedAt, standingCompare } from './standings.js';
 import { currentPeriod, periodEnd, periodStart, settleAfter } from './schedule.js';
 import { leetcodeQuestion } from '../verification/clients/leetcode.js';
 import { assignedProblems } from '../verification/leetcode-assigned.js';
+
+/** What a locked-in finisher gets back at the end: the stake less the penalty if every unverified day were missed. */
+function stakeBack(c: Challenge, p: Participant): bigint {
+  if (c.currency !== 'credits' || c.onChain || isDuel(c) || p.leftAt || p.stake <= 0n) return 0n;
+  const done = c.mode === 'count' ? p.progress >= (c.targetCount ?? Infinity) : p.verifiedCount >= c.requiredPeriods;
+  if (!done) return 0n;
+  const worstMisses = Math.max(p.missedCount, c.periodCount - p.verifiedCount);
+  const back = p.stake - penalty(p.stake, worstMisses, c.freeStrikes, c.penaltiesBps.map((b) => b / 100));
+  return back > 0n ? back : 0n;
+}
 
 /** Moves challenges through open → live → settling → ended, and keeps ranks and reminders going. */
 @Injectable()
@@ -90,7 +101,24 @@ export class LifecycleService {
     const done = await this.challenges.findBy({ status: 'live', endsAt: LessThanOrEqual(new Date()) });
     for (const c of done) {
       await this.challenges.update({ id: c.id }, { status: 'settling' });
+      await this.returnStakes(c);
       await this.celebrateFinishers(c);
+    }
+  }
+
+  /**
+   * Credit challenges: people who already locked in a finish get their stake back the moment the
+   * challenge ends. Only the winnings wait for the dispute window, because a won dispute changes the
+   * split. The amount assumes every day that isn't verified counts as missed, so a later dispute can
+   * only add to it; settlement pays whatever is left (see settleOffChain).
+   */
+  async returnStakes(c: Challenge) {
+    if (c.currency !== 'credits' || c.onChain || isDuel(c)) return;
+    const ps = await this.participants.findBy({ challengeId: c.id, status: 'active', settled: false });
+    for (const p of ps) {
+      const amount = stakeBack(c, p);
+      if (amount <= 0n) continue;
+      await this.credits.add(p.userId, 'payout', amount, `stakeback:${p.id}`, c.id, undefined, c.creditPool);
     }
   }
 
@@ -110,7 +138,7 @@ export class LifecycleService {
       await this.notifications.notify(p.userId, {
         kind: 'completed',
         title: `You completed ${c.title}`,
-        body: `${p.stake > 0n ? `Your stake and any winnings land once results settle on ${settles}.` : `Results are final on ${settles}.`} It goes on your profile as a verified achievement.`,
+        body: `${stakeBack(c, p) > 0n ? `Your ${+toUsd(stakeBack(c, p)).toFixed(2)}-credit stake is back in your balance; any winnings land when results settle on ${settles}.` : p.stake > 0n ? `Your stake and any winnings land once results settle on ${settles}.` : `Results are final on ${settles}.`} It goes on your profile as a verified achievement.`,
         href: `/c/${c.slug}?finish=${p.id}`,
         dedupeKey: `finished:${p.id}`,
         rank: p.rank && p.rank >= 1 ? p.rank : undefined,
@@ -127,6 +155,8 @@ export class LifecycleService {
   private async settleOffChain() {
     const list = await this.challenges.findBy({ status: 'settling', onChain: false });
     for (const c of list) {
+      // Catches up anything the end step missed (a crash, or a challenge that ended before this shipped).
+      await this.returnStakes(c);
       if (new Date() < settleAfter(c)) continue;
       const open = await this.verifications.countBy({ challengeId: c.id, state: In(['pending', 'unavailable', 'disputed']) });
       if (open || !(await this.verification.isComplete(c))) continue;
@@ -159,7 +189,10 @@ export class LifecycleService {
           for (const { p, pen } of results.filter((r) => r.done)) {
             const payout = p.stake - pen + d.rewardPerFinisher;
             await m.update(Participant, { id: p.id }, { claimable: payout, claimed: true });
-            if (payout > 0n) await this.credits.add(p.userId, 'payout', payout, `payout:${p.id}`, c.id, m, c.creditPool);
+            // Part of it may have gone back when the challenge ended (returnStakes): pay the rest.
+            const early = await m.findOneBy(CreditEntry, { ref: `stakeback:${p.id}` });
+            const rest = payout - (early?.amount ?? 0n);
+            if (rest > 0n) await this.credits.add(p.userId, 'payout', rest, `payout:${p.id}`, c.id, m, c.creditPool);
           }
         }
         await m.update(Challenge, { id: c.id }, { status: 'ended', settledAt: new Date(), finisherCount: finishers, rewardPerFinisher: d.rewardPerFinisher });
