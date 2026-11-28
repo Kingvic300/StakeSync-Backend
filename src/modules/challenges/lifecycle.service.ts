@@ -88,7 +88,34 @@ export class LifecycleService {
 
   private async end() {
     const done = await this.challenges.findBy({ status: 'live', endsAt: LessThanOrEqual(new Date()) });
-    for (const c of done) await this.challenges.update({ id: c.id }, { status: 'settling' });
+    for (const c of done) {
+      await this.challenges.update({ id: c.id }, { status: 'settling' });
+      await this.celebrateFinishers(c);
+    }
+  }
+
+  /**
+   * People who already locked in a finish hear it the moment the challenge ends (with confetti in the
+   * app), not two days later when the dispute window closes. Only verified work counts here, so a
+   * dispute can't take it back; payouts still wait for settlement. Same href as the settlement notice,
+   * so the app celebrates once. 1-on-1s wait: who won isn't known until settlement.
+   */
+  async celebrateFinishers(c: Challenge) {
+    if (isDuel(c)) return;
+    const ps = await this.participants.findBy({ challengeId: c.id, status: 'active' });
+    const settles = settleAfter(c).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: c.timezone });
+    for (const p of ps) {
+      const done = !p.leftAt && (c.mode === 'count' ? p.progress >= (c.targetCount ?? Infinity) : p.verifiedCount >= c.requiredPeriods);
+      if (!done) continue;
+      await this.notifications.notify(p.userId, {
+        kind: 'completed',
+        title: `You completed ${c.title}`,
+        body: `${p.stake > 0n ? `Your stake and any winnings land once results settle on ${settles}.` : `Results are final on ${settles}.`} It goes on your profile as a verified achievement.`,
+        href: `/c/${c.slug}?finish=${p.id}`,
+        dedupeKey: `finished:${p.id}`,
+        rank: p.rank && p.rank >= 1 ? p.rank : undefined,
+      });
+    }
   }
 
   /**
