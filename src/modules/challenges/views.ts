@@ -202,6 +202,8 @@ export function participationView(c: Challenge, p: Participant, verifications: V
   const currentPenalty = stakeLost(c, p);
   return {
     challengeId: c.slug,
+    /** Their own participation id: the ?finish= on a finish share link. */
+    participantId: p.id,
     status: p.status,
     leftAt: p.leftAt?.toISOString() ?? null,
     /** Their own GitHub repository, when the challenge has each member use one. */
