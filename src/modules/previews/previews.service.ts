@@ -26,6 +26,18 @@ export interface Preview {
   image: string | null;
 }
 
+/** A small time-limited memo: concurrent callers share one promise; failures aren't kept. */
+function cached<T>(map: Map<string, { at: number; p: Promise<T> }>, key: string, ttl: number, make: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const hit = map.get(key);
+  if (hit && now - hit.at < ttl) return hit.p;
+  const p = make();
+  map.set(key, { at: now, p });
+  p.catch(() => map.delete(key));
+  if (map.size > 300) for (const [k, v] of map) if (now - v.at >= ttl || map.size > 300) map.delete(k);
+  return p;
+}
+
 const finishId = (path: string) => /[?&]finish=([0-9a-f-]{36})(?:&|$)/i.exec(path)?.[1];
 
 type Target = { kind: 'challenge'; c: Challenge } | { kind: 'org'; o: Organization } | null;
@@ -44,6 +56,13 @@ const DEFAULT: Preview = {
 @Injectable()
 export class PreviewsService {
   private readonly log = new Logger('Previews');
+  /**
+   * Bots give up after a few seconds (X especially), and a card means DB reads, a banner download and
+   * a sharp render. So answers are kept briefly, and the image starts rendering as soon as the page's
+   * tags are asked for: by the time the bot fetches the image it's ready, or at least under way.
+   */
+  private readonly metaCache = new Map<string, { at: number; p: Promise<Preview> }>();
+  private readonly imageCache = new Map<string, { at: number; p: Promise<Buffer | null> }>();
 
   constructor(
     @InjectRepository(Challenge) private readonly challenges: Repository<Challenge>,
@@ -73,6 +92,23 @@ export class PreviewsService {
     }
     const o = await this.orgs.findOneBy({ slug: key });
     return o && o.verification !== 'rejected' ? { kind: 'org', o } : null;
+  }
+
+  /** forPath, kept for two minutes. */
+  meta(path: string): Promise<Preview> {
+    return cached(this.metaCache, path, 120_000, async () => {
+      const m = await this.forPath(path);
+      // Warm the image the bot will ask for next.
+      const raw = m.image ? /[?&]path=([^&]+)/.exec(m.image)?.[1] : undefined;
+      const q = raw ? decodeURIComponent(raw) : null;
+      if (q) void this.cachedImage(q).catch(() => undefined);
+      return m;
+    });
+  }
+
+  /** image, kept for half an hour. */
+  cachedImage(path: string): Promise<Buffer | null> {
+    return cached(this.imageCache, path, 30 * 60_000, () => this.image(path));
   }
 
   async forPath(path: string): Promise<Preview> {

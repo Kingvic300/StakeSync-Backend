@@ -16,17 +16,17 @@ export class PreviewsController {
   @Get()
   async meta(@Query('path') p: string | undefined, @Res({ passthrough: true }) res: Response) {
     res.setHeader('Cache-Control', 'public, max-age=300');
-    return this.previews.forPath(path(p));
+    return this.previews.meta(path(p));
   }
 
   @Public()
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @Get('image')
   async image(@Query('path') p: string | undefined, @Res() res: Response) {
-    const img = await this.previews.image(path(p));
+    const img = await this.previews.cachedImage(path(p));
     if (!img) throw new NotFoundException();
     res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
     res.send(img);
   }
 }
