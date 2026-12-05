@@ -192,7 +192,7 @@ export class WithdrawalsService {
       });
     }
     const credits = toUnits(amountUsd);
-    if (credits < toUnits(limits.minUsd)) throw new AppError('below_minimum', `The smallest withdrawal is $${limits.minUsd}.`);
+    if (credits < toUnits(limits.minUsd)) throw new AppError('below_minimum', `The smallest withdrawal is ${limits.minUsd * 10} credits.`);
     if (account.currency === 'USDC' && !usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
     const fee = withdrawalFee(credits, limits.feeBps, limits.feeMinUsd);
     const payout = payoutFor(credits - fee, account.currency, rates.ngnPerCreditSell);
