@@ -19,7 +19,7 @@ export class SubmitError extends Error {
   }
 }
 
-/** A transaction that calls a contract (a Veil payout), rather than a plain payment. */
+/** A transaction that calls a contract (a Klyro payout), rather than a plain payment. */
 const isContractCall = (tx: Transaction) => tx.operations.some((op) => op.type === 'invokeHostFunction');
 
 /** A prepared payout is good for this long; past it, signers have to start again. */
@@ -64,7 +64,7 @@ export class PayoutsService {
   }
 
   /**
-   * A USDC transfer from the treasury to a contract (a Veil wallet), through the USDC token contract.
+   * A USDC transfer from the treasury to a contract (a Klyro wallet), through the USDC token contract.
    * Soroban needs a simulation first for its fee and footprint; the signers then sign the result.
    */
   private async contractTransfer(from: string, sequence: string, to: string, units: bigint): Promise<Transaction> {
@@ -79,7 +79,7 @@ export class PayoutsService {
       return (await this.rpc().prepareTransaction(draft)) as Transaction;
     } catch (e) {
       this.log.warn(`contract payout simulation failed: ${errMsg(e)}`);
-      throw new AppError('contract_transfer_failed', 'Stellar couldn’t prepare the payment to that Veil wallet. Try again in a minute.');
+      throw new AppError('contract_transfer_failed', 'Stellar couldn’t prepare the payment to that Klyro wallet. Try again in a minute.');
     }
   }
 
@@ -98,13 +98,13 @@ export class PayoutsService {
   }
 
   /**
-   * An automatic Veil withdrawal: a USDC payment from the treasury, signed by the server's own treasury key
+   * An automatic Klyro withdrawal: a USDC payment from the treasury, signed by the server's own treasury key
    * (weight 2, so it goes out alone). The caller has already checked the limits. Returns the Stellar hash.
    */
-  async sendVeilAuto(to: string, units: bigint, note: string): Promise<string> {
+  async sendKlyroAuto(to: string, units: bigint, note: string): Promise<string> {
     const from = stellarDepositAccount();
     const secret = process.env.STELLAR_AUTO_SIGNER_SECRET;
-    if (!from || !secret) throw unavailable('Automatic Veil payouts are not set up yet.');
+    if (!from || !secret) throw unavailable('Automatic Klyro payouts are not set up yet.');
     const treasury = await loadAccount(from);
     if (!treasury) throw unavailable('The treasury account isn’t on Stellar yet.');
     if (usdcBalanceUnits(treasury) < units) throw conflict('insufficient_treasury', 'The treasury doesn’t hold enough USDC for that payout.');
@@ -112,10 +112,10 @@ export class PayoutsService {
     tx.sign(Keypair.fromSecret(secret));
     try {
       const res = await this.submitContract(tx);
-      this.log.log(`automatic Veil payout sent (${note}): ${res.hash}`);
+      this.log.log(`automatic Klyro payout sent (${note}): ${res.hash}`);
       return res.hash;
     } catch (e) {
-      if (e instanceof SubmitError && e.sent) this.log.warn(`automatic Veil payout ${e.hash ?? '?'} needs checking on Stellar: ${e.message}`);
+      if (e instanceof SubmitError && e.sent) this.log.warn(`automatic Klyro payout ${e.hash ?? '?'} needs checking on Stellar: ${e.message}`);
       throw e;
     }
   }
@@ -137,7 +137,7 @@ export class PayoutsService {
     if (!from) throw unavailable('Stellar payouts are not set up: STELLAR_DEPOSIT_ACCOUNT is missing.');
 
     const to = input.to.trim();
-    // A Veil wallet is a contract (starts with C); everything else is a plain account (starts with G).
+    // A Klyro wallet is a contract (starts with C); everything else is a plain account (starts with G).
     const toContract = StrKey.isValidContract(to);
     if (!toContract && !StrKey.isValidEd25519PublicKey(to)) throw new AppError('invalid_address', 'That isn’t a valid Stellar address (starts with G or C, 56 characters).');
     const units = stellarAmountToUnits(input.amount.trim());
@@ -149,7 +149,7 @@ export class PayoutsService {
     if (usdcBalanceUnits(treasury) < units) throw conflict('insufficient_treasury', 'The treasury doesn’t hold enough USDC for that payout.');
 
     // A plain wallet must exist and trust USDC, or Stellar rejects the payment on submit. A contract
-    // (Veil) takes USDC through the token contract, so it needs neither.
+    // (Klyro) takes USDC through the token contract, so it needs neither.
     if (!toContract) {
       const dest = await loadAccount(to);
       if (!dest) throw new AppError('no_account', 'That wallet isn’t on Stellar yet. It needs to be funded first.');

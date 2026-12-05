@@ -64,18 +64,18 @@ describe('owner payouts', () => {
     vi.unstubAllGlobals();
   });
 
-  it('pays a Veil wallet (a contract) through the USDC token contract, simulated first', async () => {
+  it('pays a Klyro wallet (a contract) through the USDC token contract, simulated first', async () => {
     vi.stubGlobal('fetch', horizon());
-    const veil = StrKey.encodeContract(Buffer.alloc(32, 7));
+    const klyro = StrKey.encodeContract(Buffer.alloc(32, 7));
     const prepare = vi.spyOn(rpc.Server.prototype, 'prepareTransaction').mockImplementation(async (tx: any) => tx);
     const { s } = service();
-    const out = await s.prepare('admin1', { to: veil, amount: '12.5', note: 'Veil payout' });
+    const out = await s.prepare('admin1', { to: klyro, amount: '12.5', note: 'Klyro payout' });
     expect(prepare).toHaveBeenCalledOnce();
     prepare.mockRestore();
     const tx = TransactionBuilder.fromXDR(out.xdr, PASS) as Transaction;
     const op = tx.operations[0] as any;
     expect(op.type).toBe('invokeHostFunction');
-    expect(out.to).toBe(veil);
+    expect(out.to).toBe(klyro);
     expect(out.amount).toBe('12.5000000');
   });
 

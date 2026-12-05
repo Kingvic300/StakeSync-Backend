@@ -7,7 +7,7 @@ import { stellarDepositAccount } from './stellar-deposits.js';
  * Flow: the server creates a Klyro payment request (to our deposit account, the amount, and our one-time
  * reference as the memo). The browser opens the popup with that request id; the person approves with their
  * passkey; the browser gets a hash back. The hash is only a claim: deposits.service checks it on Horizon
- * (checkVeilPayment, which reads any Stellar USDC payment) and credits only a payment whose memo is the
+ * (checkKlyroPayment, which reads any Stellar USDC payment) and credits only a payment whose memo is the
  * reference this person was issued.
  *
  * API (https://klyro-w48l.vercel.app/llms.txt): POST /v1/connect/payment-requests, header x-klyro-key. Mainnet

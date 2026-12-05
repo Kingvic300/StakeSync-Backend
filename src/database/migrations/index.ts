@@ -40,6 +40,8 @@ import { MessageHides1795700000000 } from './1795700000000-MessageHides.js';
 import { DepositAddressLength1795800000000 } from './1795800000000-DepositAddressLength.js';
 import { VeilIntents1795900000000 } from './1795900000000-VeilIntents.js';
 import { KlyroRequestId1796300000000 } from './1796300000000-KlyroRequestId.js';
+import { KlyroIntents1796400000000 } from './1796400000000-KlyroIntents.js';
+import { VeilRowsToKlyro1796500000000 } from './1796500000000-VeilRowsToKlyro.js';
 import { StellarPayouts1796100000000 } from './1796100000000-StellarPayouts.js';
 import { NotificationRank1796000000000 } from './1796000000000-NotificationRank.js';
 
@@ -87,4 +89,6 @@ export const MIGRATIONS = [
   NotificationRank1796000000000,
   BlockedIpLock1796200000000,
   KlyroRequestId1796300000000,
+  KlyroIntents1796400000000,
+  VeilRowsToKlyro1796500000000,
 ];

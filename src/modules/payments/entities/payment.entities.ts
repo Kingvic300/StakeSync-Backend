@@ -386,7 +386,7 @@ export class Withdrawal extends BaseEntity {
  * usdc: Solana USDC to a derived address. stellar: Stellar USDC to the treasury with a personal memo.
  * A chain id (solana, base, ...): USDC from the person's wallet on that chain, tagged with their memo.
  */
-export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar' | 'veil' | 'klyro' | TopupChainId;
+export type DepositProvider = 'rubies' | 'paystack' | 'usdc' | 'stellar' | 'klyro' | TopupChainId;
 
 /**
  * Where a member sends money to buy credits: their own Rubies account number (naira by bank
@@ -402,7 +402,7 @@ export class DepositAccount extends BaseEntity {
   @Column({ type: 'varchar', length: 8 })
   provider: DepositProvider;
 
-  /** Rubies account number, or the Solana owner address, or a Klyro/Veil wallet (a 56-character Stellar address). */
+  /** Rubies account number, or the Solana owner address, or a Klyro wallet (a 56-character Stellar address). */
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 64 })
   address: string;
@@ -547,12 +547,11 @@ export class RefundCase extends BaseEntity {
 }
 
 /**
- * A Veil payment the server expects: one reference per payment, issued for one person and one amount, and
- * only valid until it expires. The reference never appears on the Stellar ledger, so nobody who sees a
- * payment on the chain can claim it without the reference the person's own browser holds.
+ * A Klyro top-up the server expects: one reference per payment, issued for one person and one amount, with
+ * the Klyro payment request that pays it.
  */
-@Entity('veil_intents')
-export class VeilIntent extends BaseEntity {
+@Entity('klyro_intents')
+export class KlyroIntent extends BaseEntity {
   @Index()
   @Column('uuid')
   userId: string;
@@ -571,7 +570,7 @@ export class VeilIntent extends BaseEntity {
   @Column({ type: 'timestamptz', nullable: true })
   usedAt: Date | null;
 
-  /** Klyro: the payment request that pays this reference. Null for Veil and for intents made before it was stored. */
+  /** The Klyro payment request that pays this reference. Null for intents made before it was stored. */
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 64, nullable: true })
   requestId: string | null;

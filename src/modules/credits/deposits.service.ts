@@ -10,7 +10,7 @@ import { AppError, notFound, unavailable } from '../../common/errors.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { CreditEntry, Deposit, DepositAccount, PendingTopup, VeilIntent, type DepositProvider } from '../payments/entities/payment.entities.js';
+import { CreditEntry, Deposit, DepositAccount, PendingTopup, KlyroIntent, type DepositProvider } from '../payments/entities/payment.entities.js';
 import { SolanaService } from '../payments/solana/solana.service.js';
 import { USDC_DECIMALS } from '../payments/solana/stake-sync.constants.js';
 import { User } from '../users/entities/user.entities.js';
@@ -20,7 +20,7 @@ import { RefundCasesService } from './refund-cases.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, stellarContractArrivals, type ContractArrival, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
-import { checkVeilPayment } from './veil.js';
+import { checkKlyroPayment } from './klyro-check.js';
 import { createKlyroPaymentRequest, findKlyroRequestByTx, getKlyroPaymentRequest, klyroReceivedFits, verifyKlyroWebhook, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
 import { randomToken } from '../../common/crypto.js';
 import { StrKey } from '@stellar/stellar-sdk';
@@ -74,7 +74,7 @@ export class DepositsService {
     @InjectRepository(DepositAccount) private readonly accounts: Repository<DepositAccount>,
     @InjectRepository(Deposit) private readonly deposits: Repository<Deposit>,
     @InjectRepository(PendingTopup) private readonly pendingTopups: Repository<PendingTopup>,
-    @InjectRepository(VeilIntent) private readonly veilIntents: Repository<VeilIntent>,
+    @InjectRepository(KlyroIntent) private readonly klyroIntents: Repository<KlyroIntent>,
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly rubies: RubiesService,
     private readonly paystack: PaystackService,
@@ -652,7 +652,7 @@ export class DepositsService {
       this.log.warn(`Klyro request failed: ${e instanceof Error ? e.message : String(e)}`);
       throw unavailable('Klyro couldn’t prepare this payment. Try again in a moment.');
     }
-    await this.veilIntents.save(this.veilIntents.create({ userId, reference, amountUnits: units, expiresAt, usedAt: null, requestId: request.id }));
+    await this.klyroIntents.save(this.klyroIntents.create({ userId, reference, amountUnits: units, expiresAt, usedAt: null, requestId: request.id }));
     return { reference, requestId: request.id, to: account, asset: 'USDC' as const, amount: String(amount), expiresAt: expiresAt.toISOString() };
   }
 
@@ -664,7 +664,7 @@ export class DepositsService {
    */
   async confirmKlyro(userId: string, hash: string, reference: string) {
     if (!klyroEnabled() || !stellarDepositAccount()) throw unavailable('Klyro payments are not open yet.');
-    const intent = await this.veilIntents.findOneBy({ reference, userId });
+    const intent = await this.klyroIntents.findOneBy({ reference, userId });
     // Klyro's request expires with the intent, so a paid request was paid in time: an unused intent stays
     // confirmable for a week, in case Stellar or the browser was slow.
     if (!intent || intent.usedAt || intent.expiresAt.getTime() + 7 * 86_400_000 < Date.now()) {
@@ -683,13 +683,13 @@ export class DepositsService {
       throw new AppError('klyro_lookup_failed', e instanceof Error ? e.message : String(e), HttpStatus.BAD_GATEWAY);
     });
     if (req.status !== 'paid' || !req.paidTx) throw new AppError('not_paid', `Klyro says this request is ${req.status || 'unknown'}, not paid.`, HttpStatus.BAD_REQUEST);
-    const intent = (await this.veilIntents.findOneBy({ requestId })) ?? (req.memo ? await this.veilIntents.findOneBy({ reference: req.memo }) : null);
+    const intent = (await this.klyroIntents.findOneBy({ requestId })) ?? (req.memo ? await this.klyroIntents.findOneBy({ reference: req.memo }) : null);
     if (!intent) throw new AppError('no_intent', 'No Stake-Sync top-up matches that Klyro request.', HttpStatus.NOT_FOUND);
     if (intent.usedAt) {
       const done = await this.deposits.findOneBy({ provider: 'klyro', externalId: req.paidTx.toLowerCase() });
       if (done) return { status: 'credited' as const, credits: toUsd(done.credits), userId: done.userId };
     }
-    if (!intent.requestId) await this.veilIntents.update({ id: intent.id }, { requestId });
+    if (!intent.requestId) await this.klyroIntents.update({ id: intent.id }, { requestId });
     const r = await this.settleKlyro({ ...intent, requestId }, req.paidTx);
     return { ...r, userId: intent.userId };
   }
@@ -725,13 +725,13 @@ export class DepositsService {
       return { status: 'credited' as const, credits: r.credits, already: false };
     }
     // Otherwise: one USDC sender paying us in that transaction, and an unused top-up of the member's that it fits.
-    const check = await checkVeilPayment(id, account);
+    const check = await checkKlyroPayment(id, account);
     if (check.status !== 'ok') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
-    const unused = await this.veilIntents.find({ where: { userId, usedAt: IsNull() }, order: { createdAt: 'DESC' }, take: 50 });
+    const unused = await this.klyroIntents.find({ where: { userId, usedAt: IsNull() }, order: { createdAt: 'DESC' }, take: 50 });
     const fit = unused.find((i) => klyroReceivedFits(i.amountUnits, check.units));
     if (!fit) throw new AppError('no_intent', 'That member has no unused Klyro top-up for this amount.', HttpStatus.NOT_FOUND);
     await this.credit(userId, 'klyro', id, check.units, fit.amountUnits, '1', check.from);
-    await this.veilIntents.update({ id: fit.id, usedAt: IsNull() }, { usedAt: new Date() });
+    await this.klyroIntents.update({ id: fit.id, usedAt: IsNull() }, { usedAt: new Date() });
     this.log.log(`Klyro top-up ${id} recovered by hash for ${userId}`);
     await this.cases.closeCredited('klyro', id, 'Credited with Recover a Klyro payment.');
     return { status: 'credited' as const, credits: toUsd(fit.amountUnits), already: false };
@@ -741,10 +741,10 @@ export class DepositsService {
   private async klyroIntentForTx(hash: string) {
     const req = await findKlyroRequestByTx(hash);
     if (!req) return null;
-    const intent = (await this.veilIntents.findOneBy({ requestId: req.id })) ?? (req.memo ? await this.veilIntents.findOneBy({ reference: req.memo }) : null);
+    const intent = (await this.klyroIntents.findOneBy({ requestId: req.id })) ?? (req.memo ? await this.klyroIntents.findOneBy({ reference: req.memo }) : null);
     if (!intent) return null;
     if (!intent.requestId) {
-      await this.veilIntents.update({ id: intent.id }, { requestId: req.id });
+      await this.klyroIntents.update({ id: intent.id }, { requestId: req.id });
       intent.requestId = req.id;
     }
     return intent;
@@ -767,7 +767,7 @@ export class DepositsService {
       for (const a of stellarContractArrivals(page, account)) {
         const age = now - a.at.getTime();
         if (age < 10 * 60_000 || age > 7 * 86_400_000) continue;
-        if (await this.deposits.existsBy({ provider: In(['klyro', 'veil']), externalId: a.hash })) continue;
+        if (await this.deposits.existsBy({ provider: 'klyro', externalId: a.hash })) continue;
         if (await this.cases.exists('klyro', a.hash)) continue;
         await this.reconcileKlyroArrival(a);
       }
@@ -794,7 +794,7 @@ export class DepositsService {
       throw new AppError('bad_body', 'Not JSON.', HttpStatus.BAD_REQUEST);
     }
     if (event !== 'payment.confirmed' || !data?.requestId || !data.tx || !/^[0-9a-fA-F]{64}$/.test(data.tx)) return { ok: true };
-    const intent = await this.veilIntents.findOneBy({ requestId: data.requestId });
+    const intent = await this.klyroIntents.findOneBy({ requestId: data.requestId });
     if (!intent || intent.usedAt) return { ok: true };
     try {
       const r = await this.settleKlyro(intent, data.tx);
@@ -826,7 +826,7 @@ export class DepositsService {
       }
     }
     // Unused top-ups this payment could be for, made in the 2 days before it.
-    const recent = await this.veilIntents.find({ where: { usedAt: IsNull(), createdAt: MoreThan(new Date(a.at.getTime() - 2 * 86_400_000)) }, order: { createdAt: 'DESC' }, take: 100 });
+    const recent = await this.klyroIntents.find({ where: { usedAt: IsNull(), createdAt: MoreThan(new Date(a.at.getTime() - 2 * 86_400_000)) }, order: { createdAt: 'DESC' }, take: 100 });
     const owners = intent ? [intent.userId] : [...new Set(recent.filter((i) => i.createdAt <= a.at && klyroReceivedFits(i.amountUnits, a.amount)).map((i) => i.userId))];
     await this.cases.open({
       provider: 'klyro',
@@ -846,7 +846,7 @@ export class DepositsService {
     });
   }
 
-  private async settleKlyro(intent: VeilIntent, hash: string) {
+  private async settleKlyro(intent: KlyroIntent, hash: string) {
     const account = stellarDepositAccount()!;
     const userId = intent.userId;
     const id = hash.trim().toLowerCase();
@@ -858,7 +858,7 @@ export class DepositsService {
     let check;
     let received: bigint | null = null;
     try {
-      check = await checkVeilPayment(id, account, undefined, intent.reference);
+      check = await checkKlyroPayment(id, account, undefined, intent.reference);
       if (check.status === 'ok' && !check.byReference) {
         // No memo (a contract wallet): Klyro must say this request was paid in this transaction, and by whom.
         if (!intent.requestId) throw new AppError('invalid_topup', 'That payment doesn’t carry the reference for this top-up. Contact support with the transaction hash.', HttpStatus.BAD_REQUEST);
@@ -869,7 +869,7 @@ export class DepositsService {
         const paid = stellarAmountToUnits(req.paidAmount ?? req.amount ?? '');
         if (paid !== null && paid !== intent.amountUnits) throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Klyro to send. Contact support with the transaction hash.', HttpStatus.BAD_REQUEST);
         received = req.receivedAmount ? stellarAmountToUnits(req.receivedAmount) : null;
-        check = await checkVeilPayment(id, account, req.paidBy);
+        check = await checkKlyroPayment(id, account, req.paidBy);
       }
     } catch (e) {
       if (e instanceof AppError) throw e;
@@ -886,7 +886,7 @@ export class DepositsService {
     // Credit what the member paid; the deposit records what reached the treasury (Klyro's fee is ours to absorb).
     await this.credit(userId, 'klyro', id, check.units, intent.amountUnits, '1', check.from);
     // Used only after crediting: if this fails part way, the payment is still credited once (the deposit is unique).
-    await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
+    await this.klyroIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
     await this.cases.closeCredited('klyro', id, 'Confirmed with Klyro and credited automatically.');
     return { status: 'credited' as const, credits: toUsd(intent.amountUnits) };
   }
@@ -910,7 +910,7 @@ export class DepositsService {
     });
     if (!fresh) return false;
     const chain = topupChain(provider);
-    const what = chain ? `${toUsd(amountMinor).toFixed(2)} USDC on ${chain.name}` : provider === 'usdc' || provider === 'stellar' || provider === 'veil' || provider === 'klyro' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
+    const what = chain ? `${toUsd(amountMinor).toFixed(2)} USDC on ${chain.name}` : provider === 'usdc' || provider === 'stellar' || provider === 'klyro' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
     await this.notifications.notify(userId, {
       kind: 'reward',
       title: `${toUsd(credits).toLocaleString('en-US', { maximumFractionDigits: 2 })} credits added`,

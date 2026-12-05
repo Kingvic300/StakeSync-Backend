@@ -36,7 +36,7 @@ describe('Hold on bought credits before withdrawal', () => {
 
   it("holds a new account's purchases for 5 hours, and not an account 10 days old or more", () => {
     const now = Date.UTC(2026, 10, 24, 12);
-    const crypto = [{ ref: 'deposit:veil:x', amount: 20n * USDC, createdAt: new Date(now - 3 * 3600_000) }];
+    const crypto = [{ ref: 'deposit:klyro:x', amount: 20n * USDC, createdAt: new Date(now - 3 * 3600_000) }];
     // Under 10 days old: bought 3 hours ago is still held until 5 hours have passed.
     const young = heldCredits(crypto, new Set(), now, 2 * DAY);
     expect(young.held).toBe(20n * USDC);

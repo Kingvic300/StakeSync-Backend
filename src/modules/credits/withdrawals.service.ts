@@ -17,7 +17,7 @@ import { User } from '../users/entities/user.entities.js';
 import { BANK_HOLD_DAYS, CARD_HOLD_DAYS, CreditsService } from './credits.service.js';
 import { FxService, sellRateProblem } from './fx.service.js';
 import { PayoutsService, SubmitError } from '../payouts/payouts.service.js';
-import { veilAutoCheck } from './veil-auto.js';
+import { klyroAutoCheck } from './klyro-auto.js';
 import { PAYSTACK_REVERSAL, PAYSTACK_TRANSFER, paystackEnabled, PaystackService, paystackTransfersEnabled, type ReversalEvent, upstreamStatus } from './paystack.service.js';
 import { RubiesService, rubiesEnabled } from './rubies.service.js';
 import { plural } from '../../common/plural.js';
@@ -29,7 +29,7 @@ import { keysetPage } from '../../common/cursor.js';
  * Naira (bank) payouts work either way.
  */
 export const usdcPayoutsEnabled = () => (process.env.USDC_PAYOUTS_ENABLED ? process.env.USDC_PAYOUTS_ENABLED === 'true' : stellarDepositsEnabled());
-const VEIL_ONLY = 'Withdrawals go to your Klyro wallet. Connect your Klyro wallet, then withdraw to it.';
+const KLYRO_ONLY = 'Withdrawals go to your Klyro wallet. Connect your Klyro wallet, then withdraw to it.';
 const USDC_OFF = 'USDC withdrawals are coming soon. Withdraw to a Nigerian bank account for now.';
 
 /** Payout accounts a person can keep at once. */
@@ -150,13 +150,13 @@ export class WithdrawalsService {
     const count = await this.accounts.countBy({ userId, removedAt: IsNull() });
     if (count >= MAX_PAYOUT_ACCOUNTS) throw new AppError('too_many_accounts', `You can keep up to ${MAX_PAYOUT_ACCOUNTS} payout accounts. Remove one first.`);
     let row: Partial<PayoutAccount>;
-    // Withdrawals go only to a wallet linked to this account: Klyro, or a Veil wallet linked before Klyro.
-    if (dto.currency !== 'USDC') throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
+    // Withdrawals go only to the Klyro wallet linked to this account.
+    if (dto.currency !== 'USDC') throw new AppError('klyro_only', KLYRO_ONLY, HttpStatus.FORBIDDEN);
     if (!usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
     const address = (dto.address ?? '').trim();
-    if (!StrKey.isValidContract(address) && !StrKey.isValidEd25519PublicKey(address)) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
+    if (!StrKey.isValidContract(address) && !StrKey.isValidEd25519PublicKey(address)) throw new AppError('klyro_only', KLYRO_ONLY, HttpStatus.FORBIDDEN);
     // Only a wallet this person linked can take a withdrawal, so a mistyped address can't be paid to.
-    const linked = await this.data.getRepository(DepositAccount).findOne({ where: [{ userId, provider: 'klyro', address }, { userId, provider: 'veil', address }] });
+    const linked = await this.data.getRepository(DepositAccount).findOneBy({ userId, provider: 'klyro', address });
     if (!linked) throw new AppError('invalid_address', 'That wallet isn’t linked to your account. Tap Connect my Klyro wallet to link it.');
     row = { currency: 'USDC', address, memo: null };
     const saved = await this.accounts.save(this.accounts.create({ ...row, userId }));
@@ -182,7 +182,7 @@ export class WithdrawalsService {
     if (user.status !== 'active') throw new AppError('account_restricted', 'Your account is under review, so withdrawals are paused.', HttpStatus.FORBIDDEN);
     const account = await this.accounts.findOneBy({ id: accountId, userId, removedAt: IsNull() });
     if (!account) throw notFound('payout account');
-    if (account.currency !== 'USDC' || !(StrKey.isValidContract(account.address ?? '') || StrKey.isValidEd25519PublicKey(account.address ?? ''))) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
+    if (account.currency !== 'USDC' || !(StrKey.isValidContract(account.address ?? '') || StrKey.isValidEd25519PublicKey(account.address ?? ''))) throw new AppError('klyro_only', KLYRO_ONLY, HttpStatus.FORBIDDEN);
 
     const [limits, rates] = await Promise.all([this.settings.withdrawalLimits(), this.settings.rates()]);
     const opensAt = new Date(account.createdAt.getTime() + limits.cooldownHours * HOUR);
@@ -244,13 +244,13 @@ export class WithdrawalsService {
       return row;
     });
 
-    // A withdrawal to a contract wallet (Klyro or legacy Veil) inside the automatic limits goes out now, with no admin
+    // A withdrawal to a contract wallet (Klyro) inside the automatic limits goes out now, with no admin
     // approval. Klyro wallets are contracts too (C...). Anything else waits in the approval queue.
     if (account.currency === 'USDC' && account.address) {
       const lastAuto = await this.withdrawals.findOne({ where: { userId, currency: 'USDC', status: 'paid', decidedById: IsNull() }, order: { paidAt: 'DESC' } });
-      const check = veilAutoCheck({ address: account.address, amountUsd: Number(payout.payoutMinor) / 1e6, lastAutoAt: lastAuto?.paidAt ?? null });
+      const check = klyroAutoCheck({ address: account.address, amountUsd: Number(payout.payoutMinor) / 1e6, lastAutoAt: lastAuto?.paidAt ?? null });
       if (check.ok) {
-        await this.sendVeilAutomatically(w.id, payout.payoutMinor, account.address);
+        await this.sendKlyroAutomatically(w.id, payout.payoutMinor, account.address);
         return this.memberView(await this.withdrawals.findOneByOrFail({ id: w.id }));
       }
     }
@@ -258,24 +258,24 @@ export class WithdrawalsService {
   }
 
   /**
-   * Sends an automatic Veil withdrawal. A send that didn't reach the network goes back to the approval queue.
+   * Sends an automatic Klyro withdrawal. A send that didn't reach the network goes back to the approval queue.
    * One that may have reached it stays in 'sending', for someone to check on Stellar, never resent blind.
    */
-  private async sendVeilAutomatically(id: string, units: bigint, to: string) {
-    await this.withdrawals.update({ id, status: 'requested' }, { status: 'sending', note: 'Sending automatically to your Veil wallet.' });
+  private async sendKlyroAutomatically(id: string, units: bigint, to: string) {
+    await this.withdrawals.update({ id, status: 'requested' }, { status: 'sending', note: 'Sending automatically to your Klyro wallet.' });
     try {
-      const hash = await this.payouts.sendVeilAuto(to, units, id);
+      const hash = await this.payouts.sendKlyroAuto(to, units, id);
       await this.withdrawals.update({ id, status: 'sending' }, { status: 'paid', payoutRef: hash, paidAt: new Date(), note: null });
-      await this.audit.log(null, 'Sent withdrawal to Veil automatically', `${to.slice(0, 8)}…${to.slice(-4)}`, `Withdrawal ${id}`, { withdrawalId: id, stellarHash: hash });
+      await this.audit.log(null, 'Sent withdrawal to Klyro automatically', `${to.slice(0, 8)}…${to.slice(-4)}`, `Withdrawal ${id}`, { withdrawalId: id, stellarHash: hash });
     } catch (e) {
       if (e instanceof SubmitError && e.sent) {
-        await this.withdrawals.update({ id, status: 'sending' }, { note: `Automatic Veil send may have gone through (${e.hash ?? 'no hash'}). Check Stellar before doing anything else.` });
-        this.log.error(`automatic Veil withdrawal ${id} needs checking: ${e.message}`);
+        await this.withdrawals.update({ id, status: 'sending' }, { note: `Automatic Klyro send may have gone through (${e.hash ?? 'no hash'}). Check Stellar before doing anything else.` });
+        this.log.error(`automatic Klyro withdrawal ${id} needs checking: ${e.message}`);
         return;
       }
       const reason = e instanceof Error ? e.message : String(e);
-      await this.withdrawals.update({ id, status: 'sending' }, { status: 'requested', note: `Automatic Veil send didn't go through (${reason}). An admin can approve it.` });
-      this.log.warn(`automatic Veil withdrawal ${id} not sent: ${reason}`);
+      await this.withdrawals.update({ id, status: 'sending' }, { status: 'requested', note: `Automatic Klyro send didn't go through (${reason}). An admin can approve it.` });
+      this.log.warn(`automatic Klyro withdrawal ${id} not sent: ${reason}`);
     }
   }
 
