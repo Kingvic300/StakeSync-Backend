@@ -9,13 +9,13 @@ import { RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.serv
 import { NIGERIAN_BANKS } from './banks.js';
 import { TOPUP_CHAINS } from './wallet-topups.js';
 
-class VeilWalletDto {
+class WalletLinkDto {
   @IsString()
   @Length(56, 56)
   address: string;
 }
 
-class VeilConfirmDto {
+class StellarPayConfirmDto {
   @IsString()
   @Matches(/^[0-9a-fA-F]{64}$/)
   hash: string;
@@ -25,7 +25,7 @@ class VeilConfirmDto {
   reference: string;
 }
 
-class VeilIntentDto {
+class StellarPayIntentDto {
   @IsNumber()
   @Min(1)
   @Max(1000)
@@ -99,36 +99,36 @@ export class DepositsController {
     return this.deposits.confirmWalletTopup(user.id, dto.chain, dto.tx);
   }
 
-  /** Veil Connect: whether Pay is on, and the account and limits the app needs. */
-  // Never cached: a stale "off" answer would hide Veil after it's turned on.
+  /** Klyro Connect: whether Pay is on, and the app id, account and limits the app needs. */
+  // Never cached: a stale "off" answer would hide Klyro after it's turned on.
   @Header('Cache-Control', 'no-store')
-  @Get('deposit/veil')
-  veilConfig() {
-    return this.deposits.veilConfig();
+  @Get('deposit/klyro')
+  klyroConfig() {
+    return this.deposits.klyroConfig();
   }
 
-  /** Links this person's Veil wallet address, before a Veil payment. */
+  /** Links this person's Klyro wallet address, for withdrawals. */
   @Throttle({ default: { limit: 10, ttl: 3600_000 } })
-  @Post('deposit/veil/wallet')
+  @Post('deposit/klyro/wallet')
   @HttpCode(200)
-  veilWallet(@CurrentUser() user: AuthUser, @Body() dto: VeilWalletDto) {
-    return this.deposits.linkVeilWallet(user.id, dto.address);
+  klyroWallet(@CurrentUser() user: AuthUser, @Body() dto: WalletLinkDto) {
+    return this.deposits.linkKlyroWallet(user.id, dto.address);
   }
 
-  /** A reference for one Veil payment, asked for once an amount is entered. Valid for 30 minutes. */
+  /** A reference and a Klyro payment request for one payment, asked for once an amount is entered. Valid for 30 minutes. */
   @Throttle({ default: { limit: 30, ttl: 600_000 } })
-  @Post('deposit/veil/intent')
+  @Post('deposit/klyro/intent')
   @HttpCode(200)
-  veilIntent(@CurrentUser() user: AuthUser, @Body() dto: VeilIntentDto) {
-    return this.deposits.createVeilIntent(user.id, dto.amount);
+  klyroIntent(@CurrentUser() user: AuthUser, @Body() dto: StellarPayIntentDto) {
+    return this.deposits.createKlyroIntent(user.id, dto.amount);
   }
 
-  /** The app reports the hash and reference of a Veil payment. Asked again while Stellar confirms it. */
+  /** The app reports the hash and reference of a Klyro payment. Asked again while Stellar confirms it. */
   @Throttle({ default: { limit: 60, ttl: 600_000 } })
-  @Post('deposit/veil/confirm')
+  @Post('deposit/klyro/confirm')
   @HttpCode(200)
-  confirmVeil(@CurrentUser() user: AuthUser, @Body() dto: VeilConfirmDto) {
-    return this.deposits.confirmVeil(user.id, dto.hash, dto.reference);
+  confirmKlyro(@CurrentUser() user: AuthUser, @Body() dto: StellarPayConfirmDto) {
+    return this.deposits.confirmKlyro(user.id, dto.hash, dto.reference);
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */

@@ -29,7 +29,7 @@ import { keysetPage } from '../../common/cursor.js';
  * Naira (bank) payouts work either way.
  */
 export const usdcPayoutsEnabled = () => (process.env.USDC_PAYOUTS_ENABLED ? process.env.USDC_PAYOUTS_ENABLED === 'true' : stellarDepositsEnabled());
-const VEIL_ONLY = 'Withdrawals go to your Veil wallet. Pay with Veil first, then withdraw to that wallet.';
+const VEIL_ONLY = 'Withdrawals go to your Klyro wallet. Connect your Klyro wallet, then withdraw to it.';
 const USDC_OFF = 'USDC withdrawals are coming soon. Withdraw to a Nigerian bank account for now.';
 
 /** Payout accounts a person can keep at once. */
@@ -150,14 +150,14 @@ export class WithdrawalsService {
     const count = await this.accounts.countBy({ userId, removedAt: IsNull() });
     if (count >= MAX_PAYOUT_ACCOUNTS) throw new AppError('too_many_accounts', `You can keep up to ${MAX_PAYOUT_ACCOUNTS} payout accounts. Remove one first.`);
     let row: Partial<PayoutAccount>;
-    // Withdrawals go to the Veil wallet only, the same way deposits come in.
+    // Withdrawals go only to a wallet linked to this account: Klyro, or a Veil wallet linked before Klyro.
     if (dto.currency !== 'USDC') throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
     if (!usdcPayoutsEnabled()) throw new AppError('usdc_off', USDC_OFF, HttpStatus.FORBIDDEN);
     const address = (dto.address ?? '').trim();
-    if (!StrKey.isValidContract(address)) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
-    // Only the Veil wallet this person linked for deposits can take a withdrawal, so a mistyped address can't be paid to.
-    const veil = await this.data.getRepository(DepositAccount).findOneBy({ userId, provider: 'veil', address });
-    if (!veil) throw new AppError('invalid_address', 'That Veil wallet isn’t linked to your account. Tap Connect my Veil wallet to link it.');
+    if (!StrKey.isValidContract(address) && !StrKey.isValidEd25519PublicKey(address)) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
+    // Only a wallet this person linked can take a withdrawal, so a mistyped address can't be paid to.
+    const linked = await this.data.getRepository(DepositAccount).findOne({ where: [{ userId, provider: 'klyro', address }, { userId, provider: 'veil', address }] });
+    if (!linked) throw new AppError('invalid_address', 'That wallet isn’t linked to your account. Tap Connect my Klyro wallet to link it.');
     row = { currency: 'USDC', address, memo: null };
     const saved = await this.accounts.save(this.accounts.create({ ...row, userId }));
     const limits = await this.settings.withdrawalLimits();
@@ -182,7 +182,7 @@ export class WithdrawalsService {
     if (user.status !== 'active') throw new AppError('account_restricted', 'Your account is under review, so withdrawals are paused.', HttpStatus.FORBIDDEN);
     const account = await this.accounts.findOneBy({ id: accountId, userId, removedAt: IsNull() });
     if (!account) throw notFound('payout account');
-    if (account.currency !== 'USDC' || !StrKey.isValidContract(account.address ?? '')) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
+    if (account.currency !== 'USDC' || !(StrKey.isValidContract(account.address ?? '') || StrKey.isValidEd25519PublicKey(account.address ?? ''))) throw new AppError('veil_only', VEIL_ONLY, HttpStatus.FORBIDDEN);
 
     const [limits, rates] = await Promise.all([this.settings.withdrawalLimits(), this.settings.rates()]);
     const opensAt = new Date(account.createdAt.getTime() + limits.cooldownHours * HOUR);
@@ -244,8 +244,8 @@ export class WithdrawalsService {
       return row;
     });
 
-    // A Veil withdrawal inside the automatic limits goes out now, with no admin approval. Anything else
-    // waits in the approval queue as before.
+    // A withdrawal to a contract wallet (legacy Veil) inside the automatic limits goes out now, with no admin
+    // approval. Anything else, including Klyro wallets (G addresses), waits in the approval queue.
     if (account.currency === 'USDC' && account.address) {
       const lastAuto = await this.withdrawals.findOne({ where: { userId, currency: 'USDC', status: 'paid', decidedById: IsNull() }, order: { paidAt: 'DESC' } });
       const check = veilAutoCheck({ address: account.address, amountUsd: Number(payout.payoutMinor) / 1e6, lastAutoAt: lastAuto?.paidAt ?? null });

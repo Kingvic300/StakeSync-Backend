@@ -20,7 +20,8 @@ import { RefundCasesService } from './refund-cases.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
-import { checkVeilPayment, veilEnabled, VEIL_MAX_USDC } from './veil.js';
+import { checkVeilPayment } from './veil.js';
+import { createKlyroPaymentRequest, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
 import { randomToken } from '../../common/crypto.js';
 import { StrKey } from '@stellar/stellar-sdk';
 
@@ -603,97 +604,90 @@ export class DepositsService {
     return { credited: toUsd(credited.get(userId) ?? 0n) };
   }
 
-  // ---------- Veil: pay from a Veil wallet ----------
+  // ---------- Klyro: pay from a Klyro wallet ----------
 
-  /** What the app needs to run Veil's Pay: on or off, the treasury account, and the limits. */
-  veilConfig() {
+  /** What the app needs to run Klyro Connect: on or off, the app id, the popup host and the limits. */
+  klyroConfig() {
     const address = stellarDepositAccount();
-    if (!veilEnabled() || !address) return { enabled: false as const };
-    return { enabled: true as const, address, asset: 'USDC' as const, minUsdc: 1, maxUsdc: VEIL_MAX_USDC };
+    if (!klyroEnabled() || !address) return { enabled: false as const };
+    return { enabled: true as const, appId: klyroAppId(), connectUrl: klyroConnectUrl(), address, asset: 'USDC' as const, minUsdc: 1, maxUsdc: KLYRO_MAX_USDC };
   }
 
   /**
-   * Links this person's Veil wallet, before they pay. Only one wallet per person, and a wallet belongs to
-   * one account, so nobody can claim another person's payments by linking their address.
+   * Links this person's Klyro wallet, so it can take withdrawals. Only one wallet per person, and a wallet
+   * belongs to one account, so nobody can send another person's withdrawals to themselves by linking it.
    */
-  async linkVeilWallet(userId: string, address: string) {
-    if (!veilEnabled()) throw unavailable('Veil payments are not open yet.');
+  async linkKlyroWallet(userId: string, address: string) {
+    if (!klyroEnabled()) throw unavailable('Klyro payments are not open yet.');
     const a = address.trim();
     if (!StrKey.isValidEd25519PublicKey(a) && !StrKey.isValidContract(a)) throw new AppError('invalid_wallet', 'That isn’t a Stellar wallet address.', HttpStatus.BAD_REQUEST);
-    const have = await this.accounts.findOneBy({ userId, provider: 'veil' });
-    if (have && have.address !== a) throw new AppError('wallet_linked', 'This account already has a Veil wallet linked.', HttpStatus.CONFLICT);
+    const have = await this.accounts.findOneBy({ userId, provider: 'klyro' });
+    if (have && have.address !== a) throw new AppError('wallet_linked', 'This account already has a Klyro wallet linked.', HttpStatus.CONFLICT);
     if (!have) {
-      await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'veil', address: a }).orIgnore().execute();
+      await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'klyro', address: a }).orIgnore().execute();
     }
-    const owner = await this.accounts.findOneBy({ provider: 'veil', address: a });
+    const owner = await this.accounts.findOneBy({ provider: 'klyro', address: a });
     if (!owner || owner.userId !== userId) throw new AppError('wallet_taken', 'That wallet is linked to another account.', HttpStatus.CONFLICT);
     return { address: a };
   }
 
   /**
-   * One payment, asked for by the person: a reference that only their browser holds, for one amount, valid
-   * for 30 minutes. The app asks for this as soon as an amount is entered, so Veil opens once, on Pay.
+   * One payment, asked for by the person: a one-time reference for one amount, valid for 30 minutes, and a
+   * Klyro payment request that pays it to our account with the reference as its memo. The app asks for this
+   * as soon as an amount is entered, so the Klyro popup opens straight from the Pay tap.
    */
-  async createVeilIntent(userId: string, amount: number) {
+  async createKlyroIntent(userId: string, amount: number) {
     const account = stellarDepositAccount();
-    if (!veilEnabled() || !account) throw unavailable('Veil payments are not open yet.');
+    if (!klyroEnabled() || !account) throw unavailable('Klyro payments are not open yet.');
     const units = stellarAmountToUnits(String(amount));
-    if (!units || units < USDC || amount > VEIL_MAX_USDC) {
-      throw new AppError('invalid_amount', `Enter between 1 and ${VEIL_MAX_USDC.toLocaleString('en-US')} USDC.`, HttpStatus.BAD_REQUEST);
+    if (!units || units < USDC || amount > KLYRO_MAX_USDC) {
+      throw new AppError('invalid_amount', `Enter between 1 and ${KLYRO_MAX_USDC.toLocaleString('en-US')} USDC.`, HttpStatus.BAD_REQUEST);
     }
     const reference = randomToken(16);
     const expiresAt = new Date(Date.now() + 30 * 60_000);
+    let request;
+    try {
+      request = await createKlyroPaymentRequest({ to: account, amount: String(amount), memo: reference, expiresInSecs: 30 * 60 });
+    } catch (e) {
+      this.log.warn(`Klyro request failed: ${e instanceof Error ? e.message : String(e)}`);
+      throw unavailable('Klyro couldn’t prepare this payment. Try again in a moment.');
+    }
     await this.veilIntents.save(this.veilIntents.create({ userId, reference, amountUnits: units, expiresAt, usedAt: null }));
-    return { reference, to: account, asset: 'USDC' as const, amount: String(amount), expiresAt: expiresAt.toISOString() };
+    return { reference, requestId: request.id, to: account, asset: 'USDC' as const, amount: String(amount), expiresAt: expiresAt.toISOString() };
   }
 
   /**
-   * The app reports the Stellar hash and the reference of a Veil payment. Credits once, after Stellar shows
-   * a successful USDC payment into our account from one sender. The first payment a person makes binds
-   * their Veil wallet to the account; after that only that wallet can pay.
+   * The app reports the Stellar hash and the reference of a Klyro payment. Credits once, after Stellar shows
+   * a successful USDC payment into our account whose memo is this person's reference, for the amount asked.
    */
-  async confirmVeil(userId: string, hash: string, reference: string) {
+  async confirmKlyro(userId: string, hash: string, reference: string) {
     const account = stellarDepositAccount();
-    if (!veilEnabled() || !account) throw unavailable('Veil payments are not open yet.');
+    if (!klyroEnabled() || !account) throw unavailable('Klyro payments are not open yet.');
     const intent = await this.veilIntents.findOneBy({ reference, userId });
     if (!intent || intent.usedAt || intent.expiresAt < new Date()) {
       throw new AppError('payment_expired', 'That payment has expired. Start it again.', HttpStatus.BAD_REQUEST);
     }
     const id = hash.trim().toLowerCase();
-    const done = await this.deposits.findOneBy({ provider: 'veil', externalId: id });
+    const done = await this.deposits.findOneBy({ provider: 'klyro', externalId: id });
     if (done) {
       if (done.userId !== userId) throw new AppError('invalid_tx', 'That payment belongs to another account.', HttpStatus.BAD_REQUEST);
       return { status: 'credited' as const, credits: toUsd(done.credits) };
     }
-    const wallet = await this.accounts.findOneBy({ userId, provider: 'veil' });
     let check;
     try {
-      check = await checkVeilPayment(id, account, wallet?.address, reference);
+      check = await checkVeilPayment(id, account, undefined, reference);
     } catch (e) {
-      this.log.warn(`Veil check failed: ${e instanceof Error ? e.message : String(e)}`);
+      this.log.warn(`Klyro check failed: ${e instanceof Error ? e.message : String(e)}`);
       return { status: 'pending' as const, credits: 0 };
     }
     if (check.status === 'pending') return { status: 'pending' as const, credits: 0 };
     if (check.status === 'invalid') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
-    if (check.byReference && check.units !== intent.amountUnits) {
-      throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Veil to send. Start it again.', HttpStatus.BAD_REQUEST);
+    // Only the reference proves whose payment this is: without it in the memo, nothing is credited.
+    if (!check.byReference) throw new AppError('invalid_topup', 'That payment doesn’t carry the reference for this top-up. Start it again.', HttpStatus.BAD_REQUEST);
+    if (check.units !== intent.amountUnits) {
+      throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Klyro to send. Start it again.', HttpStatus.BAD_REQUEST);
     }
-    // A payment matched by reference doesn't bind or check the sender: the reference already proves whose it is.
-    if (!check.byReference) {
-      if (!wallet) {
-        // First payment: the sender becomes this account's Veil wallet, unless another account already has it.
-        const owner = await this.accounts.findOneBy({ provider: 'veil', address: check.from });
-        if (owner && owner.userId !== userId) throw new AppError('wallet_taken', 'That wallet is linked to another account.', HttpStatus.CONFLICT);
-        await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'veil', address: check.from }).orIgnore().execute();
-      } else if (wallet.address !== check.from) {
-        throw new AppError('invalid_topup', 'That payment came from a different Veil wallet than the one linked to your account.', HttpStatus.BAD_REQUEST);
-      }
-    }
-    if (check.units < USDC) {
-      await this.cases.open({ provider: 'veil', externalId: id, userId, amount: toUsd(check.units).toFixed(6), asset: 'USDC', sender: check.from, memo: null, reason: 'Under the 1-credit minimum on Veil; not credited.' });
-      throw new AppError('below_minimum', 'That’s less than 1 USDC, the smallest top-up. Email us with the transaction hash for a refund.', HttpStatus.BAD_REQUEST);
-    }
-    await this.credit(userId, 'veil', id, check.units, check.units, '1', check.from);
+    await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
     // Used only after crediting: if this fails part way, the payment is still credited once (the deposit is unique).
     await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
     return { status: 'credited' as const, credits: toUsd(check.units) };
@@ -718,7 +712,7 @@ export class DepositsService {
     });
     if (!fresh) return false;
     const chain = topupChain(provider);
-    const what = chain ? `${toUsd(amountMinor).toFixed(2)} USDC on ${chain.name}` : provider === 'usdc' || provider === 'stellar' || provider === 'veil' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
+    const what = chain ? `${toUsd(amountMinor).toFixed(2)} USDC on ${chain.name}` : provider === 'usdc' || provider === 'stellar' || provider === 'veil' || provider === 'klyro' ? `${toUsd(amountMinor).toFixed(2)} USDC` : `₦${(Number(amountMinor) / 100).toLocaleString('en', { minimumFractionDigits: 2 })}`;
     await this.notifications.notify(userId, {
       kind: 'reward',
       title: `${toUsd(credits).toLocaleString('en-US', { maximumFractionDigits: 2 })} credits added`,

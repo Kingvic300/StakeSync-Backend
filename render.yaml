@@ -80,6 +80,13 @@ services:
       # Buy credits with USDC on Stellar (treasury multisig + per-person memo). Read-only: no secret.
       - key: STELLAR_DEPOSIT_ACCOUNT
         value: GCBTZNFG23ZGMFRFQFAS3ZZD4C4767GFBHZG7XBAR3OE5PZOECED2YGX
+      # Klyro Connect: buy credits in USDC from a Klyro passkey wallet. Off until KLYRO_ENABLED=true.
+      - key: KLYRO_ENABLED
+        sync: false
+      - key: KLYRO_APP_ID
+        sync: false
+      - key: KLYRO_API_KEY
+        sync: false
       # Stellar escrow (the chain is set in code). Platform pays network fees: keep ~30 XLM in it.
       - key: STELLAR_PLATFORM_SECRET
         sync: false
