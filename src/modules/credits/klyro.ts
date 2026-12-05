@@ -41,7 +41,8 @@ export async function createKlyroPaymentRequest(input: { to: string; amount: str
     method: 'POST',
     headers,
     body: JSON.stringify({ to: input.to, asset: 'USDC', amount: input.amount, memo: input.memo, expiresInSecs: input.expiresInSecs }),
-    signal: AbortSignal.timeout(20_000),
+    // Klyro's API is on Render and can take 30-60s to wake from idle; Klyro's own app waits 60s.
+    signal: AbortSignal.timeout(65_000),
   });
   // Errors are { error, code }; 402 balance_required means the app's prepaid balance in Klyro's console is empty.
   const body = (await res.json().catch(() => ({}))) as { id?: string; url?: string; status?: string; error?: string; code?: string };
