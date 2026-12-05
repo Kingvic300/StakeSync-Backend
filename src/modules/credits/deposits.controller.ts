@@ -1,8 +1,9 @@
 import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsNumber, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
+import { IsIn, IsNumber, IsString, Length, Matches, Max, Min } from 'class-validator';
 import { Admin, CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { AppError } from '../../common/errors.js';
+import { AuditService } from '../../core/audit.service.js';
 import { DepositsService } from './deposits.service.js';
 import { paystackEnabled, PaystackService } from './paystack.service.js';
 import { RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
@@ -33,8 +34,10 @@ class StellarPayIntentDto {
 }
 
 class KlyroRecoverHashDto {
-  @IsUUID()
-  userId: string;
+  /** The member's @handle or email. */
+  @IsString()
+  @Length(2, 254)
+  member: string;
 
   @IsString()
   @Matches(/^[0-9a-fA-F]{64}$/)
@@ -57,6 +60,7 @@ export class DepositsController {
     private readonly deposits: DepositsService,
     private readonly rubies: RubiesService,
     private readonly paystack: PaystackService,
+    private readonly audit: AuditService,
   ) {}
 
   private paystackBanks: { at: number; list: { code: string; name: string }[] } | null = null;
@@ -149,12 +153,14 @@ export class DepositsController {
     return this.deposits.recoverKlyro(requestId);
   }
 
-  /** Admin: credit a Klyro payment by its Stellar hash, for a named member (top-ups made before request ids were kept). */
+  /** Admin: credit a Klyro payment by its Stellar hash, for a member named by handle or email (top-ups made before request ids were kept). */
   @Admin('grant_credits')
   @Post('deposit/klyro/recover-hash')
   @HttpCode(200)
-  recoverKlyroByHash(@Body() dto: KlyroRecoverHashDto) {
-    return this.deposits.recoverKlyroByHash(dto.userId, dto.hash);
+  async recoverKlyroByHash(@CurrentUser() admin: AuthUser, @Body() dto: KlyroRecoverHashDto) {
+    const r = await this.deposits.recoverKlyroByHash(dto.member, dto.hash);
+    if (!r.already) await this.audit.log(admin.id, 'Recovered Klyro payment', dto.member, `Transaction ${dto.hash.toLowerCase()}`, { hash: dto.hash.toLowerCase(), credits: r.credits });
+    return r;
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */

@@ -699,20 +699,30 @@ export class DepositsService {
    * the member, Stellar must show exactly one USDC sender paying us in that transaction, and the amount must
    * match one of that member's unused top-ups. The deposit stays unique per hash.
    */
-  async recoverKlyroByHash(userId: string, hash: string) {
+  async recoverKlyroByHash(member: string, hash: string) {
     if (!klyroEnabled()) throw unavailable('Klyro payments are not open yet.');
+    // The member, by @handle or email.
+    const m = member.trim().replace(/^@/, '');
+    const user = m.includes('@')
+      ? await this.users.createQueryBuilder('u').where('LOWER(u.email) = LOWER(:m)', { m }).getOne()
+      : await this.users.findOneBy({ handle: m });
+    if (!user) throw new AppError('no_member', 'No member has that handle or email.', HttpStatus.NOT_FOUND);
+    const userId = user.id;
     const account = stellarDepositAccount()!;
     const id = hash.trim().toLowerCase();
     const done = await this.deposits.findOneBy({ provider: 'klyro', externalId: id });
-    if (done) return { status: 'credited' as const, credits: toUsd(done.credits), userId: done.userId };
+    if (done) {
+      if (done.userId !== userId) throw new AppError('invalid_tx', 'That payment was already credited to another member.', HttpStatus.CONFLICT);
+      return { status: 'credited' as const, credits: toUsd(done.credits), already: true };
+    }
     const check = await checkVeilPayment(id, account);
-    if (check.status !== 'ok') throw new AppError('invalid_topup', check.status === 'pending' ? check.reason : check.reason, HttpStatus.BAD_REQUEST);
+    if (check.status !== 'ok') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
     const intent = await this.veilIntents.findOne({ where: { userId, usedAt: IsNull(), amountUnits: check.units }, order: { createdAt: 'DESC' } });
     if (!intent) throw new AppError('no_intent', 'That member has no unused Klyro top-up for this amount.', HttpStatus.NOT_FOUND);
     await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
     await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
     this.log.log(`Klyro top-up ${id} recovered by hash for ${userId}`);
-    return { status: 'credited' as const, credits: toUsd(check.units), userId };
+    return { status: 'credited' as const, credits: toUsd(check.units), already: false };
   }
 
   private async settleKlyro(intent: VeilIntent, hash: string) {
