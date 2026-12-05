@@ -136,3 +136,10 @@ export function verifyKlyroWebhook(rawBody: string, header: string | undefined, 
   const got = Buffer.from(parts.v1 ?? '');
   return want.length === got.length && timingSafeEqual(want, got);
 }
+
+/** Whether an address (G, C or M) or username is a Klyro wallet, from GET /v1/connect/accounts/:addressOrUsername. */
+export async function klyroAccount(addressOrUsername: string): Promise<{ address: string | null; isKlyro: boolean; canReceiveUsdc: boolean | null }> {
+  const b = await klyroGet(`/accounts/${encodeURIComponent(addressOrUsername)}`);
+  const can = (b.canReceive ?? {}) as { USDC?: boolean | null };
+  return { address: str(b.address), isKlyro: b.isKlyro === true, canReceiveUsdc: typeof can.USDC === 'boolean' ? can.USDC : null };
+}

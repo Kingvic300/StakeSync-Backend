@@ -21,7 +21,7 @@ import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from '
 import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, stellarContractArrivals, type ContractArrival, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
 import { checkKlyroPayment } from './klyro-check.js';
-import { createKlyroPaymentRequest, findKlyroRequestByTx, getKlyroPaymentRequest, klyroReceivedFits, verifyKlyroWebhook, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
+import { createKlyroPaymentRequest, findKlyroRequestByTx, klyroAccount, getKlyroPaymentRequest, klyroReceivedFits, verifyKlyroWebhook, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
 import { randomToken } from '../../common/crypto.js';
 import { StrKey } from '@stellar/stellar-sdk';
 
@@ -624,6 +624,12 @@ export class DepositsService {
     const have = await this.accounts.findOneBy({ userId, provider: 'klyro' });
     if (have && have.address !== a) throw new AppError('wallet_linked', 'This account already has a Klyro wallet linked.', HttpStatus.CONFLICT);
     if (!have) {
+      // Withdrawals go to this wallet and can't be reversed: Klyro must confirm it's one of its wallets.
+      const acct = await klyroAccount(a).catch((e: unknown) => {
+        this.log.warn(`Klyro account check for ${a} failed: ${e instanceof Error ? e.message : String(e)}`);
+        throw unavailable('Klyro couldn’t confirm that wallet right now. Try again in a moment.');
+      });
+      if (!acct.isKlyro) throw new AppError('not_klyro', 'That isn’t a Klyro wallet. Tap Connect my Klyro wallet to link yours.', HttpStatus.BAD_REQUEST);
       await this.accounts.createQueryBuilder().insert().into(DepositAccount).values({ userId, provider: 'klyro', address: a }).orIgnore().execute();
     }
     const owner = await this.accounts.findOneBy({ provider: 'klyro', address: a });
