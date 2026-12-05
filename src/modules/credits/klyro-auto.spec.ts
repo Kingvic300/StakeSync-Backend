@@ -10,7 +10,7 @@ describe('automatic Klyro payouts', () => {
   let env: NodeJS.ProcessEnv;
   beforeEach(() => {
     env = { ...process.env };
-    process.env.KLYRO_AUTO_PAYOUT_ENABLED = 'true';
+    delete process.env.KLYRO_AUTO_PAYOUT_ENABLED;
     delete process.env.KLYRO_AUTO_PAYOUT_MAX_USDC;
     delete process.env.KLYRO_AUTO_PAYOUT_WINDOW_HOURS;
   });
@@ -18,7 +18,11 @@ describe('automatic Klyro payouts', () => {
     process.env = env;
   });
 
-  it('is off unless enabled', () => {
+  it('is on by default', () => {
+    expect(klyroAutoCheck({ address: klyro, amountUsd: 10, lastAutoAt: null })).toEqual({ ok: true });
+  });
+
+  it('can be switched off', () => {
     process.env.KLYRO_AUTO_PAYOUT_ENABLED = 'false';
     expect(klyroAutoCheck({ address: klyro, amountUsd: 10, lastAutoAt: null })).toEqual({ ok: false, reason: 'disabled' });
   });
@@ -32,7 +36,13 @@ describe('automatic Klyro payouts', () => {
     expect(klyroAutoCheck({ address: klyro, amountUsd: 500.01, lastAutoAt: null })).toEqual({ ok: false, reason: 'over_cap' });
   });
 
-  it('allows one automatic payout every 48 hours', () => {
+  it('has no wait between payouts by default', () => {
+    const now = new Date('2026-11-24T12:00:00Z');
+    expect(klyroAutoCheck({ address: klyro, amountUsd: 100, lastAutoAt: new Date(now.getTime() - 60_000), now })).toEqual({ ok: true });
+  });
+
+  it('honours a wait when one is set', () => {
+    process.env.KLYRO_AUTO_PAYOUT_WINDOW_HOURS = '48';
     const now = new Date('2026-11-24T12:00:00Z');
     expect(klyroAutoCheck({ address: klyro, amountUsd: 100, lastAutoAt: new Date(now.getTime() - 47 * H), now })).toEqual({ ok: false, reason: 'window_open' });
     expect(klyroAutoCheck({ address: klyro, amountUsd: 100, lastAutoAt: new Date(now.getTime() - 48 * H), now })).toEqual({ ok: true });

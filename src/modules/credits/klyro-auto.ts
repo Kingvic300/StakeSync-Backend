@@ -4,14 +4,14 @@ import { StrKey } from '@stellar/stellar-sdk';
  * Automatic Klyro withdrawals: the server sends a withdrawal to a person's linked Klyro wallet by itself,
  * but only inside these limits. Anything outside them waits for a person to approve it, as usual.
  *
- * Defaults: at most 500 USDC in one payout, and one automatic payout per 48 hours. Set
- * KLYRO_AUTO_PAYOUT_MAX_USDC and KLYRO_AUTO_PAYOUT_WINDOW_HOURS to change them. Off unless
- * KLYRO_AUTO_PAYOUT_ENABLED=true.
+ * Defaults: on, at most 500 USDC in one payout, and no wait between payouts (the daily withdrawal
+ * limit still applies). Set KLYRO_AUTO_PAYOUT_MAX_USDC and KLYRO_AUTO_PAYOUT_WINDOW_HOURS to change
+ * them; KLYRO_AUTO_PAYOUT_ENABLED=false turns it off.
  */
 
-export const klyroAutoEnabled = () => process.env.KLYRO_AUTO_PAYOUT_ENABLED === 'true';
+export const klyroAutoEnabled = () => process.env.KLYRO_AUTO_PAYOUT_ENABLED !== 'false';
 export const klyroAutoMaxUsd = () => Number(process.env.KLYRO_AUTO_PAYOUT_MAX_USDC || 500);
-export const klyroAutoWindowHours = () => Number(process.env.KLYRO_AUTO_PAYOUT_WINDOW_HOURS || 48);
+export const klyroAutoWindowHours = () => Number(process.env.KLYRO_AUTO_PAYOUT_WINDOW_HOURS || 0);
 
 export type KlyroAutoCheck = { ok: true } | { ok: false; reason: 'disabled' | 'not_contract' | 'over_cap' | 'window_open' };
 

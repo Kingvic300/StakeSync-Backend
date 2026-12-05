@@ -262,7 +262,9 @@ export class WithdrawalsService {
    * One that may have reached it stays in 'sending', for someone to check on Stellar, never resent blind.
    */
   private async sendKlyroAutomatically(id: string, units: bigint, to: string) {
-    await this.withdrawals.update({ id, status: 'requested' }, { status: 'sending', note: 'Sending automatically to your Klyro wallet.' });
+    // Claim it first, so the request and the sweep below can never both send the same withdrawal.
+    const claimed = await this.withdrawals.update({ id, status: 'requested' }, { status: 'sending', note: 'Sending automatically to your Klyro wallet.' });
+    if (!claimed.affected) return;
     try {
       const hash = await this.payouts.sendKlyroAuto(to, units, id);
       await this.withdrawals.update({ id, status: 'sending' }, { status: 'paid', payoutRef: hash, paidAt: new Date(), note: null });
@@ -430,6 +432,30 @@ export class WithdrawalsService {
       await this.close(w.id, 'cancelled', null, `Cancelled: payment ${reference} was reversed`).catch((e: unknown) =>
         this.log.warn(`cancel ${w.id} after reversal: ${e instanceof Error ? e.message : String(e)}`),
       );
+    }
+  }
+
+  /**
+   * Sends Klyro withdrawals still waiting in the queue that could go out automatically: ones asked for
+   * while automatic payouts were off. Skips any an admin has started approving, and any with a note
+   * (an automatic send already failed: those wait for an admin, never retried blind).
+   */
+  @Cron(CronExpression.EVERY_MINUTE)
+  async sweepKlyroAuto() {
+    if (process.env.SCHEDULED_JOBS === 'false') return;
+    const waiting = await this.withdrawals
+      .createQueryBuilder('w')
+      .where("w.status = 'requested' AND w.currency = 'USDC' AND w.note IS NULL AND w.approvals = '[]'::jsonb")
+      .andWhere('w.created_at < :before', { before: new Date(Date.now() - 60_000) })
+      .orderBy('w.created_at', 'ASC')
+      .take(20)
+      .getMany();
+    for (const w of waiting) {
+      const to = w.destination.address;
+      if (!to) continue;
+      const lastAuto = await this.withdrawals.findOne({ where: { userId: w.userId, currency: 'USDC', status: 'paid', decidedById: IsNull() }, order: { paidAt: 'DESC' } });
+      if (!klyroAutoCheck({ address: to, amountUsd: Number(w.payoutMinor) / 1e6, lastAutoAt: lastAuto?.paidAt ?? null }).ok) continue;
+      await this.sendKlyroAutomatically(w.id, w.payoutMinor, to).catch((e: unknown) => this.log.warn(`sweep Klyro ${w.id}: ${e instanceof Error ? e.message : String(e)}`));
     }
   }
 
