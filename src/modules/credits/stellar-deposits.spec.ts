@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { STELLAR_USDC_ISSUER, stellarAmountToUnits, stellarArrivals, stellarContractArrivals, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
 import { createHmac } from 'node:crypto';
-import { verifyKlyroWebhook } from './klyro.js';
+import { klyroReceivedFits, verifyKlyroWebhook } from './klyro.js';
 
 const ACCOUNT = 'GCBTZNFG23ZGMFRFQFAS3ZZD4C4767GFBHZG7XBAR3OE5PZOECED2YGX';
 const pay = (p: Partial<HorizonPayment>): HorizonPayment => ({
@@ -95,5 +95,18 @@ describe('verifyKlyroWebhook', () => {
     expect(verifyKlyroWebhook(body, sign(1000), secret, 1400)).toBe(false);
     expect(verifyKlyroWebhook(body, sign(1000), 'other', 1000)).toBe(false);
     expect(verifyKlyroWebhook(body, undefined, secret, 1000)).toBe(false);
+  });
+});
+
+describe('klyroReceivedFits', () => {
+  it('accepts the full amount or the amount less Klyro’s 0.5%', () => {
+    expect(klyroReceivedFits(10_000_000n, 10_000_000n)).toBe(true);
+    expect(klyroReceivedFits(10_000_000n, 9_950_000n)).toBe(true);
+    expect(klyroReceivedFits(1_000_000n, 995_000n)).toBe(true);
+  });
+  it('rejects anything else', () => {
+    expect(klyroReceivedFits(10_000_000n, 9_900_000n)).toBe(false);
+    expect(klyroReceivedFits(10_000_000n, 10_000_001n)).toBe(false);
+    expect(klyroReceivedFits(10_000_000n, 1_000_000n)).toBe(false);
   });
 });

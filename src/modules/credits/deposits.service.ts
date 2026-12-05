@@ -21,7 +21,7 @@ import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from '
 import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, stellarContractArrivals, type ContractArrival, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
 import { checkVeilPayment } from './veil.js';
-import { createKlyroPaymentRequest, getKlyroPaymentRequest, verifyKlyroWebhook, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
+import { createKlyroPaymentRequest, findKlyroRequestByTx, getKlyroPaymentRequest, klyroReceivedFits, verifyKlyroWebhook, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
 import { randomToken } from '../../common/crypto.js';
 import { StrKey } from '@stellar/stellar-sdk';
 
@@ -715,15 +715,39 @@ export class DepositsService {
       if (done.userId !== userId) throw new AppError('invalid_tx', 'That payment was already credited to another member.', HttpStatus.CONFLICT);
       return { status: 'credited' as const, credits: toUsd(done.credits), already: true };
     }
+    // Klyro knows which request a transaction paid: settle it through that request when it can.
+    const intent = await this.klyroIntentForTx(id).catch(() => null);
+    if (intent) {
+      if (intent.userId !== userId) throw new AppError('invalid_tx', 'Klyro says that payment was for another member’s top-up.', HttpStatus.CONFLICT);
+      const r = await this.settleKlyro(intent, id);
+      if (r.status !== 'credited') throw new AppError('not_confirmed', 'Klyro or Stellar hasn’t confirmed that payment yet. Try again in a minute.', HttpStatus.CONFLICT);
+      await this.cases.closeCredited('klyro', id, 'Credited with Recover a Klyro payment.');
+      return { status: 'credited' as const, credits: r.credits, already: false };
+    }
+    // Otherwise: one USDC sender paying us in that transaction, and an unused top-up of the member's that it fits.
     const check = await checkVeilPayment(id, account);
     if (check.status !== 'ok') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
-    const intent = await this.veilIntents.findOne({ where: { userId, usedAt: IsNull(), amountUnits: check.units }, order: { createdAt: 'DESC' } });
-    if (!intent) throw new AppError('no_intent', 'That member has no unused Klyro top-up for this amount.', HttpStatus.NOT_FOUND);
-    await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
-    await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
+    const unused = await this.veilIntents.find({ where: { userId, usedAt: IsNull() }, order: { createdAt: 'DESC' }, take: 50 });
+    const fit = unused.find((i) => klyroReceivedFits(i.amountUnits, check.units));
+    if (!fit) throw new AppError('no_intent', 'That member has no unused Klyro top-up for this amount.', HttpStatus.NOT_FOUND);
+    await this.credit(userId, 'klyro', id, check.units, fit.amountUnits, '1', check.from);
+    await this.veilIntents.update({ id: fit.id, usedAt: IsNull() }, { usedAt: new Date() });
     this.log.log(`Klyro top-up ${id} recovered by hash for ${userId}`);
     await this.cases.closeCredited('klyro', id, 'Credited with Recover a Klyro payment.');
-    return { status: 'credited' as const, credits: toUsd(check.units), already: false };
+    return { status: 'credited' as const, credits: toUsd(fit.amountUnits), already: false };
+  }
+
+  /** The top-up a Klyro transaction paid, from Klyro's record (by request id, or our reference in its memo). */
+  private async klyroIntentForTx(hash: string) {
+    const req = await findKlyroRequestByTx(hash);
+    if (!req) return null;
+    const intent = (await this.veilIntents.findOneBy({ requestId: req.id })) ?? (req.memo ? await this.veilIntents.findOneBy({ reference: req.memo }) : null);
+    if (!intent) return null;
+    if (!intent.requestId) {
+      await this.veilIntents.update({ id: intent.id }, { requestId: req.id });
+      intent.requestId = req.id;
+    }
+    return intent;
   }
 
   /**
@@ -783,28 +807,27 @@ export class DepositsService {
   }
 
   private async reconcileKlyroArrival(a: ContractArrival) {
-    // Unused top-ups for this amount, made in the 2 days before the payment.
-    const candidates = await this.veilIntents.find({
-      where: { usedAt: IsNull(), amountUnits: a.amount, createdAt: MoreThan(new Date(a.at.getTime() - 2 * 86_400_000)) },
-      order: { createdAt: 'DESC' },
-      take: 10,
+    // Klyro's record says which request this transaction paid: credit it through that request.
+    const intent = await this.klyroIntentForTx(a.hash).catch((e: unknown) => {
+      this.log.warn(`Klyro lookup for ${a.hash} failed: ${e instanceof Error ? e.message : String(e)}`);
+      return undefined;
     });
-    for (const intent of candidates.filter((i) => i.requestId && i.createdAt <= a.at)) {
-      const req = await getKlyroPaymentRequest(intent.requestId!).catch(() => null);
-      if (req?.status === 'paid' && req.paidTx?.toLowerCase() === a.hash) {
-        try {
-          const r = await this.settleKlyro(intent, a.hash);
-          if (r.status === 'credited') {
-            this.log.log(`Klyro watch credited ${a.hash} to ${intent.userId}`);
-            return;
-          }
-        } catch (e) {
-          this.log.warn(`Klyro watch couldn't credit ${a.hash}: ${e instanceof Error ? e.message : String(e)}`);
+    if (intent === undefined) return; // Klyro unreachable: try again on the next run, no case yet.
+    if (intent && !intent.usedAt) {
+      try {
+        const r = await this.settleKlyro(intent, a.hash);
+        if (r.status === 'credited') {
+          this.log.log(`Klyro watch credited ${a.hash} to ${intent.userId}`);
+          return;
         }
-        break;
+        if (r.status === 'pending') return;
+      } catch (e) {
+        this.log.warn(`Klyro watch couldn't credit ${a.hash}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    const owners = [...new Set(candidates.filter((i) => i.createdAt <= a.at).map((i) => i.userId))];
+    // Unused top-ups this payment could be for, made in the 2 days before it.
+    const recent = await this.veilIntents.find({ where: { usedAt: IsNull(), createdAt: MoreThan(new Date(a.at.getTime() - 2 * 86_400_000)) }, order: { createdAt: 'DESC' }, take: 100 });
+    const owners = intent ? [intent.userId] : [...new Set(recent.filter((i) => i.createdAt <= a.at && klyroReceivedFits(i.amountUnits, a.amount)).map((i) => i.userId))];
     await this.cases.open({
       provider: 'klyro',
       externalId: a.hash,
@@ -813,11 +836,12 @@ export class DepositsService {
       asset: 'USDC',
       sender: a.from,
       memo: null,
-      reason:
-        owners.length === 1
-          ? 'Klyro payment with no confirmed top-up. One member had an unused top-up for this amount: check, then credit it.'
+      reason: intent
+        ? 'Klyro says this paid a member’s top-up, but it couldn’t be credited automatically. Check the amount, then credit it.'
+        : owners.length === 1
+          ? 'Klyro payment with no matching request. One member had an unused top-up for this amount: check, then credit it.'
           : owners.length > 1
-            ? `Klyro payment with no confirmed top-up. ${owners.length} members had unused top-ups for this amount: use Recover a Klyro payment for the right one.`
+            ? `Klyro payment with no matching request. ${owners.length} members had unused top-ups for this amount: use Recover a Klyro payment for the right one.`
             : 'Klyro payment that matches no top-up. Refund it to the sender, or credit it if you know whose it is.',
     });
   }
@@ -832,6 +856,7 @@ export class DepositsService {
       return { status: 'credited' as const, credits: toUsd(done.credits) };
     }
     let check;
+    let received: bigint | null = null;
     try {
       check = await checkVeilPayment(id, account, undefined, intent.reference);
       if (check.status === 'ok' && !check.byReference) {
@@ -840,6 +865,10 @@ export class DepositsService {
         const req = await getKlyroPaymentRequest(intent.requestId);
         if (req.status !== 'paid' || !req.paidBy) return { status: 'pending' as const, credits: 0 };
         if (req.paidTx?.toLowerCase() !== id) throw new AppError('invalid_topup', 'That transaction isn’t the one that paid this top-up.', HttpStatus.BAD_REQUEST);
+        // The member paid the full amount; Klyro may keep 0.5% of it on the way, so less reaches us.
+        const paid = stellarAmountToUnits(req.paidAmount ?? req.amount ?? '');
+        if (paid !== null && paid !== intent.amountUnits) throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Klyro to send. Contact support with the transaction hash.', HttpStatus.BAD_REQUEST);
+        received = req.receivedAmount ? stellarAmountToUnits(req.receivedAmount) : null;
         check = await checkVeilPayment(id, account, req.paidBy);
       }
     } catch (e) {
@@ -849,14 +878,17 @@ export class DepositsService {
     }
     if (check.status === 'pending') return { status: 'pending' as const, credits: 0 };
     if (check.status === 'invalid') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
-    if (check.units !== intent.amountUnits) {
+    // What reached us must be what Klyro says it delivered (or, without that, the amount less at most its fee).
+    const fits = received !== null ? check.units === received && klyroReceivedFits(intent.amountUnits, received) : klyroReceivedFits(intent.amountUnits, check.units);
+    if (!fits) {
       throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Klyro to send. Contact support with the transaction hash.', HttpStatus.BAD_REQUEST);
     }
-    await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
+    // Credit what the member paid; the deposit records what reached the treasury (Klyro's fee is ours to absorb).
+    await this.credit(userId, 'klyro', id, check.units, intent.amountUnits, '1', check.from);
     // Used only after crediting: if this fails part way, the payment is still credited once (the deposit is unique).
     await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
     await this.cases.closeCredited('klyro', id, 'Confirmed with Klyro and credited automatically.');
-    return { status: 'credited' as const, credits: toUsd(check.units) };
+    return { status: 'credited' as const, credits: toUsd(intent.amountUnits) };
   }
 
   // ---------- shared ----------

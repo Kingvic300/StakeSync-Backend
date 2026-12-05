@@ -11,7 +11,8 @@ import { stellarDepositAccount } from './stellar-deposits.js';
  * reference this person was issued.
  *
  * API (https://klyro-w48l.vercel.app/llms.txt): POST /v1/connect/payment-requests, header x-klyro-key. Mainnet
- * only, no sandbox. Klyro bills 0.5% per paid request from the app's prepaid USDC balance, not from the payment.
+ * only, no sandbox. Klyro keeps 0.5% of each paid request from the payment itself (or from our prepaid
+ * balance when the payer's wallet can't split it), so up to 0.5% less than the member paid reaches us.
  *
  * Env: KLYRO_ENABLED=true, KLYRO_APP_ID (app_…, public, for the popup), KLYRO_API_KEY (secret, server only),
  * KLYRO_API_URL (default https://klyro-21k9.onrender.com), KLYRO_CONNECT_URL (popup host, default
@@ -57,25 +58,69 @@ export interface KlyroPaidRequest {
   paidTx: string | null;
   paidBy: string | null;
   to: string | null;
+  /** What we asked for. */
   amount: string | null;
   memo: string | null;
+  /** What the payer paid (the full amount). */
+  paidAmount: string | null;
+  /** Klyro's 0.5%, taken from the payment ("0" when charged to our prepaid balance instead). */
+  klyroFee: string | null;
+  /** What reached us: paidAmount less klyroFee. */
+  receivedAmount: string | null;
+}
+
+const str = (v: unknown) => (typeof v === 'string' && v ? v : typeof v === 'number' ? String(v) : null);
+
+function parseRequest(b: Record<string, unknown>): KlyroPaidRequest {
+  return {
+    id: String(b.id),
+    status: String(b.status ?? ''),
+    paidTx: str(b.paidTx),
+    paidBy: str(b.paidBy),
+    to: str(b.to),
+    amount: str(b.amount),
+    memo: str(b.memo),
+    paidAmount: str(b.paidAmount),
+    klyroFee: str(b.klyroFee),
+    receivedAmount: str(b.receivedAmount),
+  };
+}
+
+async function klyroGet(path: string) {
+  const key = process.env.KLYRO_API_KEY;
+  if (!key) throw new Error('KLYRO_API_KEY is not set');
+  const res = await fetch(`${klyroApiUrl()}/v1/connect${path}`, { headers: { 'x-klyro-key': key }, signal: AbortSignal.timeout(65_000) });
+  const b = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new Error(`Klyro ${path} failed (${res.status} ${String(b.code ?? '')}): ${String(b.error ?? '')}`);
+  return b;
 }
 
 /**
- * Klyro's record of one payment request. A Klyro wallet is a smart contract, so its payment can't carry our
- * memo on Stellar: Klyro's record (paid, by which wallet, in which transaction) is what ties it to the request.
+ * Klyro's record of one payment request. A Klyro wallet is a smart contract, so its payment carries no memo
+ * on Stellar: Klyro's record (paid, by which wallet, in which transaction, for how much) ties it to the request.
  */
 export async function getKlyroPaymentRequest(id: string): Promise<KlyroPaidRequest> {
-  const key = process.env.KLYRO_API_KEY;
-  if (!key) throw new Error('KLYRO_API_KEY is not set');
-  const res = await fetch(`${klyroApiUrl()}/v1/connect/payment-requests/${encodeURIComponent(id)}`, {
-    headers: { 'x-klyro-key': key },
-    signal: AbortSignal.timeout(65_000),
-  });
-  const b = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok || typeof b.id !== 'string') throw new Error(`Klyro request lookup failed (${res.status} ${String(b.code ?? '')}): ${String(b.error ?? 'no id')}`);
-  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
-  return { id: b.id, status: String(b.status ?? ''), paidTx: str(b.paidTx), paidBy: str(b.paidBy), to: str(b.to), amount: str(b.amount), memo: str(b.memo) };
+  const b = await klyroGet(`/payment-requests/${encodeURIComponent(id)}`);
+  if (typeof b.id !== 'string') throw new Error('Klyro request lookup returned no id');
+  return parseRequest(b);
+}
+
+/** The request a transaction paid, if it was one of ours; null if none. */
+export async function findKlyroRequestByTx(hash: string): Promise<KlyroPaidRequest | null> {
+  const b = await klyroGet(`/payment-requests?paidTx=${encodeURIComponent(hash)}`);
+  const items = Array.isArray(b.items) ? (b.items as Record<string, unknown>[]) : [];
+  const hit = items.find((i) => typeof i.id === 'string');
+  return hit ? parseRequest(hit) : null;
+}
+
+/**
+ * Whether `received` (app units) is what reaches us for a payment of `requested`: the full amount (fee
+ * charged to our balance) or the amount less Klyro's 0.5% (a unit of rounding either way).
+ */
+export function klyroReceivedFits(requested: bigint, received: bigint): boolean {
+  if (received === requested) return true;
+  const net = requested - (requested * 5n) / 1000n;
+  return received >= net - 1n && received <= net + 1n;
 }
 
 /**
