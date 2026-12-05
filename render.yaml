@@ -97,7 +97,7 @@ services:
         value: "500"
       - key: KLYRO_AUTO_PAYOUT_WINDOW_HOURS
         value: "0"
-      # Treasury signer (weight 2) for automatic Klyro withdrawals.
+      # Payout wallet (hot wallet) for automatic Klyro withdrawals: keep it topped up with USDC and a little XLM.
       - key: STELLAR_AUTO_SIGNER_SECRET
         sync: false
       # Stellar escrow (the chain is set in code). Platform pays network fees: keep ~30 XLM in it.

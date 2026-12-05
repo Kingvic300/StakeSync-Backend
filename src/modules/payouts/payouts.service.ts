@@ -98,18 +98,21 @@ export class PayoutsService {
   }
 
   /**
-   * An automatic Klyro withdrawal: a USDC payment from the treasury, signed by the server's own treasury key
-   * (weight 2, so it goes out alone). The caller has already checked the limits. Returns the Stellar hash.
+   * An automatic Klyro withdrawal: a USDC payment from the payout wallet, the Stellar account of
+   * STELLAR_AUTO_SIGNER_SECRET. It's a hot wallet the server signs for alone, kept topped up from the
+   * treasury, so the treasury's multisig never changes. The caller has already checked the limits.
+   * Returns the Stellar hash.
    */
   async sendKlyroAuto(to: string, units: bigint, note: string): Promise<string> {
-    const from = stellarDepositAccount();
     const secret = process.env.STELLAR_AUTO_SIGNER_SECRET;
-    if (!from || !secret) throw unavailable('Automatic Klyro payouts are not set up yet.');
-    const treasury = await loadAccount(from);
-    if (!treasury) throw unavailable('The treasury account isn’t on Stellar yet.');
-    if (usdcBalanceUnits(treasury) < units) throw conflict('insufficient_treasury', 'The treasury doesn’t hold enough USDC for that payout.');
-    const tx = await this.contractTransfer(from, treasury.sequence, to, units);
-    tx.sign(Keypair.fromSecret(secret));
+    if (!secret) throw unavailable('Automatic Klyro payouts are not set up yet.');
+    const signer = Keypair.fromSecret(secret);
+    const from = signer.publicKey();
+    const wallet = await loadAccount(from);
+    if (!wallet) throw unavailable(`The payout wallet ${from} isn’t on Stellar yet. Send it XLM and add a USDC trustline.`);
+    if (usdcBalanceUnits(wallet) < units) throw conflict('insufficient_payout_wallet', `The payout wallet ${from} doesn’t hold enough USDC. Top it up from the treasury.`);
+    const tx = await this.contractTransfer(from, wallet.sequence, to, units);
+    tx.sign(signer);
     try {
       const res = await this.submitContract(tx);
       this.log.log(`automatic Klyro payout sent (${note}): ${res.hash}`);
