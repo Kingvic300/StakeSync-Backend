@@ -90,6 +90,16 @@ services:
       # Optional: Klyro's payment.confirmed webhook. URL in Klyro's console: https://api.usestakesync.xyz/api/credits/klyro/webhook
       - key: KLYRO_WEBHOOK_SECRET
         sync: false
+      # Automatic Klyro withdrawals: sent by the server, no admin approval, inside the limits below.
+      - key: KLYRO_AUTO_PAYOUT_ENABLED
+        value: "true"
+      - key: KLYRO_AUTO_PAYOUT_MAX_USDC
+        value: "500"
+      - key: KLYRO_AUTO_PAYOUT_WINDOW_HOURS
+        value: "48"
+      # Treasury signer (weight 2) for automatic Klyro withdrawals.
+      - key: STELLAR_AUTO_SIGNER_SECRET
+        sync: false
       # Stellar escrow (the chain is set in code). Platform pays network fees: keep ~30 XLM in it.
       - key: STELLAR_PLATFORM_SECRET
         sync: false
