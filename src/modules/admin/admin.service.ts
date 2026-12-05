@@ -652,7 +652,7 @@ export class AdminService {
         ];
       }),
       // Only bought credits can be withdrawn, so withdrawal fees are always bought credits.
-      { key: 'bought_withdrawal', label: 'Withdrawal fees', unit: 'bought', note: 'The fee kept from each paid withdrawal (1.5%, at least 5 credits by default).', rows: asRows(paidWithdrawals, paidAt, (w) => w.fee) },
+      { key: 'bought_withdrawal', label: 'Withdrawal fees', unit: 'bought', note: 'The fee kept from each paid withdrawal (1.5% by default).', rows: asRows(paidWithdrawals, paidAt, (w) => w.fee) },
       ...currencies.map((cur) => {
         const mine = cards.filter((p) => p.currency === cur);
         const count = mine.reduce((n, p) => n + p.n, 0);

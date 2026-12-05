@@ -23,6 +23,9 @@ import { RubiesService, rubiesEnabled } from './rubies.service.js';
 import { plural } from '../../common/plural.js';
 import { keysetPage } from '../../common/cursor.js';
 
+/** Starts the note on a withdrawal whose automatic Klyro send didn't reach the network (safe to retry). */
+const AUTO_FAILED = 'Automatic Klyro send didn’t go through';
+
 /**
  * USDC payouts go out on Stellar, from the treasury, sent by the team like bank payouts. They're on
  * once Stellar deposits are (STELLAR_DEPOSIT_ACCOUNT); USDC_PAYOUTS_ENABLED=true/false overrides.
@@ -276,7 +279,7 @@ export class WithdrawalsService {
         return;
       }
       const reason = e instanceof Error ? e.message : String(e);
-      await this.withdrawals.update({ id, status: 'sending' }, { status: 'requested', note: `Automatic Klyro send didn't go through (${reason}). An admin can approve it.` });
+      await this.withdrawals.update({ id, status: 'sending' }, { status: 'requested', note: `${AUTO_FAILED} (${reason}). An admin can approve it, or it's tried again every 10 minutes.` });
       this.log.warn(`automatic Klyro withdrawal ${id} not sent: ${reason}`);
     }
   }
@@ -437,16 +440,22 @@ export class WithdrawalsService {
 
   /**
    * Sends Klyro withdrawals still waiting in the queue that could go out automatically: ones asked for
-   * while automatic payouts were off. Skips any an admin has started approving, and any with a note
-   * (an automatic send already failed: those wait for an admin, never retried blind).
+   * while automatic payouts were off, and ones whose automatic send didn't reach the network (retried
+   * every 10 minutes, so a fixed signer or a topped-up treasury lets them through). Skips any an admin
+   * has started approving, and anything else with a note. A send that may have gone out stays in
+   * 'sending' and is never picked up here.
    */
   @Cron(CronExpression.EVERY_MINUTE)
   async sweepKlyroAuto() {
     if (process.env.SCHEDULED_JOBS === 'false') return;
     const waiting = await this.withdrawals
       .createQueryBuilder('w')
-      .where("w.status = 'requested' AND w.currency = 'USDC' AND w.note IS NULL AND w.approvals = '[]'::jsonb")
+      .where("w.status = 'requested' AND w.currency = 'USDC' AND w.approvals = '[]'::jsonb")
       .andWhere('w.created_at < :before', { before: new Date(Date.now() - 60_000) })
+      .andWhere(`(w.note IS NULL OR (w.note LIKE :failed AND w.updated_at < :retryBefore))`, {
+        failed: `${AUTO_FAILED}%`,
+        retryBefore: new Date(Date.now() - 10 * 60_000),
+      })
       .orderBy('w.created_at', 'ASC')
       .take(20)
       .getMany();
