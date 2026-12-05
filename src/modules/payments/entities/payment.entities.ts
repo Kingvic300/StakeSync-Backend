@@ -570,4 +570,9 @@ export class VeilIntent extends BaseEntity {
 
   @Column({ type: 'timestamptz', nullable: true })
   usedAt: Date | null;
+
+  /** Klyro: the payment request that pays this reference. Null for Veil and for intents made before it was stored. */
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  requestId: string | null;
 }

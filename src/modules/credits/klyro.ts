@@ -49,3 +49,30 @@ export async function createKlyroPaymentRequest(input: { to: string; amount: str
   if (!res.ok || !body.id) throw new Error(`Klyro payment request failed (${res.status} ${body.code ?? ''}): ${body.error ?? 'no id'}`);
   return { id: body.id, url: body.url, status: body.status };
 }
+
+export interface KlyroPaidRequest {
+  id: string;
+  status: string;
+  paidTx: string | null;
+  paidBy: string | null;
+  to: string | null;
+  amount: string | null;
+  memo: string | null;
+}
+
+/**
+ * Klyro's record of one payment request. A Klyro wallet is a smart contract, so its payment can't carry our
+ * memo on Stellar: Klyro's record (paid, by which wallet, in which transaction) is what ties it to the request.
+ */
+export async function getKlyroPaymentRequest(id: string): Promise<KlyroPaidRequest> {
+  const key = process.env.KLYRO_API_KEY;
+  if (!key) throw new Error('KLYRO_API_KEY is not set');
+  const res = await fetch(`${klyroApiUrl()}/v1/connect/payment-requests/${encodeURIComponent(id)}`, {
+    headers: { 'x-klyro-key': key },
+    signal: AbortSignal.timeout(65_000),
+  });
+  const b = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || typeof b.id !== 'string') throw new Error(`Klyro request lookup failed (${res.status} ${String(b.code ?? '')}): ${String(b.error ?? 'no id')}`);
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  return { id: b.id, status: String(b.status ?? ''), paidTx: str(b.paidTx), paidBy: str(b.paidBy), to: str(b.to), amount: str(b.amount), memo: str(b.memo) };
+}

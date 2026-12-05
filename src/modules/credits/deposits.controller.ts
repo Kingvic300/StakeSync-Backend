@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsNumber, IsString, Length, Matches, Max, Min } from 'class-validator';
-import { CurrentUser, Public, type AuthUser } from '../../common/auth.js';
+import { IsIn, IsNumber, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
+import { Admin, CurrentUser, Public, type AuthUser } from '../../common/auth.js';
 import { AppError } from '../../common/errors.js';
 import { DepositsService } from './deposits.service.js';
 import { paystackEnabled, PaystackService } from './paystack.service.js';
@@ -30,6 +30,15 @@ class StellarPayIntentDto {
   @Min(1)
   @Max(1000)
   amount: number;
+}
+
+class KlyroRecoverHashDto {
+  @IsUUID()
+  userId: string;
+
+  @IsString()
+  @Matches(/^[0-9a-fA-F]{64}$/)
+  hash: string;
 }
 
 class WalletTopupDto {
@@ -129,6 +138,23 @@ export class DepositsController {
   @HttpCode(200)
   confirmKlyro(@CurrentUser() user: AuthUser, @Body() dto: StellarPayConfirmDto) {
     return this.deposits.confirmKlyro(user.id, dto.hash, dto.reference);
+  }
+
+  /** Admin: credit a Klyro payment that went through but wasn't credited, from Klyro's record of the request. */
+  @Admin('grant_credits')
+  @Post('deposit/klyro/recover/:requestId')
+  @HttpCode(200)
+  recoverKlyro(@Param('requestId') requestId: string) {
+    if (!/^[\w.:-]{1,64}$/.test(requestId)) throw new AppError('invalid_request', 'That isn’t a Klyro request id.');
+    return this.deposits.recoverKlyro(requestId);
+  }
+
+  /** Admin: credit a Klyro payment by its Stellar hash, for a named member (top-ups made before request ids were kept). */
+  @Admin('grant_credits')
+  @Post('deposit/klyro/recover-hash')
+  @HttpCode(200)
+  recoverKlyroByHash(@Body() dto: KlyroRecoverHashDto) {
+    return this.deposits.recoverKlyroByHash(dto.userId, dto.hash);
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */

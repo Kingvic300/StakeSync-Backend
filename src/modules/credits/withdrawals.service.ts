@@ -244,8 +244,8 @@ export class WithdrawalsService {
       return row;
     });
 
-    // A withdrawal to a contract wallet (legacy Veil) inside the automatic limits goes out now, with no admin
-    // approval. Anything else, including Klyro wallets (G addresses), waits in the approval queue.
+    // A withdrawal to a contract wallet (Klyro or legacy Veil) inside the automatic limits goes out now, with no admin
+    // approval. Klyro wallets are contracts too (C...). Anything else waits in the approval queue.
     if (account.currency === 'USDC' && account.address) {
       const lastAuto = await this.withdrawals.findOne({ where: { userId, currency: 'USDC', status: 'paid', decidedById: IsNull() }, order: { paidAt: 'DESC' } });
       const check = veilAutoCheck({ address: account.address, amountUsd: Number(payout.payoutMinor) / 1e6, lastAutoAt: lastAuto?.paidAt ?? null });

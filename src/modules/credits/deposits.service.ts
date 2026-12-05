@@ -21,7 +21,7 @@ import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from '
 import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
 import { checkVeilPayment } from './veil.js';
-import { createKlyroPaymentRequest, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
+import { createKlyroPaymentRequest, getKlyroPaymentRequest, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
 import { randomToken } from '../../common/crypto.js';
 import { StrKey } from '@stellar/stellar-sdk';
 
@@ -652,21 +652,72 @@ export class DepositsService {
       this.log.warn(`Klyro request failed: ${e instanceof Error ? e.message : String(e)}`);
       throw unavailable('Klyro couldn’t prepare this payment. Try again in a moment.');
     }
-    await this.veilIntents.save(this.veilIntents.create({ userId, reference, amountUnits: units, expiresAt, usedAt: null }));
+    await this.veilIntents.save(this.veilIntents.create({ userId, reference, amountUnits: units, expiresAt, usedAt: null, requestId: request.id }));
     return { reference, requestId: request.id, to: account, asset: 'USDC' as const, amount: String(amount), expiresAt: expiresAt.toISOString() };
   }
 
   /**
-   * The app reports the Stellar hash and the reference of a Klyro payment. Credits once, after Stellar shows
-   * a successful USDC payment into our account whose memo is this person's reference, for the amount asked.
+   * The app reports the Stellar hash and the reference of a Klyro payment. Credits once, after:
+   * - Klyro's record of this reference's payment request says it was paid, in this transaction, and
+   * - Stellar shows that transaction moved exactly the amount asked, in USDC, from the paying wallet to us.
+   * A Klyro wallet is a contract, so its payment carries no memo; a memo match on Stellar is also accepted.
    */
   async confirmKlyro(userId: string, hash: string, reference: string) {
-    const account = stellarDepositAccount();
-    if (!klyroEnabled() || !account) throw unavailable('Klyro payments are not open yet.');
+    if (!klyroEnabled() || !stellarDepositAccount()) throw unavailable('Klyro payments are not open yet.');
     const intent = await this.veilIntents.findOneBy({ reference, userId });
-    if (!intent || intent.usedAt || intent.expiresAt < new Date()) {
+    // Klyro's request expires with the intent, so a paid request was paid in time: an unused intent stays
+    // confirmable for a week, in case Stellar or the browser was slow.
+    if (!intent || intent.usedAt || intent.expiresAt.getTime() + 7 * 86_400_000 < Date.now()) {
       throw new AppError('payment_expired', 'That payment has expired. Start it again.', HttpStatus.BAD_REQUEST);
     }
+    return this.settleKlyro(intent, hash);
+  }
+
+  /**
+   * Admin recovery for a Klyro payment that went through but wasn't credited: everything comes from Klyro's
+   * record of the request (the transaction, the wallet, and our reference in its memo), then is checked on Stellar.
+   */
+  async recoverKlyro(requestId: string) {
+    if (!klyroEnabled()) throw unavailable('Klyro payments are not open yet.');
+    const req = await getKlyroPaymentRequest(requestId).catch((e: unknown) => {
+      throw new AppError('klyro_lookup_failed', e instanceof Error ? e.message : String(e), HttpStatus.BAD_GATEWAY);
+    });
+    if (req.status !== 'paid' || !req.paidTx) throw new AppError('not_paid', `Klyro says this request is ${req.status || 'unknown'}, not paid.`, HttpStatus.BAD_REQUEST);
+    const intent = (await this.veilIntents.findOneBy({ requestId })) ?? (req.memo ? await this.veilIntents.findOneBy({ reference: req.memo }) : null);
+    if (!intent) throw new AppError('no_intent', 'No Stake-Sync top-up matches that Klyro request.', HttpStatus.NOT_FOUND);
+    if (intent.usedAt) {
+      const done = await this.deposits.findOneBy({ provider: 'klyro', externalId: req.paidTx.toLowerCase() });
+      if (done) return { status: 'credited' as const, credits: toUsd(done.credits), userId: done.userId };
+    }
+    if (!intent.requestId) await this.veilIntents.update({ id: intent.id }, { requestId });
+    const r = await this.settleKlyro({ ...intent, requestId }, req.paidTx);
+    return { ...r, userId: intent.userId };
+  }
+
+  /**
+   * Admin recovery by transaction hash, for a top-up whose Klyro request id was never stored: an admin names
+   * the member, Stellar must show exactly one USDC sender paying us in that transaction, and the amount must
+   * match one of that member's unused top-ups. The deposit stays unique per hash.
+   */
+  async recoverKlyroByHash(userId: string, hash: string) {
+    if (!klyroEnabled()) throw unavailable('Klyro payments are not open yet.');
+    const account = stellarDepositAccount()!;
+    const id = hash.trim().toLowerCase();
+    const done = await this.deposits.findOneBy({ provider: 'klyro', externalId: id });
+    if (done) return { status: 'credited' as const, credits: toUsd(done.credits), userId: done.userId };
+    const check = await checkVeilPayment(id, account);
+    if (check.status !== 'ok') throw new AppError('invalid_topup', check.status === 'pending' ? check.reason : check.reason, HttpStatus.BAD_REQUEST);
+    const intent = await this.veilIntents.findOne({ where: { userId, usedAt: IsNull(), amountUnits: check.units }, order: { createdAt: 'DESC' } });
+    if (!intent) throw new AppError('no_intent', 'That member has no unused Klyro top-up for this amount.', HttpStatus.NOT_FOUND);
+    await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
+    await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
+    this.log.log(`Klyro top-up ${id} recovered by hash for ${userId}`);
+    return { status: 'credited' as const, credits: toUsd(check.units), userId };
+  }
+
+  private async settleKlyro(intent: VeilIntent, hash: string) {
+    const account = stellarDepositAccount()!;
+    const userId = intent.userId;
     const id = hash.trim().toLowerCase();
     const done = await this.deposits.findOneBy({ provider: 'klyro', externalId: id });
     if (done) {
@@ -675,17 +726,24 @@ export class DepositsService {
     }
     let check;
     try {
-      check = await checkVeilPayment(id, account, undefined, reference);
+      check = await checkVeilPayment(id, account, undefined, intent.reference);
+      if (check.status === 'ok' && !check.byReference) {
+        // No memo (a contract wallet): Klyro must say this request was paid in this transaction, and by whom.
+        if (!intent.requestId) throw new AppError('invalid_topup', 'That payment doesn’t carry the reference for this top-up. Contact support with the transaction hash.', HttpStatus.BAD_REQUEST);
+        const req = await getKlyroPaymentRequest(intent.requestId);
+        if (req.status !== 'paid' || !req.paidBy) return { status: 'pending' as const, credits: 0 };
+        if (req.paidTx?.toLowerCase() !== id) throw new AppError('invalid_topup', 'That transaction isn’t the one that paid this top-up.', HttpStatus.BAD_REQUEST);
+        check = await checkVeilPayment(id, account, req.paidBy);
+      }
     } catch (e) {
+      if (e instanceof AppError) throw e;
       this.log.warn(`Klyro check failed: ${e instanceof Error ? e.message : String(e)}`);
       return { status: 'pending' as const, credits: 0 };
     }
     if (check.status === 'pending') return { status: 'pending' as const, credits: 0 };
     if (check.status === 'invalid') throw new AppError('invalid_topup', check.reason, HttpStatus.BAD_REQUEST);
-    // Only the reference proves whose payment this is: without it in the memo, nothing is credited.
-    if (!check.byReference) throw new AppError('invalid_topup', 'That payment doesn’t carry the reference for this top-up. Start it again.', HttpStatus.BAD_REQUEST);
     if (check.units !== intent.amountUnits) {
-      throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Klyro to send. Start it again.', HttpStatus.BAD_REQUEST);
+      throw new AppError('invalid_topup', 'That payment isn’t the amount you asked Klyro to send. Contact support with the transaction hash.', HttpStatus.BAD_REQUEST);
     }
     await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
     // Used only after crediting: if this fails part way, the payment is still credited once (the deposit is unique).
