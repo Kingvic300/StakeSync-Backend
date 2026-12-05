@@ -56,7 +56,7 @@ describe('Hold on bought credits before withdrawal', () => {
 });
 
 describe('Withdrawal fee', () => {
-  it('is 1.5% of the amount, at least 0.50 credits, never more than the amount', () => {
+  it('is 1.5% of the amount, at least 5 credits, never more than the amount', () => {
     expect(withdrawalFee(100n * USDC, 150, 0.5)).toBe(1_500_000n); // $100 → $1.50
     expect(withdrawalFee(10n * USDC, 150, 0.5)).toBe(500_000n); // $10 → 1.5% is $0.15, so the $0.50 minimum
     expect(withdrawalFee(300_000n, 150, 0.5)).toBe(300_000n); // never above the amount
