@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { STELLAR_USDC_ISSUER, stellarAmountToUnits, stellarArrivals, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
+import { STELLAR_USDC_ISSUER, stellarAmountToUnits, stellarArrivals, stellarContractArrivals, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
+import { createHmac } from 'node:crypto';
+import { verifyKlyroWebhook } from './klyro.js';
 
 const ACCOUNT = 'GCBTZNFG23ZGMFRFQFAS3ZZD4C4767GFBHZG7XBAR3OE5PZOECED2YGX';
 const pay = (p: Partial<HorizonPayment>): HorizonPayment => ({
@@ -63,5 +65,35 @@ describe('Stellar USDC deposits', () => {
       { id: '2', asset: 'XLM', amount: '70.0000000', memo: '100001', from: 'GSENDER' },
       { id: '3', asset: 'USDC:GFAKEISSUER', amount: '25.0000000', memo: '100001', from: 'GSENDER' },
     ]);
+  });
+});
+
+describe('stellarContractArrivals', () => {
+  const transfer = (o: Record<string, string> = {}) => ({ type: 'transfer', from: 'CWALLET', to: ACCOUNT, amount: '1.0000000', asset_type: 'credit_alphanum4', asset_code: 'USDC', asset_issuer: STELLAR_USDC_ISSUER, ...o });
+  const op = (p: Partial<HorizonPayment>): HorizonPayment => ({ id: '9', type: 'invoke_host_function', transaction_hash: 'AB'.repeat(32), created_at: '2026-12-05T07:51:20Z', transaction_successful: true, asset_balance_changes: [transfer()], ...p });
+
+  it('reads a USDC transfer from a contract wallet, with no memo', () => {
+    expect(stellarContractArrivals([op({})], ACCOUNT)).toEqual([{ hash: 'ab'.repeat(32), amount: 1_000_000n, from: 'CWALLET', at: new Date('2026-12-05T07:51:20Z') }]);
+  });
+
+  it('skips failed transactions, other assets, other recipients and more than one sender', () => {
+    expect(stellarContractArrivals([op({ transaction_successful: false })], ACCOUNT)).toEqual([]);
+    expect(stellarContractArrivals([op({ asset_balance_changes: [transfer({ asset_code: 'EURC' })] })], ACCOUNT)).toEqual([]);
+    expect(stellarContractArrivals([op({ asset_balance_changes: [transfer({ to: 'GOTHER' })] })], ACCOUNT)).toEqual([]);
+    expect(stellarContractArrivals([op({ asset_balance_changes: [transfer(), transfer({ from: 'CSECOND' })] })], ACCOUNT)).toEqual([]);
+    expect(stellarContractArrivals([op({ type: 'payment' })], ACCOUNT)).toEqual([]);
+  });
+});
+
+describe('verifyKlyroWebhook', () => {
+  const secret = 'whsec_test';
+  const body = '{"event":"payment.confirmed","data":{"requestId":"r1","tx":"ab"}}';
+  const sign = (t: number, b = body) => `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${b}`).digest('hex')}`;
+  it('accepts a fresh, correct signature', () => expect(verifyKlyroWebhook(body, sign(1000), secret, 1000)).toBe(true));
+  it('rejects a changed body, an old timestamp, a wrong secret and no header', () => {
+    expect(verifyKlyroWebhook(body + ' ', sign(1000), secret, 1000)).toBe(false);
+    expect(verifyKlyroWebhook(body, sign(1000), secret, 1400)).toBe(false);
+    expect(verifyKlyroWebhook(body, sign(1000), 'other', 1000)).toBe(false);
+    expect(verifyKlyroWebhook(body, undefined, secret, 1000)).toBe(false);
   });
 });

@@ -33,6 +33,10 @@ export interface HorizonPayment {
   asset_issuer?: string;
   transaction_successful?: boolean;
   transaction?: { memo_type?: string; memo?: string; successful?: boolean };
+  transaction_hash?: string;
+  created_at?: string;
+  /** invoke_host_function: token movements, e.g. a USDC transfer from a contract wallet (Klyro). */
+  asset_balance_changes?: { type?: string; from?: string; to?: string; amount?: string; asset_type?: string; asset_code?: string; asset_issuer?: string }[];
 }
 
 export interface StellarArrival {
@@ -82,6 +86,38 @@ export function stellarUncredited(records: HorizonPayment[], account: string) {
     if (r.asset_type !== 'native' && r.asset_code === 'USDC' && r.asset_issuer === STELLAR_USDC_ISSUER) continue;
     const asset = r.asset_type === 'native' ? 'XLM' : `${r.asset_code ?? '?'}:${r.asset_issuer ?? '?'}`;
     out.push({ id: r.id, asset, amount: r.amount ?? '0', memo: r.transaction?.memo?.trim() || null, from: r.from ?? null });
+  }
+  return out;
+}
+
+export interface ContractArrival {
+  hash: string;
+  /** App units (6 decimals). */
+  amount: bigint;
+  from: string;
+  at: Date;
+}
+
+/**
+ * USDC transferred into `account` by a contract call (a smart wallet such as Klyro). These carry no memo,
+ * so they're matched to a top-up some other way. One entry per transaction, from a single sender only.
+ */
+export function stellarContractArrivals(records: HorizonPayment[], account: string): ContractArrival[] {
+  const out: ContractArrival[] = [];
+  for (const r of records) {
+    if (r.type !== 'invoke_host_function' || r.transaction_successful === false || r.transaction?.successful === false) continue;
+    if (!r.transaction_hash || !r.created_at) continue;
+    const bySender = new Map<string, bigint>();
+    for (const c of r.asset_balance_changes ?? []) {
+      if (c.type !== 'transfer' || c.to !== account || !c.from) continue;
+      if (c.asset_type === 'native' || c.asset_code !== 'USDC' || c.asset_issuer !== STELLAR_USDC_ISSUER) continue;
+      const units = c.amount ? stellarAmountToUnits(c.amount) : null;
+      if (!units || units <= 0n) continue;
+      bySender.set(c.from, (bySender.get(c.from) ?? 0n) + units);
+    }
+    if (bySender.size !== 1) continue;
+    const [[from, amount]] = [...bySender.entries()];
+    out.push({ hash: r.transaction_hash.toLowerCase(), amount, from, at: new Date(r.created_at) });
   }
   return out;
 }

@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { stellarDepositAccount } from './stellar-deposits.js';
 
 /**
@@ -75,4 +76,18 @@ export async function getKlyroPaymentRequest(id: string): Promise<KlyroPaidReque
   if (!res.ok || typeof b.id !== 'string') throw new Error(`Klyro request lookup failed (${res.status} ${String(b.code ?? '')}): ${String(b.error ?? 'no id')}`);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
   return { id: b.id, status: String(b.status ?? ''), paidTx: str(b.paidTx), paidBy: str(b.paidBy), to: str(b.to), amount: str(b.amount), memo: str(b.memo) };
+}
+
+/**
+ * Checks X-Klyro-Signature (`t=<unix seconds>,v1=<hex>`): HMAC-SHA256 of `<t>.<raw body>` with the app's
+ * webhook secret, within 5 minutes. From Klyro's llms.txt.
+ */
+export function verifyKlyroWebhook(rawBody: string, header: string | undefined, secret: string, nowSecs = Date.now() / 1000): boolean {
+  if (!header || !secret) return false;
+  const parts = Object.fromEntries(header.split(',').map((p) => p.trim().split('=') as [string, string]));
+  const t = Number(parts.t);
+  if (!t || Math.abs(nowSecs - t) > 300) return false;
+  const want = Buffer.from(createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex'));
+  const got = Buffer.from(parts.v1 ?? '');
+  return want.length === got.length && timingSafeEqual(want, got);
 }

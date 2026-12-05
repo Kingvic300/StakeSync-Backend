@@ -93,6 +93,26 @@ export class RefundCasesService {
     return { items, next };
   }
 
+  /** Whether a case was ever opened for this provider transaction (open or resolved). */
+  async exists(provider: string, externalId: string) {
+    return this.cases.existsBy({ provider: provider.slice(0, 8), externalId: externalId.slice(0, 140) });
+  }
+
+  /**
+   * The deposit behind an open case was credited by another path (the member's own confirm, or an admin
+   * recovery): close it as credited so nobody credits it again. Never throws.
+   */
+  async closeCredited(provider: string, externalId: string, note: string) {
+    try {
+      await this.cases.update(
+        { provider: provider.slice(0, 8), externalId: externalId.slice(0, 140), status: 'open' },
+        { status: 'resolved', resolution: 'credited', note: note.slice(0, 300), resolvedById: null, resolvedAt: new Date() },
+      );
+    } catch (e) {
+      this.log.error(`Couldn't close refund case ${provider} ${externalId}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   async openCount() {
     return this.cases.countBy({ status: 'open' });
   }

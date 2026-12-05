@@ -87,6 +87,9 @@ services:
         sync: false
       - key: KLYRO_API_KEY
         sync: false
+      # Optional: Klyro's payment.confirmed webhook. URL in Klyro's console: https://api.usestakesync.xyz/api/credits/klyro/webhook
+      - key: KLYRO_WEBHOOK_SECRET
+        sync: false
       # Stellar escrow (the chain is set in code). Platform pays network fees: keep ~30 XLM in it.
       - key: STELLAR_PLATFORM_SECRET
         sync: false

@@ -5,7 +5,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction } from '@solana/spl-token';
 import { Keypair, PublicKey, type ParsedTransactionWithMeta } from '@solana/web3.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { DataSource, IsNull, LessThan, Not, Repository } from 'typeorm';
+import { DataSource, In, IsNull, LessThan, MoreThan, Not, Repository } from 'typeorm';
 import { AppError, notFound, unavailable } from '../../common/errors.js';
 import { toUsd, USDC } from '../../common/money.js';
 import { SettingsService } from '../../core/settings.service.js';
@@ -18,10 +18,10 @@ import { arrivalPrice, buyRateProblem, FxService } from './fx.service.js';
 import { PAYSTACK_ACCOUNT_CHARGE, paystackAccountsEnabled, PaystackService, upstreamStatus } from './paystack.service.js';
 import { RefundCasesService } from './refund-cases.service.js';
 import { nairaToKobo, RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
-import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, type HorizonPayment } from './stellar-deposits.js';
+import { horizonUrl, memoKey, stellarAmountToUnits, stellarArrivals, stellarDepositAccount, stellarDepositsEnabled, stellarUncredited, stellarContractArrivals, type ContractArrival, type HorizonPayment } from './stellar-deposits.js';
 import { checkEvmTopup, checkSolanaTopup, enabledTopupChains, topupChain, topupTreasury } from './wallet-topups.js';
 import { checkVeilPayment } from './veil.js';
-import { createKlyroPaymentRequest, getKlyroPaymentRequest, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
+import { createKlyroPaymentRequest, getKlyroPaymentRequest, verifyKlyroWebhook, klyroAppId, klyroConnectUrl, klyroEnabled, KLYRO_MAX_USDC } from './klyro.js';
 import { randomToken } from '../../common/crypto.js';
 import { StrKey } from '@stellar/stellar-sdk';
 
@@ -722,7 +722,104 @@ export class DepositsService {
     await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
     await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
     this.log.log(`Klyro top-up ${id} recovered by hash for ${userId}`);
+    await this.cases.closeCredited('klyro', id, 'Credited with Recover a Klyro payment.');
     return { status: 'credited' as const, credits: toUsd(check.units), already: false };
+  }
+
+  /**
+   * Klyro watch: every 5 minutes, the latest USDC arrivals from contract wallets (Klyro pays from one, with
+   * no memo) that are over 10 minutes old and not credited. Each is matched to a top-up through Klyro's
+   * record and credited; one that can't be matched goes to Refunds with its transaction hash, and the
+   * member filled in when exactly one of their unused top-ups is for that amount.
+   */
+  @Cron('0 */5 * * * *')
+  async watchKlyro() {
+    const account = stellarDepositAccount();
+    if (!account || !klyroEnabled() || process.env.SCHEDULED_JOBS === 'false') return;
+    try {
+      const page = await this.horizonPayments(account, 'order=desc');
+      if (!page) return;
+      const now = Date.now();
+      for (const a of stellarContractArrivals(page, account)) {
+        const age = now - a.at.getTime();
+        if (age < 10 * 60_000 || age > 7 * 86_400_000) continue;
+        if (await this.deposits.existsBy({ provider: In(['klyro', 'veil']), externalId: a.hash })) continue;
+        if (await this.cases.exists('klyro', a.hash)) continue;
+        await this.reconcileKlyroArrival(a);
+      }
+    } catch (e) {
+      this.log.warn(`Klyro watch failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /**
+   * Klyro's payment.confirmed webhook: the fast path. Signed with KLYRO_WEBHOOK_SECRET (off without it).
+   * It only tells us which request was paid; settleKlyro still checks Klyro's record and Stellar before
+   * crediting, once. Anything it can't settle yet is left to the member's confirm and the Klyro watch.
+   */
+  async klyroWebhook(raw: Buffer | undefined, signature: string | undefined) {
+    const secret = process.env.KLYRO_WEBHOOK_SECRET;
+    if (!secret || !klyroEnabled()) throw notFound('webhook');
+    const body = raw?.toString('utf8') ?? '';
+    if (!verifyKlyroWebhook(body, signature, secret)) throw new AppError('bad_signature', 'Invalid signature.', HttpStatus.UNAUTHORIZED);
+    let event: string | undefined;
+    let data: { requestId?: string; tx?: string } | undefined;
+    try {
+      ({ event, data } = JSON.parse(body) as { event?: string; data?: { requestId?: string; tx?: string } });
+    } catch {
+      throw new AppError('bad_body', 'Not JSON.', HttpStatus.BAD_REQUEST);
+    }
+    if (event !== 'payment.confirmed' || !data?.requestId || !data.tx || !/^[0-9a-fA-F]{64}$/.test(data.tx)) return { ok: true };
+    const intent = await this.veilIntents.findOneBy({ requestId: data.requestId });
+    if (!intent || intent.usedAt) return { ok: true };
+    try {
+      const r = await this.settleKlyro(intent, data.tx);
+      if (r.status === 'credited') this.log.log(`Klyro webhook credited ${data.tx.toLowerCase()} to ${intent.userId}`);
+    } catch (e) {
+      // A payment that can't be credited still lands in Refunds through the Klyro watch.
+      this.log.warn(`Klyro webhook couldn't credit ${data.tx}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return { ok: true };
+  }
+
+  private async reconcileKlyroArrival(a: ContractArrival) {
+    // Unused top-ups for this amount, made in the 2 days before the payment.
+    const candidates = await this.veilIntents.find({
+      where: { usedAt: IsNull(), amountUnits: a.amount, createdAt: MoreThan(new Date(a.at.getTime() - 2 * 86_400_000)) },
+      order: { createdAt: 'DESC' },
+      take: 10,
+    });
+    for (const intent of candidates.filter((i) => i.requestId && i.createdAt <= a.at)) {
+      const req = await getKlyroPaymentRequest(intent.requestId!).catch(() => null);
+      if (req?.status === 'paid' && req.paidTx?.toLowerCase() === a.hash) {
+        try {
+          const r = await this.settleKlyro(intent, a.hash);
+          if (r.status === 'credited') {
+            this.log.log(`Klyro watch credited ${a.hash} to ${intent.userId}`);
+            return;
+          }
+        } catch (e) {
+          this.log.warn(`Klyro watch couldn't credit ${a.hash}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        break;
+      }
+    }
+    const owners = [...new Set(candidates.filter((i) => i.createdAt <= a.at).map((i) => i.userId))];
+    await this.cases.open({
+      provider: 'klyro',
+      externalId: a.hash,
+      userId: owners.length === 1 ? owners[0] : null,
+      amount: toUsd(a.amount).toFixed(6),
+      asset: 'USDC',
+      sender: a.from,
+      memo: null,
+      reason:
+        owners.length === 1
+          ? 'Klyro payment with no confirmed top-up. One member had an unused top-up for this amount: check, then credit it.'
+          : owners.length > 1
+            ? `Klyro payment with no confirmed top-up. ${owners.length} members had unused top-ups for this amount: use Recover a Klyro payment for the right one.`
+            : 'Klyro payment that matches no top-up. Refund it to the sender, or credit it if you know whose it is.',
+    });
   }
 
   private async settleKlyro(intent: VeilIntent, hash: string) {
@@ -758,6 +855,7 @@ export class DepositsService {
     await this.credit(userId, 'klyro', id, check.units, check.units, '1', check.from);
     // Used only after crediting: if this fails part way, the payment is still credited once (the deposit is unique).
     await this.veilIntents.update({ id: intent.id, usedAt: IsNull() }, { usedAt: new Date() });
+    await this.cases.closeCredited('klyro', id, 'Confirmed with Klyro and credited automatically.');
     return { status: 'credited' as const, credits: toUsd(check.units) };
   }
 

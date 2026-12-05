@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, HttpCode, Param, Post, Req, type RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { IsIn, IsNumber, IsString, Length, Matches, Max, Min } from 'class-validator';
 import { Admin, CurrentUser, Public, type AuthUser } from '../../common/auth.js';
@@ -161,6 +162,15 @@ export class DepositsController {
     const r = await this.deposits.recoverKlyroByHash(dto.member, dto.hash);
     if (!r.already) await this.audit.log(admin.id, 'Recovered Klyro payment', dto.member, `Transaction ${dto.hash.toLowerCase()}`, { hash: dto.hash.toLowerCase(), credits: r.credits });
     return r;
+  }
+
+  /** Klyro's signed webhook (payment.confirmed). Set this URL in Klyro's console with KLYRO_WEBHOOK_SECRET. */
+  @Public()
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  @Post('klyro/webhook')
+  @HttpCode(200)
+  klyroWebhook(@Req() req: RawBodyRequest<Request>, @Headers('x-klyro-signature') signature?: string) {
+    return this.deposits.klyroWebhook(req.rawBody, signature);
   }
 
   /** "I've sent it": checks the chain now instead of waiting for the webhook. */
