@@ -36,7 +36,7 @@ export class Session extends BaseEntity {
   revokedAt: Date | null;
 }
 
-export type AuthTokenKind = 'verify_email' | 'reset_password' | 'wallet_nonce' | 'oauth_state' | 'admin_mfa' | 'handoff';
+export type AuthTokenKind = 'verify_email' | 'reset_password' | 'wallet_nonce' | 'oauth_state' | 'admin_mfa' | 'handoff' | 'klyro_relink';
 
 /** Single-use tokens. Only hashes are stored. */
 @Entity('auth_tokens')

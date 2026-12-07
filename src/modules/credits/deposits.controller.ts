@@ -6,6 +6,7 @@ import { Admin, CurrentUser, Public, type AuthUser } from '../../common/auth.js'
 import { AppError } from '../../common/errors.js';
 import { AuditService } from '../../core/audit.service.js';
 import { DepositsService } from './deposits.service.js';
+import { KlyroWalletChangeService } from './klyro-wallet-change.service.js';
 import { paystackEnabled, PaystackService } from './paystack.service.js';
 import { RubiesService, rubiesEnabled, type RubiesCallback } from './rubies.service.js';
 import { NIGERIAN_BANKS } from './banks.js';
@@ -15,6 +16,12 @@ class WalletLinkDto {
   @IsString()
   @Length(56, 56)
   address: string;
+}
+
+class WalletChangeCodeDto {
+  @IsString()
+  @Length(6, 6)
+  code: string;
 }
 
 class StellarPayConfirmDto {
@@ -59,6 +66,7 @@ class WalletTopupDto {
 export class DepositsController {
   constructor(
     private readonly deposits: DepositsService,
+    private readonly walletChange: KlyroWalletChangeService,
     private readonly rubies: RubiesService,
     private readonly paystack: PaystackService,
     private readonly audit: AuditService,
@@ -127,6 +135,22 @@ export class DepositsController {
   @HttpCode(200)
   klyroWallet(@CurrentUser() user: AuthUser, @Body() dto: WalletLinkDto) {
     return this.deposits.linkKlyroWallet(user.id, dto.address);
+  }
+
+  /** Change the linked Klyro wallet, step 1: the new wallet's address (from Klyro connect). Emails a code. */
+  @Throttle({ default: { limit: 5, ttl: 3600_000 } })
+  @Post('deposit/klyro/wallet/change')
+  @HttpCode(200)
+  klyroWalletChange(@CurrentUser() user: AuthUser, @Body() dto: WalletLinkDto) {
+    return this.walletChange.start(user.id, dto.address);
+  }
+
+  /** Change the linked Klyro wallet, step 2: the emailed code. */
+  @Throttle({ default: { limit: 10, ttl: 3600_000 } })
+  @Post('deposit/klyro/wallet/change/confirm')
+  @HttpCode(200)
+  klyroWalletChangeConfirm(@CurrentUser() user: AuthUser, @Body() dto: WalletChangeCodeDto) {
+    return this.walletChange.confirm(user.id, dto.code);
   }
 
   /** A reference and a Klyro payment request for one payment, asked for once an amount is entered. Valid for 30 minutes. */
