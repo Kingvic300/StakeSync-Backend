@@ -11,8 +11,9 @@ import { stellarDepositAccount } from './stellar-deposits.js';
  * reference this person was issued.
  *
  * API (https://klyro.usestakesync.xyz/llms.txt): POST /v1/connect/payment-requests, header x-klyro-key. Mainnet
- * only, no sandbox. Klyro keeps 0.5% of each paid request from the payment itself (or from our prepaid
- * balance when the payer's wallet can't split it), so up to 0.5% less than the member paid reaches us.
+ * only, no sandbox. Klyro keeps 0.5% of each paid request. We send feePaidBy "merchant", so the member pays
+ * exactly the amount asked and the fee comes out of the payment (or out of our prepaid balance when the
+ * payer's wallet can't split it): up to 0.5% less than the member paid reaches us.
  *
  * Env: KLYRO_ENABLED=true, KLYRO_APP_ID (app_…, public, for the popup), KLYRO_API_KEY (secret, server only),
  * KLYRO_API_URL (default https://api.klyro.usestakesync.xyz), KLYRO_CONNECT_URL (popup host, default
@@ -42,8 +43,10 @@ export async function createKlyroPaymentRequest(input: { to: string; amount: str
   const res = await fetch(`${klyroApiUrl()}/v1/connect/payment-requests`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ to: input.to, asset: 'USDC', amount: input.amount, memo: input.memo, expiresInSecs: input.expiresInSecs }),
-    // Klyro's API is on Render and can take 30-60s to wake from idle; Klyro's own app waits 60s.
+    // feePaidBy is pinned: with "payer" the member would pay amount + 0.5%, which settleKlyro rejects.
+    // The memo is a one-time reference, so it also makes a retried create return the same request.
+    body: JSON.stringify({ to: input.to, asset: 'USDC', amount: input.amount, memo: input.memo, expiresInSecs: input.expiresInSecs, feePaidBy: 'merchant', idempotencyKey: input.memo }),
+    // Generous timeout: Klyro's API can be slow to answer after it has been idle.
     signal: AbortSignal.timeout(65_000),
   });
   // Errors are { error, code }; 402 balance_required means the app's prepaid balance in Klyro's console is empty.
@@ -58,12 +61,12 @@ export interface KlyroPaidRequest {
   paidTx: string | null;
   paidBy: string | null;
   to: string | null;
-  /** What we asked for. */
+  /** What we asked for (Klyro's requestedAmount). */
   amount: string | null;
   memo: string | null;
   /** What the payer paid (the full amount). */
   paidAmount: string | null;
-  /** Klyro's 0.5%, taken from the payment ("0" when charged to our prepaid balance instead). */
+  /** Klyro's 0.5% (its `fee`), taken from the payment ("0" when charged to our prepaid balance instead). */
   klyroFee: string | null;
   /** What reached us: paidAmount less klyroFee. */
   receivedAmount: string | null;
@@ -78,10 +81,11 @@ function parseRequest(b: Record<string, unknown>): KlyroPaidRequest {
     paidTx: str(b.paidTx),
     paidBy: str(b.paidBy),
     to: str(b.to),
-    amount: str(b.amount),
+    // requestedAmount and fee since 2026-12-05; amount and klyroFee are deprecated (sent until 2027-03-05).
+    amount: str(b.requestedAmount) ?? str(b.amount),
     memo: str(b.memo),
     paidAmount: str(b.paidAmount),
-    klyroFee: str(b.klyroFee),
+    klyroFee: str(b.fee) ?? str(b.klyroFee),
     receivedAmount: str(b.receivedAmount),
   };
 }
