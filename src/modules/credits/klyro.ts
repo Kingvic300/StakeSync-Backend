@@ -10,19 +10,19 @@ import { stellarDepositAccount } from './stellar-deposits.js';
  * (checkKlyroPayment, which reads any Stellar USDC payment) and credits only a payment whose memo is the
  * reference this person was issued.
  *
- * API (https://klyro-w48l.vercel.app/llms.txt): POST /v1/connect/payment-requests, header x-klyro-key. Mainnet
+ * API (https://klyro.usestakesync.xyz/llms.txt): POST /v1/connect/payment-requests, header x-klyro-key. Mainnet
  * only, no sandbox. Klyro keeps 0.5% of each paid request from the payment itself (or from our prepaid
  * balance when the payer's wallet can't split it), so up to 0.5% less than the member paid reaches us.
  *
  * Env: KLYRO_ENABLED=true, KLYRO_APP_ID (app_…, public, for the popup), KLYRO_API_KEY (secret, server only),
- * KLYRO_API_URL (default https://klyro-21k9.onrender.com), KLYRO_CONNECT_URL (popup host, default
- * https://klyro-w48l.vercel.app). The app's origins must be registered in Klyro's developer dashboard.
+ * KLYRO_API_URL (default https://api.klyro.usestakesync.xyz), KLYRO_CONNECT_URL (popup host, default
+ * https://klyro.usestakesync.xyz). The app's origins must be registered in Klyro's developer dashboard.
  */
 
 export const klyroEnabled = () => process.env.KLYRO_ENABLED === 'true' && Boolean(process.env.KLYRO_APP_ID) && Boolean(process.env.KLYRO_API_KEY) && stellarDepositAccount() !== null;
 export const klyroAppId = () => process.env.KLYRO_APP_ID ?? '';
-export const klyroConnectUrl = () => (process.env.KLYRO_CONNECT_URL || 'https://klyro-w48l.vercel.app').replace(/\/$/, '');
-const klyroApiUrl = () => (process.env.KLYRO_API_URL || 'https://klyro-21k9.onrender.com').replace(/\/$/, '');
+export const klyroConnectUrl = () => (process.env.KLYRO_CONNECT_URL || 'https://klyro.usestakesync.xyz').replace(/\/$/, '');
+const klyroApiUrl = () => (process.env.KLYRO_API_URL || 'https://api.klyro.usestakesync.xyz').replace(/\/$/, '');
 
 /** One payment is capped at 1000 USDC, as before. */
 export const KLYRO_MAX_USDC = 1000;
