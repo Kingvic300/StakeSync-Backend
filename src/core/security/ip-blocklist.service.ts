@@ -34,6 +34,21 @@ export function isInternal(ip: string) {
 }
 
 /**
+ * What a block is keyed on. An IPv4 address written as IPv6 (::ffff:1.2.3.4) is the same address as the
+ * plain one. An IPv6 visitor controls a whole /64, so the block covers that range: otherwise a new address
+ * from it would walk straight past a block.
+ */
+export function blockKey(ip: string) {
+  const v = ip.replace(/%.*$/, '').replace(/^::ffff:/i, '').toLowerCase();
+  if (isIP(v) !== 6) return v;
+  const [head = '', tail = ''] = v.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const groups = v.includes('::') ? [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : v.split(':');
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
+/**
  * Addresses refused before any route runs. Kept in memory on every server (re-read each minute) so
  * the check costs nothing per request.
  */
@@ -70,7 +85,7 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
   private async refresh() {
     await this.flushHits();
     const rows = await this.repo.find({ select: { ip: true, expiresAt: true } });
-    this.blocked = new Map(rows.map((r) => [r.ip, r.expiresAt?.getTime() ?? null]));
+    this.blocked = new Map(rows.map((r) => [blockKey(r.ip), r.expiresAt?.getTime() ?? null]));
   }
 
   private async flushHits() {
@@ -83,15 +98,17 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
     return this.allowlist.some((a) => (a.endsWith('.') || a.endsWith(':') ? ip.startsWith(a) : ip === a));
   }
 
-  isBlocked(ip: string | undefined | null) {
+  isBlocked(address: string | undefined | null) {
+    const ip = address ? blockKey(address) : null;
     if (!ip || !this.blocked.has(ip)) return false;
     const until = this.blocked.get(ip);
     return until === null || until! > Date.now();
   }
 
   /** Blocks an address the monitor caught probing or scanning. Internal and allowlisted addresses are never blocked. */
-  async autoBlock(ip: string | undefined | null, reason: string) {
-    if (!ip || isInternal(ip) || this.allowed(ip) || this.isBlocked(ip)) return false;
+  async autoBlock(address: string | undefined | null, reason: string) {
+    if (!address || isInternal(address) || this.allowed(address) || this.isBlocked(address)) return false;
+    const ip = blockKey(address);
     const expiresAt = this.probeDays > 0 ? new Date(Date.now() + this.probeDays * DAY) : null;
     this.blocked.set(ip, expiresAt?.getTime() ?? null); // refuse the next request at once, before the write lands
     await this.repo.upsert({ ip, reason: reason.slice(0, 300), source: 'auto', expiresAt, createdById: null }, ['ip']);
@@ -117,7 +134,8 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
     return { items, next };
   }
 
-  async block(adminId: string, ip: string, reason: string, days?: number) {
+  async block(adminId: string, address: string, reason: string, days?: number) {
+    const ip = blockKey(address);
     if ((await this.repo.findOneBy({ ip }))?.locked) throw conflict('ip_locked', 'This address is locked and already blocked for good.');
     const expiresAt = days && days > 0 ? new Date(Date.now() + days * DAY) : null;
     await this.repo.upsert({ ip, reason: reason.slice(0, 300), source: 'admin', expiresAt, createdById: adminId }, ['ip']);
@@ -125,7 +143,8 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
     await this.audit.log(adminId, 'Blocked IP address', ip, reason, { until: expiresAt?.toISOString() ?? 'never' });
   }
 
-  async unblock(adminId: string, ip: string, reason: string) {
+  async unblock(adminId: string, address: string, reason: string) {
+    const ip = blockKey(address);
     if ((await this.repo.findOneBy({ ip }))?.locked) throw conflict('ip_locked', 'This address is locked. A super admin has to unlock it before it can be unblocked.');
     await this.repo.delete({ ip });
     this.blocked.delete(ip);
@@ -134,7 +153,8 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
   }
 
   /** Blocks the address for good and stops anyone unblocking it until a super admin unlocks it. */
-  async lock(adminId: string, ip: string, reason: string) {
+  async lock(adminId: string, address: string, reason: string) {
+    const ip = blockKey(address);
     const row = await this.repo.findOneBy({ ip });
     if (!row) throw notFound('blocked address');
     if (row.locked) return;
@@ -144,7 +164,8 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
   }
 
   /** Takes the lock off. The address stays blocked for good until someone unblocks it. */
-  async unlock(adminId: string, ip: string, reason: string) {
+  async unlock(adminId: string, address: string, reason: string) {
+    const ip = blockKey(address);
     const row = await this.repo.findOneBy({ ip });
     if (!row) throw notFound('blocked address');
     if (!row.locked) return;
@@ -173,10 +194,11 @@ export class IpBlocklistService implements OnModuleInit, OnApplicationShutdown {
         res.status(404).json({ code: 'not_found', message: 'Not found.' });
         return;
       }
-      this.hits.set(ip!, (this.hits.get(ip!) ?? 0) + 1);
-      const last = this.lastLogged.get(ip!) ?? 0;
+      const key = blockKey(ip!);
+      this.hits.set(key, (this.hits.get(key) ?? 0) + 1);
+      const last = this.lastLogged.get(key) ?? 0;
       if (Date.now() - last > LOG_EVERY_MS) {
-        this.lastLogged.set(ip!, Date.now());
+        this.lastLogged.set(key, Date.now());
         this.logs.security('blocked_request', `Refused a request from blocked address ${ip}`, requestInfo(req));
       }
       res.status(403).json({ code: 'blocked', message: 'Access from your network is blocked. Email stakesync2@gmail.com if you think this is a mistake.' });

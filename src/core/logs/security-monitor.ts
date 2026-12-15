@@ -28,7 +28,7 @@ const ATTACKS: [string, RegExp][] = [
 
 /** Paths only vulnerability scanners ask for: this API has no PHP, WordPress, dotfiles or admin panels. */
 /** Paths nobody using the apps asks for. Checked at the door (ip-blocklist), before anything else runs. */
-export const PROBE = /(^|\/)(\.env|\.git|\.svn|\.hg|\.ds_store|\.aws|\.ssh|wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php|phpmyadmin|pma|server-status|server-info|actuator|cgi-bin|vendor\/phpunit|boaform|hnap1|telescope|_ignition|console|solr|jenkins|manager\/html)(\/|$|\?)|\.(php|asp|aspx|jsp|cgi|bak|sql|old|swp)(\?|$)/i;
+export const PROBE = /(^|\/)(\.env|\.git|\.svn|\.hg|\.ds_store|\.aws|\.ssh|wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php|phpmyadmin|server-status|server-info|actuator|cgi-bin|vendor\/phpunit|boaform|hnap1|telescope|_ignition|solr|jenkins|manager\/html)(\/|$|\?)|\.(php|asp|aspx|jsp|cgi|bak|sql|old|swp)(\?|$)/i;
 export const SCANNERS = /sqlmap|nikto|nmap|masscan|zgrab|nuclei|acunetix|wpscan|dirbuster|gobuster|ffuf|feroxbuster|burpsuite|burp collaborator|nessus|openvas|w3af|havij|jaeles|whatweb|wfuzz|arachni|netsparker|qualys/i;
 
 /** True when an object (body or query) carries keys that would rewrite JavaScript prototypes. */
