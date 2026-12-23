@@ -57,7 +57,7 @@ Account:
 Signed in:
 - /overview (Home): today's challenges, what needs doing, balance.
 - /dashboard (My challenges): everything you joined or host, active and past.
-- /pacts/new: start a Goal Pact (free, no credits). /pacts/<id>: one pact. All of them: /dashboard?tab=pacts.
+- /pacts/new: start a Goal Pact (free, no credits). /pacts/<id>: one pact. All of them: /pacts.
 - /explore: browse open challenges by category, stake, reward, verification method. Filter and sort (trending, starting soon, reward, new, participants).
 - /create: create a challenge.
 - /c/<challenge> : a challenge page: rules, verification matrix, join button, chat, leaderboard, your days, proof upload, disputes.

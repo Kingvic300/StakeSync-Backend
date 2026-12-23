@@ -82,6 +82,9 @@ export class PactsService {
         ...this.base(p, mine),
         answered: mine.filter((c) => c.status === 'answered').length,
         partnerCount: partners.filter((x) => x.pactId === p.id && x.status === 'accepted').length,
+        checkIns: mine.map((c) => this.checkInView(c)),
+        /** Check-ins still to be sent. None while paused or finished. */
+        upcoming: p.status === 'active' && p.nextCheckInAt ? occurrences(p).filter((o) => o.dueAt >= p.nextCheckInAt!).length : 0,
       };
     });
   }
@@ -98,17 +101,15 @@ export class PactsService {
       canEdit: this.editable(p, checkIns),
       partners: partners.map((x) => ({ id: x.id, email: x.email, name: x.name, status: x.status, invitedAt: x.invitedAt.toISOString() })),
       checkIns: checkIns.map((c) => ({
-        id: c.id,
-        dueAt: c.dueAt.toISOString(),
-        isFinal: c.isFinal,
-        status: c.status,
-        answer: c.answer,
-        note: c.note,
-        isLate: c.isLate,
+        ...this.checkInView(c),
         answeredAt: c.answeredAt?.toISOString() ?? null,
         reactions: reactions.filter((r) => r.checkInId === c.id).map((r) => ({ type: r.type, name: who.get(r.partnerId) ?? '' })),
       })),
     };
+  }
+
+  private checkInView(c: PactCheckIn) {
+    return { id: c.id, dueAt: c.dueAt.toISOString(), isFinal: c.isFinal, status: c.status, answer: c.answer, note: c.note, isLate: c.isLate };
   }
 
   private base(p: Pact, newestFirst: PactCheckIn[]) {

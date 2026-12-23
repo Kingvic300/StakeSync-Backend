@@ -453,6 +453,14 @@ run('Goal Pact (e2e)', () => {
     });
   });
 
+  it('lists each pact with its check-ins and how many are still to come', async () => {
+    const { owner } = await simulated('Ada', 0, { deadline: '2027-01-20' });
+    await jobs.tick(at('2027-01-08T08:00:00Z'));
+    const [p] = await pacts.list(owner.id);
+    // Jan 8 went out; Jan 15 and the final one on Jan 20 are left.
+    expect(p).toMatchObject({ upcoming: 2, checkIns: [{ dueAt: '2027-01-08T08:00:00.000Z', status: 'waiting', answer: null }] });
+  });
+
   it('step 8: a partner can react once per check-in', async () => {
     const { owner, partners } = await simulated('Ada', 1);
     await jobs.tick(at('2027-01-08T08:00:00Z'));
