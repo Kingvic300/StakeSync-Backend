@@ -3,10 +3,11 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
 import { DataSource, In, MoreThan, Repository, type EntityManager } from 'typeorm';
 import { assertAllowedEmail } from '../../common/email-policy.js';
+import { decodeKey, encodeKey, pageLimit, stampSql } from '../../common/cursor.js';
 import { AppError, conflict, notFound } from '../../common/errors.js';
 import { localDate } from '../challenges/schedule.js';
 import { User } from '../users/entities/user.entities.js';
-import { Pact, PactCheckIn, PactInviteBlock, PactPartner, PactReaction, type PactRhythm, type PactTerms } from './entities/pact.entities.js';
+import { Pact, PactCheckIn, PactInviteBlock, PactPartner, PactReaction, type PactRhythm, type PactStatus, type PactTerms } from './entities/pact.entities.js';
 import { PactEmailsService } from './pact-emails.service.js';
 import { daysLeft, deadlineRange, nextAfter, occurrences, validTimezone } from './pact-schedule.js';
 import { PactTokens, tokenHash } from './pact-tokens.js';
@@ -21,6 +22,23 @@ export interface PactInput {
   reason?: string;
   rhythm: PactRhythm;
   deadline: string;
+}
+
+interface AdminPact {
+  id: string;
+  goal: string;
+  rhythm: PactRhythm;
+  status: PactStatus;
+  startsOn: string;
+  deadline: string;
+  nextCheckInAt: Date | null;
+  createdAt: Date;
+  owner: { name: string; handle: string };
+  invited: number;
+  partners: number;
+  checkIns: number;
+  answered: number;
+  missed: number;
 }
 
 const cleanGoal = (goal: string) => {
@@ -219,6 +237,50 @@ export class PactsService {
     const id = randomUUID();
     await m.insert(PactPartner, { id, pactId: pact.id, email, tokenHash: tokenHash(this.tokens.partner(id)), invitedAt: now });
     await this.emails.queue(m, [{ pactId: pact.id, type: 'invite', recipient: email, key: `invite:${id}`, data: { partnerId: id } }], now);
+  }
+
+  // ---------- admin ----------
+
+  /**
+   * Every pact, newest first, for admins. Goals are shown because they're what gets moderated; notes,
+   * the owner's private reason and partners' addresses stay out.
+   */
+  async adminList(opts: { status?: PactStatus; q?: string; cursor?: string; limit?: unknown } = {}) {
+    const limit = pageLimit(opts.limit);
+    const c = decodeKey(opts.cursor);
+    const params: unknown[] = [limit + 1];
+    const where: string[] = [];
+    const param = (v: unknown) => `$${params.push(v)}`;
+    if (opts.status) where.push(`p.status = ${param(opts.status)}`);
+    const q = opts.q?.replace(/[%_\\]/g, '').trim();
+    if (q) {
+      const term = param(`%${q}%`);
+      where.push(`(p.goal ILIKE ${term} OR u.name ILIKE ${term} OR u.handle ILIKE ${term})`);
+    }
+    if (c) where.push(`(p.created_at, p.id) < (${param(c.value)}::timestamptz, ${param(c.id)}::uuid)`);
+    const all = await this.db.query<(AdminPact & { stamp: string })[]>(
+      `SELECT p.id, p.goal, p.rhythm, p.status, p.starts_on::text AS "startsOn", p.deadline::text AS "deadline", p.next_check_in_at AS "nextCheckInAt", p.created_at AS "createdAt",
+              json_build_object('name', u.name, 'handle', u.handle) AS owner, ${stampSql('p.created_at')} AS stamp,
+              (SELECT count(*)::int FROM pact_partners x WHERE x.pact_id = p.id) AS invited,
+              (SELECT count(*)::int FROM pact_partners x WHERE x.pact_id = p.id AND x.status = 'accepted') AS partners,
+              (SELECT count(*)::int FROM pact_check_ins k WHERE k.pact_id = p.id) AS "checkIns",
+              (SELECT count(*)::int FROM pact_check_ins k WHERE k.pact_id = p.id AND k.status = 'answered') AS answered,
+              (SELECT count(*)::int FROM pact_check_ins k WHERE k.pact_id = p.id AND k.status = 'missed') AS missed
+         FROM pacts p JOIN users u ON u.id = p.owner_id
+         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+        ORDER BY p.created_at DESC, p.id DESC LIMIT $1`,
+      params,
+    );
+    const rows = all.slice(0, limit);
+    const tail = all.length > limit ? rows[rows.length - 1] : undefined;
+    return { items: rows.map(({ stamp: _, ...r }) => r), next: tail ? encodeKey(tail.stamp, tail.id) : null };
+  }
+
+  /** How many pacts stand where. */
+  async adminCounts() {
+    const rows = await this.db.query<{ status: PactStatus; n: number }[]>(`SELECT status, count(*)::int AS n FROM pacts GROUP BY status`);
+    const by = Object.fromEntries(rows.map((r) => [r.status, r.n]));
+    return { total: rows.reduce((n, r) => n + r.n, 0), active: by.active ?? 0, paused: by.paused ?? 0, completed: by.completed ?? 0, ended: by.ended ?? 0, cancelled: by.cancelled ?? 0 };
   }
 
   // ---------- profile, closing an account, data export ----------

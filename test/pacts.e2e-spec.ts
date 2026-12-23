@@ -481,13 +481,29 @@ run('Goal Pact (e2e)', () => {
     expect(to(owner.email)).toHaveLength(signUp + 1);
   });
 
+  it('lists every pact for admins only, without private words', async () => {
+    const ada = await person('Ada');
+    await request(http).get('/api/admin/pacts').set(ada.auth).expect(403);
+    await request(http).get('/api/admin/pacts/counts').expect(401);
+    const mark = `goal${stamp}`;
+    for (const goal of [`${mark} one`, `${mark} two`, `${mark} three`]) await request(http).post('/api/pacts').set(ada.auth).send(body({ goal, reason: 'SECRET-REASON', partners: goal.endsWith('one') ? [address('PRIVATE')] : [] })).expect(201);
+    const first = await pacts.adminList({ q: mark, limit: 2 });
+    expect(first.items.map((p) => p.goal)).toEqual([`${mark} three`, `${mark} two`]);
+    const second = await pacts.adminList({ q: mark, limit: 2, cursor: first.next! });
+    expect(second).toMatchObject({ next: null, items: [{ goal: `${mark} one`, invited: 1, partners: 0, owner: { handle: ada.handle }, status: 'active' }] });
+    expect(JSON.stringify([first, second])).not.toMatch(/SECRET-REASON|PRIVATE/);
+    expect((await pacts.adminList({ q: ada.handle })).items).toHaveLength(3);
+    expect((await pacts.adminList({ q: mark, status: 'paused' })).items).toEqual([]);
+    expect((await pacts.adminCounts()).total).toBe(await count('pacts'));
+  });
+
   it('closing an account removes its pacts and its place on others’', async () => {
     const zainab = await person('Zainab');
     const own = (await request(http).post('/api/pacts').set(zainab.auth).send(body()).expect(201)).body.id as string;
     const ada = await person('Ada');
     const p = await pacts.create(ada.id, { goal: 'g', rhythm: 'weekly', deadline: '2027-06-01', timezone: 'UTC', partners: [zainab.email] }, START);
     await jobs.tick(START);
-    await links.accept(token(last(zainab.email).actions[0].href), 'Zainab', START);
+    await links.accept(token(to(zainab.email).find((x) => x.subject.includes('accountable'))!.actions[0].href), 'Zainab', START);
     expect((await request(http).get('/api/me/export').set(zainab.auth).expect(200)).body).toMatchObject({ pacts: [{ id: own }], pactPartnerships: [{ status: 'accepted' }] });
     await request(http).delete('/api/me').set(zainab.auth).expect(200);
     expect(await count('pacts WHERE id = $1', [own])).toBe(0);
