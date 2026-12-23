@@ -30,6 +30,7 @@ import { ConnectedAccount, User, Wallet } from '../modules/users/entities/user.e
 import { IntegrationRequest } from '../modules/verification/entities/integration-request.entity.js';
 import { ReadingBook, ReadingBookChunk, ReadingProgress, ReadingQuiz } from '../modules/reading/reading.entities.js';
 import { ProofSubmission, ProviderIncident, Verification } from '../modules/verification/entities/verification.entities.js';
+import { Pact, PactCheckIn, PactEmail, PactInviteBlock, PactPartner, PactReaction } from '../modules/pacts/entities/pact.entities.js';
 import { JoinRequest } from '../modules/requests/join-request.entity.js';
 
 export const ENTITIES = [
@@ -89,4 +90,10 @@ export const ENTITIES = [
   ReadingBookChunk,
   ReadingProgress,
   ReadingQuiz,
+  Pact,
+  PactPartner,
+  PactCheckIn,
+  PactReaction,
+  PactEmail,
+  PactInviteBlock,
 ];

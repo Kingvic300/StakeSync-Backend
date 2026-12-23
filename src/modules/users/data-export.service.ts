@@ -13,6 +13,7 @@ import { Organization, OrgMember } from '../organizations/entities/organization.
 import { LedgerEntry, SponsorContribution } from '../payments/entities/payment.entities.js';
 import { Achievement } from '../reputation/entities/reputation.entities.js';
 import { ProofSubmission, Verification } from '../verification/entities/verification.entities.js';
+import { PactsService } from '../pacts/pacts.service.js';
 import { ConnectedAccount, User, Wallet } from './entities/user.entities.js';
 import { plural } from '../../common/plural.js';
 
@@ -50,6 +51,7 @@ export class DataExportService {
     @InjectRepository(Organization) private readonly orgs: Repository<Organization>,
     @InjectRepository(Achievement) private readonly achievements: Repository<Achievement>,
     private readonly audit: AuditService,
+    private readonly pacts: PactsService,
     config: ConfigService,
   ) {
     this.apiUrl = (config.get<string>('apiUrl') ?? '').replace(/\/$/, '');
@@ -241,6 +243,7 @@ export class DataExportService {
           const o = orgById.get(m.orgId)!;
           return { id: o.slug, name: o.name, role: m.role, joinedAt: iso(m.createdAt) };
         }),
+      ...(await this.pacts.forExport(userId)),
       achievements: achievements.map((a) => ({ challenge: ref(a.challengeId), title: a.title, provider: PROVIDER_LABELS[a.provider] ?? a.provider, detail: a.detail, earnedAt: iso(a.earnedAt) })),
     };
   }

@@ -27,9 +27,12 @@ export function settleAfter(c: Sched) {
 }
 
 /** Midnight of a calendar date (YYYY-MM-DD) in a timezone, as a UTC instant. */
-export function zonedMidnight(date: string, timeZone: string) {
+export const zonedMidnight = (date: string, timeZone: string) => zonedHour(date, 0, timeZone);
+
+/** An hour (0-23) of a calendar date in a timezone, as a UTC instant. */
+export function zonedHour(date: string, hour: number, timeZone: string) {
   const [y, m, d] = date.split('-').map(Number);
-  const guess = Date.UTC(y, m - 1, d);
+  const guess = Date.UTC(y, m - 1, d, hour);
   const offset = (t: number) => {
     const parts = Object.fromEntries(
       new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })

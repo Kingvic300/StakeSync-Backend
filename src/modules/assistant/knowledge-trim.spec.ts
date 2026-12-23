@@ -21,6 +21,11 @@ describe('Assistant knowledge per question', () => {
     expect(knowledgeFor(f, 'what do I fill in here?', '/create')).toContain('# Creating a challenge');
   });
 
+  it('covers Goal Pacts when asked, or on their pages', () => {
+    expect(knowledgeFor(f, 'my accountability partner left')).toContain('# Goal Pacts');
+    expect(knowledgeFor(f, 'what is this?', '/pacts/new')).toContain('# Goal Pacts');
+  });
+
   it('is much smaller than the whole knowledge', () => {
     const full = knowledge(f).length;
     expect(knowledgeFor(f, 'How do I withdraw?').length).toBeLessThan(full * 0.6);

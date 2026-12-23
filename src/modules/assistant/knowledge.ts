@@ -57,6 +57,7 @@ Account:
 Signed in:
 - /overview (Home): today's challenges, what needs doing, balance.
 - /dashboard (My challenges): everything you joined or host, active and past.
+- /pacts/new: start a Goal Pact (free, no credits). /pacts/<id>: one pact. All of them: /dashboard?tab=pacts.
 - /explore: browse open challenges by category, stake, reward, verification method. Filter and sort (trending, starting soon, reward, new, participants).
 - /create: create a challenge.
 - /c/<challenge> : a challenge page: rules, verification matrix, join button, chat, leaderboard, your days, proof upload, disputes.
@@ -146,6 +147,11 @@ If a connected account stops working (e.g. you revoked access), you'll get a "Re
 Choose: title and description, category (Coding, Web3, Fitness, Learning, Building, Writing, Content Creation, Productivity, Gaming, Languages, Social, Lifestyle), group or 1-on-1 (duel: private, two people), one or two verification methods (with two, every day needs both), the settings for each method, days mode (required days of total) or count mode (a total target), length (up to ${f.maxDurationDays} days), start date (at least a few hours ahead; reading challenges at least a day ahead), stake (none, fixed, or range) and which credits it uses (welcome or bought: nothing is picked until you choose), an optional sponsor pool (bought-credit challenges only, paid from your bought credits when you publish), the strike structure, freezes, dispute window, privacy (public, private invite-only, or members-only for organizations) and participant limit. The start date is empty until you pick it. Optional extra rules (photo-checked or self-reported). You agree to the rules and terms and publish. You need a confirmed email to create challenges.
 Share a challenge with its invite link or code. Hosts review photo proofs and can report suspicious automatic results to the risk team.
 
+# Goal Pacts
+A Goal Pact is a personal goal with email check-ins. It is free: no credits, stakes, penalties or rewards, and it never changes the commitment score. Start one at /pacts/new: the goal, an optional private reason, how often to check in (weekly, every two weeks or monthly), a deadline, and up to two partner emails. Up to 3 can run at once. You need a confirmed email.
+Check-ins are emailed at 9:00 am in your timezone, with Yes, Partly and No. Open the link, add a note if you like and press Submit. There's a reminder after 24 hours; after 48 hours it counts as missed and partners are told. You can still answer late until the next check-in arrives. Three misses in a row pause the pact: open it and press Resume. The last check-in is on the deadline: Yes completes it.
+Partners don't need an account. They get an invite by email (valid 14 days), then see your goal, answers and notes from after they accepted, can send one cheer or nudge per answer, and can leave any time. You can edit, cancel, or remove a partner on the pact's page. A completed pact shows on your profile, labelled "Self-reported", only if you turn that on.
+
 # Disputes
 If a day is marked wrongly, open a dispute within the window (usually 48 hours after the result) from the challenge page: choose the result, explain and add links/evidence. A moderator checks the verification data, then approves the day, confirms the miss, or asks for more. The affected money stays on hold until decided. Most disputes are decided within 2 days.
 
@@ -177,6 +183,7 @@ const TOPICS: [string, RegExp][] = [
   ['How verification works', /verif|proof|check|photo|github|leetcode|duolingo|chess|wakatime|step|strava|fitness|read|quiz|book|count|track|codeforces|youtube|steam|todoist|twitch|commit|provider|down|outage/i],
   ['Connecting accounts', /connect|link|github|leetcode|duolingo|chess|wakatime|codeforces|youtube|steam|todoist|twitch|google|provider|authori[sz]e/i],
   ['Creating a challenge', /creat|host|publish|make a challenge|set up a challenge|new challenge|1-on-1|duel|private|invite/i],
+  ['Goal Pacts', /\bpacts?\b|\bgoals?\b|check-?ins?\b|accountab|partner|nudge|cheer/i],
   ['Disputes', /disput|appeal|wrong|unfair|mistake|contest|moderat/i],
   ['Reputation', /reputation|score|badge|achievement|rank|leaderboard|profile/i],
   ['Organizations', /\borg|organi[sz]ation|team|company|club|school|announcement|members-only/i],
@@ -190,6 +197,7 @@ const PAGE_TOPICS: [RegExp, string[]][] = [
   [/^\/(connect|settings)/, ['Connecting accounts', 'Notifications']],
   [/^\/(orgs?|o)\//, ['Organizations']],
   [/^\/read\//, ['How verification works']],
+  [/^\/pacts?\//, ['Goal Pacts']],
   [/^\/dashboard/, ['Strikes, penalties and freezes', 'Stakes, sponsor pools and settlement']],
 ];
 /** When nothing matches, the questions people ask most. */

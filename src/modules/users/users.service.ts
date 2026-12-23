@@ -15,6 +15,7 @@ import { StorageService } from '../../core/storage.service.js';
 import { CryptoService } from '../../core/crypto.service.js';
 import { AuthToken, Session } from '../auth/entities/auth.entities.js';
 import { CATEGORIES, Challenge, Participant, type ProviderKey } from '../challenges/entities/challenge.entities.js';
+import { PactsService } from '../pacts/pacts.service.js';
 import { PushSubscription } from '../notifications/entities/notification.entities.js';
 import { Organization, OrgMember } from '../organizations/entities/organization.entities.js';
 import { Achievement } from '../reputation/entities/reputation.entities.js';
@@ -82,6 +83,7 @@ export class UsersService {
     private readonly storage: StorageService,
     private readonly events: EventEmitter2,
     private readonly crypto: CryptoService,
+    private readonly pacts: PactsService,
   ) {}
 
   async uniqueHandle(base: string) {
@@ -211,7 +213,7 @@ export class UsersService {
     if (!self && (u.privacy.profile === 'private' || (u.privacy.profile === 'members' && !viewerId))) {
       return { person: this.person(u), private: true };
     }
-    const [parts, achievements, connections, orgs] = await Promise.all([
+    const [parts, achievements, connections, orgs, pacts] = await Promise.all([
       this.participants.find({ where: { userId: u.id, status: Not('pending') }, relations: { challenge: true }, order: { createdAt: 'DESC' } }),
       this.achievements.find({ where: { userId: u.id }, order: { earnedAt: 'DESC' } }),
       u.privacy.showConnectedAccounts || self ? this.connections.findBy({ userId: u.id, status: 'active' }) : Promise.resolve([]),
@@ -221,6 +223,7 @@ export class UsersService {
         .innerJoin(OrgMember, 'm', 'm.org_id = o.id AND m.user_id = :userId', { userId: u.id })
         .where("o.verification = 'verified'")
         .getMany(),
+      this.pacts.forProfile(u.id),
     ]);
     // Private challenges aren't shown to other people.
     const visible = parts.filter((p) => self || p.challenge!.privacy === 'public');
@@ -239,6 +242,8 @@ export class UsersService {
       completionRate: finished.length ? Math.round((completed / finished.length) * 1000) / 10 : null,
       connected: connections.map((c) => ({ provider: PROVIDER_LABELS[c.provider], account: c.username })),
       orgs: orgs.map((o) => ({ slug: o.slug, name: o.name })),
+      /** Goals they say they reached. Self-reported: not verified, and not part of the score. */
+      pacts,
       achievements: achievements.map((a) => ({
         id: a.id,
         title: a.title,
@@ -495,6 +500,9 @@ export class UsersService {
     if (blockers.length && (staked.length || unclaimed.length)) {
       throw new AppError('cannot_close_yet', 'We can close your account once your money is out.', HttpStatus.CONFLICT, { blockers });
     }
+    const u = await this.users.findOneOrFail({ where: { id: userId }, select: { id: true, email: true, emailVerifiedAt: true } });
+    // An unconfirmed address may be somebody else's, so it can't take them off pacts.
+    await this.pacts.forget(userId, u.emailVerifiedAt ? u.email : null);
     // Leave participation records for other people's settlement and audit; remove personal data.
     await this.users.update(
       { id: userId },

@@ -26,6 +26,7 @@ file. They don't need to contact support.
 | `disputes` | Reason, status, evidence, timeline, decision |
 | `messages`, `feedPosts` | Only what the person wrote |
 | `moneyHistory`, `sponsorships` | Ledger entries and sponsorships |
+| `pacts`, `pactPartnerships` | Goal Pacts with their check-ins, answers and notes (partners only as a count); pacts the person is a partner on |
 | `organizations`, `achievements` | Memberships with roles; verified achievements |
 
 **Never included:**
