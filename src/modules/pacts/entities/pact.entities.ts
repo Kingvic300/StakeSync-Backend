@@ -21,7 +21,7 @@ export class Pact extends BaseEntity {
   @JoinColumn({ name: 'owner_id' })
   owner?: Relation<User>;
 
-  @Column({ type: 'varchar', length: 200 })
+  @Column({ type: 'varchar', length: 2000 })
   goal: string;
 
   /** Why it matters to them. Private: partners never see it. */

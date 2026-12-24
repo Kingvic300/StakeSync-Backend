@@ -8,6 +8,7 @@ import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter
 import { AppThrottlerGuard } from '../src/common/guards/throttler.guard.js';
 import { LogsService } from '../src/core/logs/logs.service.js';
 import { GoalPacts1796600000000 } from '../src/database/migrations/1796600000000-GoalPacts.js';
+import { PactGoalLength1796700000000 } from '../src/database/migrations/1796700000000-PactGoalLength.js';
 import { MailService, type MailAction, type MailOptions, type MailResult } from '../src/modules/notifications/mail.service.js';
 import { PactEmailsService } from '../src/modules/pacts/pact-emails.service.js';
 import { PactJobsService } from '../src/modules/pacts/pact-jobs.service.js';
@@ -122,6 +123,7 @@ run('Goal Pact (e2e)', () => {
     await m.down(q);
     expect(await existing()).toBe(0);
     await m.up(q);
+    await new PactGoalLength1796700000000().up(q);
     expect(await existing()).toBe(TABLES.length);
     await q.release();
   });
@@ -154,14 +156,14 @@ run('Goal Pact (e2e)', () => {
     it('checks the goal, deadline, timezone, email and the limit of 3', async () => {
       const ada = await person('Ada');
       const post = (b: object) => request(http).post('/api/pacts').set(ada.auth).send(b);
-      await post(body({ goal: 'x'.repeat(201) })).expect(400);
+      await post(body({ goal: 'x'.repeat(2001) })).expect(400);
       expect((await post(body({ goal: '   ' })).expect(400)).body.code).toBe('goal_required');
       expect((await post(body({ deadline: inDays(5) })).expect(400)).body.code).toBe('deadline_too_soon');
       expect((await post(body({ deadline: inDays(20), rhythm: 'monthly' })).expect(400)).body.code).toBe('deadline_too_soon');
       await post(body({ deadline: '2027-02-31' })).expect(400);
       expect((await post(body({ timezone: 'Mars/Base' })).expect(400)).body.code).toBe('invalid_timezone');
       // Two at once can't slip past the limit.
-      await post(body()).expect(201);
+      await post(body({ goal: 'x'.repeat(2000) })).expect(201);
       await post(body()).expect(201);
       expect((await Promise.all([post(body()), post(body())])).map((r) => r.status).sort()).toEqual([201, 409]);
       const unverified = await person('New', false);

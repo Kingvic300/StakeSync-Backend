@@ -10,7 +10,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 class CreatePactDto {
   @IsString()
-  @Length(1, 200)
+  @Length(1, 2000)
   goal: string;
 
   @IsOptional()
@@ -40,7 +40,7 @@ class CreatePactDto {
 class UpdatePactDto {
   @IsOptional()
   @IsString()
-  @Length(1, 200)
+  @Length(1, 2000)
   goal?: string;
 
   @IsOptional()

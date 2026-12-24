@@ -45,6 +45,7 @@ import { VeilRowsToKlyro1796500000000 } from './1796500000000-VeilRowsToKlyro.js
 import { StellarPayouts1796100000000 } from './1796100000000-StellarPayouts.js';
 import { NotificationRank1796000000000 } from './1796000000000-NotificationRank.js';
 import { GoalPacts1796600000000 } from './1796600000000-GoalPacts.js';
+import { PactGoalLength1796700000000 } from './1796700000000-PactGoalLength.js';
 
 export const MIGRATIONS = [
   Init1791522257396,
@@ -93,4 +94,5 @@ export const MIGRATIONS = [
   KlyroIntents1796400000000,
   VeilRowsToKlyro1796500000000,
   GoalPacts1796600000000,
+  PactGoalLength1796700000000,
 ];
