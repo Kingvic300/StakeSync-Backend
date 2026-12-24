@@ -4,11 +4,11 @@ import { stellarDepositAccount } from './stellar-deposits.js';
 /**
  * Klyro Connect: a person pays USDC on Stellar from their Klyro passkey wallet, in Klyro's popup.
  *
- * Flow: the server creates a Klyro payment request (to our deposit account, the amount, and our one-time
- * reference as the memo). The browser opens the popup with that request id; the person approves with their
- * passkey; the browser gets a hash back. The hash is only a claim: deposits.service checks it on Horizon
- * (checkKlyroPayment, which reads any Stellar USDC payment) and credits only a payment whose memo is the
- * reference this person was issued.
+ * Flow: the server creates a Klyro payment request (to our deposit account, the amount, our one-time
+ * reference in `metadata`, and a memo the payer reads in Klyro). The browser opens the popup with that
+ * request id; the person approves with their passkey; the browser gets a hash back. The hash is only a
+ * claim: deposits.service credits it once Klyro's record says this request was paid in that transaction
+ * and Stellar shows the USDC reached us (checkKlyroPayment). The payment itself carries no memo.
  *
  * API (https://klyro.usestakesync.xyz/llms.txt): POST /v1/connect/payment-requests, header x-klyro-key. Mainnet
  * only, no sandbox. Klyro keeps 0.5% of each paid request. We send feePaidBy "merchant", so the member pays
@@ -35,7 +35,7 @@ export interface KlyroPaymentRequest {
 }
 
 /** Creates a payment request the person pays in Klyro's popup. Amount, recipient and memo are fixed by it. */
-export async function createKlyroPaymentRequest(input: { to: string; amount: string; memo: string; expiresInSecs: number }): Promise<KlyroPaymentRequest> {
+export async function createKlyroPaymentRequest(input: { to: string; amount: string; reference: string; memo: string; expiresInSecs: number }): Promise<KlyroPaymentRequest> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   const key = process.env.KLYRO_API_KEY;
   if (!key) throw new Error('KLYRO_API_KEY is not set');
@@ -44,8 +44,9 @@ export async function createKlyroPaymentRequest(input: { to: string; amount: str
     method: 'POST',
     headers,
     // feePaidBy is pinned: with "payer" the member would pay amount + 0.5%, which settleKlyro rejects.
-    // The memo is a one-time reference, so it also makes a retried create return the same request.
-    body: JSON.stringify({ to: input.to, asset: 'USDC', amount: input.amount, memo: input.memo, expiresInSecs: input.expiresInSecs, feePaidBy: 'merchant', idempotencyKey: input.memo }),
+    // The one-time reference makes a retried create return the same request. Klyro shows the memo to the payer,
+    // so the reference goes in metadata, which only we get back.
+    body: JSON.stringify({ to: input.to, asset: 'USDC', amount: input.amount, memo: input.memo, expiresInSecs: input.expiresInSecs, feePaidBy: 'merchant', idempotencyKey: input.reference, metadata: { reference: input.reference } }),
     // Generous timeout: Klyro's API can be slow to answer after it has been idle.
     signal: AbortSignal.timeout(65_000),
   });
@@ -63,7 +64,8 @@ export interface KlyroPaidRequest {
   to: string | null;
   /** What we asked for (Klyro's requestedAmount). */
   amount: string | null;
-  memo: string | null;
+  /** Our one-time reference: in metadata, or in the memo on requests made before 2026-12-24. */
+  reference: string | null;
   /** What the payer paid (the full amount). */
   paidAmount: string | null;
   /** Klyro's 0.5% (its `fee`), taken from the payment ("0" when charged to our prepaid balance instead). */
@@ -83,7 +85,7 @@ function parseRequest(b: Record<string, unknown>): KlyroPaidRequest {
     to: str(b.to),
     // requestedAmount and fee since 2026-12-05; amount and klyroFee are deprecated (sent until 2027-03-05).
     amount: str(b.requestedAmount) ?? str(b.amount),
-    memo: str(b.memo),
+    reference: str((b.metadata as { reference?: unknown } | null | undefined)?.reference) ?? str(b.memo),
     paidAmount: str(b.paidAmount),
     klyroFee: str(b.fee) ?? str(b.klyroFee),
     receivedAmount: str(b.receivedAmount),

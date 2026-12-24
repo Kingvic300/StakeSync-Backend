@@ -639,7 +639,7 @@ export class DepositsService {
 
   /**
    * One payment, asked for by the person: a one-time reference for one amount, valid for 30 minutes, and a
-   * Klyro payment request that pays it to our account with the reference as its memo. The app asks for this
+   * Klyro payment request that pays it to our account, holding the reference. The app asks for this
    * as soon as an amount is entered, so the Klyro popup opens straight from the Pay tap.
    */
   async createKlyroIntent(userId: string, amount: number) {
@@ -653,7 +653,7 @@ export class DepositsService {
     const expiresAt = new Date(Date.now() + 30 * 60_000);
     let request;
     try {
-      request = await createKlyroPaymentRequest({ to: account, amount: String(amount), memo: reference, expiresInSecs: 30 * 60 });
+      request = await createKlyroPaymentRequest({ to: account, amount: String(amount), reference, memo: `${(amount * 10).toLocaleString('en-US')} Stake-Sync credits`, expiresInSecs: 30 * 60 });
     } catch (e) {
       this.log.warn(`Klyro request failed: ${e instanceof Error ? e.message : String(e)}`);
       throw unavailable('Klyro couldn’t prepare this payment. Try again in a moment.');
@@ -681,7 +681,7 @@ export class DepositsService {
 
   /**
    * Admin recovery for a Klyro payment that went through but wasn't credited: everything comes from Klyro's
-   * record of the request (the transaction, the wallet, and our reference in its memo), then is checked on Stellar.
+   * record of the request (the transaction, the wallet, and our reference), then is checked on Stellar.
    */
   async recoverKlyro(requestId: string) {
     if (!klyroEnabled()) throw unavailable('Klyro payments are not open yet.');
@@ -689,7 +689,7 @@ export class DepositsService {
       throw new AppError('klyro_lookup_failed', e instanceof Error ? e.message : String(e), HttpStatus.BAD_GATEWAY);
     });
     if (req.status !== 'paid' || !req.paidTx) throw new AppError('not_paid', `Klyro says this request is ${req.status || 'unknown'}, not paid.`, HttpStatus.BAD_REQUEST);
-    const intent = (await this.klyroIntents.findOneBy({ requestId })) ?? (req.memo ? await this.klyroIntents.findOneBy({ reference: req.memo }) : null);
+    const intent = (await this.klyroIntents.findOneBy({ requestId })) ?? (req.reference ? await this.klyroIntents.findOneBy({ reference: req.reference }) : null);
     if (!intent) throw new AppError('no_intent', 'No Stake-Sync top-up matches that Klyro request.', HttpStatus.NOT_FOUND);
     if (intent.usedAt) {
       const done = await this.deposits.findOneBy({ provider: 'klyro', externalId: req.paidTx.toLowerCase() });
@@ -743,11 +743,11 @@ export class DepositsService {
     return { status: 'credited' as const, credits: toUsd(fit.amountUnits), already: false };
   }
 
-  /** The top-up a Klyro transaction paid, from Klyro's record (by request id, or our reference in its memo). */
+  /** The top-up a Klyro transaction paid, from Klyro's record (by request id, or our reference). */
   private async klyroIntentForTx(hash: string) {
     const req = await findKlyroRequestByTx(hash);
     if (!req) return null;
-    const intent = (await this.klyroIntents.findOneBy({ requestId: req.id })) ?? (req.memo ? await this.klyroIntents.findOneBy({ reference: req.memo }) : null);
+    const intent = (await this.klyroIntents.findOneBy({ requestId: req.id })) ?? (req.reference ? await this.klyroIntents.findOneBy({ reference: req.reference }) : null);
     if (!intent) return null;
     if (!intent.requestId) {
       await this.klyroIntents.update({ id: intent.id }, { requestId: req.id });
